@@ -29,6 +29,14 @@ from ticket_email import fetch_recent_emails, match_client_domain, normalize_cli
 from ticket_notifications import format_ticket_notification, send_telegram_message, validate_telegram_settings
 from ticket_worker import start_background_worker
 from record_locks import acquire_record_lock, check_record_lock, ensure_lock_schema, get_record_lock, release_record_lock, release_session_locks, renew_record_lock
+from record_locks import (
+    DEFAULT_EDIT_LOCK_TIMEOUT_MINUTES,
+    MAX_EDIT_LOCK_TIMEOUT_MINUTES,
+    MIN_EDIT_LOCK_TIMEOUT_MINUTES,
+    normalize_edit_lock_timeout_minutes,
+    purge_expired_locks,
+    validate_edit_lock_timeout_minutes,
+)
 from backup_worker import DEFAULT_AUTO_BACKUP_CONFIG, folder_usage_bytes, next_run as next_backup_run, purge_expired_audit_logs, run_once as run_auto_backup_once, validate_config as validate_auto_backup_config
 from client_scope import ensure_client_scope_schema, get_allowed_client_ids, get_user_client_scope, is_client_allowed, set_user_client_scope, sql_client_filter
 from telemetry import (
@@ -540,6 +548,7 @@ def init_db():
             CREATE TABLE IF NOT EXISTS system_control (
                 id INTEGER PRIMARY KEY CHECK (id = 1),
                 maintenance_enabled INTEGER NOT NULL DEFAULT 0 CHECK(maintenance_enabled IN (0,1)),
+                edit_lock_timeout_minutes INTEGER NOT NULL DEFAULT 15 CHECK(edit_lock_timeout_minutes BETWEEN 1 AND 15),
                 updated_at TEXT NOT NULL,
                 updated_by TEXT NOT NULL DEFAULT ''
             );
@@ -945,6 +954,12 @@ def init_db():
         notification_columns = {row[1] for row in conn.execute("PRAGMA table_info(user_notifications)")}
         if "email_attempted_on" not in notification_columns:
             conn.execute("ALTER TABLE user_notifications ADD COLUMN email_attempted_on TEXT NOT NULL DEFAULT ''")
+        system_control_columns = {row[1] for row in conn.execute("PRAGMA table_info(system_control)")}
+        if "edit_lock_timeout_minutes" not in system_control_columns:
+            conn.execute(
+                "ALTER TABLE system_control ADD COLUMN edit_lock_timeout_minutes "
+                "INTEGER NOT NULL DEFAULT 15 CHECK(edit_lock_timeout_minutes BETWEEN 1 AND 15)"
+            )
         client_columns = {row[1] for row in conn.execute("PRAGMA table_info(clients)")}
         migrations = {
             "document_type": "TEXT DEFAULT ''", "document_number": "TEXT DEFAULT ''",
@@ -2396,14 +2411,93 @@ def current_session_lock_hash() -> str:
     return auth_session_hash(token) if isinstance(token, str) and token else ""
 
 
+EDIT_LOCK_ENTITY_LABELS = {
+    "client": "Clientes",
+    "machine": "Máquinas",
+    "access": "Acessos",
+    "machine_activity": "Atividades de máquina",
+    "ticket": "Chamados",
+    "financial_invoice": "Faturas e NFS-e",
+    "financial_entry": "Entradas e saídas",
+}
+
+
+def _infer_lock_from_active_edit(active_edit) -> tuple[str, str] | None:
+    if not isinstance(active_edit, (tuple, list)) or len(active_edit) != 2:
+        return None
+    kind, rec_id = active_edit
+    mapping = {
+        "new_client": ("client", "__new__"),
+        "client": ("client", str(rec_id)),
+        "financial_contract": ("client", str(rec_id)),
+        "new_machine": ("machine", "__new__"),
+        "machine": ("machine", str(rec_id)),
+        "new_access": ("access", "__new__"),
+        "access": ("access", str(rec_id)),
+        "ticket": ("ticket", str(rec_id)),
+        "financial_invoice": ("financial_invoice", str(rec_id)),
+        "financial_entry": ("financial_entry", str(rec_id)),
+    }
+    return mapping.get(str(kind))
+
+
+def get_edit_lock_timeout_minutes() -> int:
+    return normalize_edit_lock_timeout_minutes(get_system_control().get("edit_lock_timeout_minutes"))
+
+
+def set_edit_lock_timeout_minutes(minutes: int) -> int:
+    if not is_admin():
+        raise PermissionError("Somente um administrador pode alterar o tempo de abandono de edição.")
+    validated = validate_edit_lock_timeout_minutes(minutes)
+    previous = get_edit_lock_timeout_minutes()
+    user = current_user() or {}
+    with db() as conn:
+        conn.execute(
+            "UPDATE system_control SET edit_lock_timeout_minutes=?,updated_at=?,updated_by=? WHERE id=1",
+            (validated, now(), user.get("username", "")),
+        )
+    audit_event(
+        "UPDATE_EDIT_LOCK_TIMEOUT",
+        "system_control",
+        1,
+        {"previous_minutes": previous, "new_minutes": validated},
+    )
+    return validated
+
+
+def clear_active_ui_edit_state():
+    st.session_state.pop("active_record_edit", None)
+    st.session_state.pop("active_record_edit_meta", None)
+    st.session_state.pop("pending_ticket_delete_id", None)
+    st.session_state.pop("active_machine_activity_edit_id", None)
+
+
 def acquire_ui_record_lock(entity_type: str, record_id) -> bool:
     user = current_user()
     session_hash = current_session_lock_hash()
     if not user or not session_hash:
         st.error("A sessão autenticada não está disponível para bloquear esta edição.")
         return False
-    result = acquire_record_lock(str(DB_PATH), entity_type, record_id, session_hash, user["id"], lease_seconds=900)
+    timeout_minutes = get_edit_lock_timeout_minutes()
+    now_ts = time.time()
+    result = acquire_record_lock(
+        str(DB_PATH),
+        entity_type,
+        record_id,
+        session_hash,
+        user["id"],
+        now_epoch=now_ts,
+        lease_seconds=timeout_minutes * 60,
+    )
     if result.get("acquired"):
+        st.session_state["active_record_edit_meta"] = {
+            "entity_type": entity_type,
+            "record_id": str(record_id),
+            "started_at": now_ts,
+            "last_activity_at": now_ts,
+            "timeout_minutes": timeout_minutes,
+        }
+        st.session_state.pop("edit_lock_timeout_notice", None)
         return True
     owner_name = "outro usuário"
     try:
@@ -2419,26 +2513,121 @@ def acquire_ui_record_lock(entity_type: str, record_id) -> bool:
     return False
 
 
-def ui_record_lock_owned(entity_type: str, record_id, *, renew: bool = True) -> bool:
+def touch_ui_record_lock(entity_type: str, record_id) -> bool:
+    """Renova explicitamente o prazo de abandono após uma ação real do usuário na edição."""
     session_hash = current_session_lock_hash()
     if not session_hash:
         return False
-    if renew:
-        result = renew_record_lock(str(DB_PATH), entity_type, record_id, session_hash, lease_seconds=900)
-        return bool(result.get("renewed"))
-    return bool(check_record_lock(str(DB_PATH), entity_type, record_id, session_hash).get("owned"))
+    timeout_minutes = get_edit_lock_timeout_minutes()
+    now_ts = time.time()
+    result = renew_record_lock(
+        str(DB_PATH),
+        entity_type,
+        record_id,
+        session_hash,
+        now_epoch=now_ts,
+        lease_seconds=timeout_minutes * 60,
+    )
+    if result.get("renewed"):
+        meta = st.session_state.get("active_record_edit_meta")
+        if isinstance(meta, dict) and meta.get("entity_type") == entity_type and str(meta.get("record_id")) == str(record_id):
+            meta["last_activity_at"] = now_ts
+            meta["timeout_minutes"] = timeout_minutes
+        else:
+            st.session_state["active_record_edit_meta"] = {
+                "entity_type": entity_type,
+                "record_id": str(record_id),
+                "started_at": now_ts,
+                "last_activity_at": now_ts,
+                "timeout_minutes": timeout_minutes,
+            }
+        return True
+    return False
+
+
+def ui_record_lock_owned(entity_type: str, record_id, *, renew: bool = False) -> bool:
+    session_hash = current_session_lock_hash()
+    if not session_hash:
+        return False
+    now_ts = time.time()
+    timeout_seconds = get_edit_lock_timeout_minutes() * 60
+    meta = st.session_state.get("active_record_edit_meta")
+    if isinstance(meta, dict) and meta.get("entity_type") == entity_type and str(meta.get("record_id")) == str(record_id):
+        last_activity = float(meta.get("last_activity_at") or meta.get("started_at") or 0.0)
+        if last_activity > 0 and (now_ts - last_activity) >= timeout_seconds:
+            return False
+    return bool(check_record_lock(str(DB_PATH), entity_type, record_id, session_hash, now_epoch=now_ts).get("owned"))
 
 
 def release_ui_record_lock(entity_type: str, record_id):
     session_hash = current_session_lock_hash()
     if session_hash:
         release_record_lock(str(DB_PATH), entity_type, record_id, session_hash)
+    meta = st.session_state.get("active_record_edit_meta")
+    if isinstance(meta, dict) and meta.get("entity_type") == entity_type and str(meta.get("record_id")) == str(record_id):
+        st.session_state.pop("active_record_edit_meta", None)
+
+
+def expire_abandoned_edit_lock_if_needed(now_epoch: float | None = None) -> bool:
+    """Libera automaticamente o estado de edição e o lock no SQLite quando a operação é abandonada."""
+    active_edit = st.session_state.get("active_record_edit")
+    meta = st.session_state.get("active_record_edit_meta")
+    if active_edit is None and not meta:
+        return False
+    now_ts = time.time() if now_epoch is None else float(now_epoch)
+    timeout_minutes = get_edit_lock_timeout_minutes()
+    timeout_seconds = timeout_minutes * 60
+    session_hash = current_session_lock_hash()
+    entity_type = meta.get("entity_type") if isinstance(meta, dict) else None
+    record_id = meta.get("record_id") if isinstance(meta, dict) else None
+    if not entity_type or record_id is None:
+        inferred = _infer_lock_from_active_edit(active_edit)
+        if inferred:
+            entity_type, record_id = inferred
+    last_activity = 0.0
+    if isinstance(meta, dict):
+        last_activity = float(meta.get("last_activity_at") or meta.get("started_at") or 0.0)
+    if last_activity <= 0 and entity_type and record_id is not None:
+        lock_row = get_record_lock(str(DB_PATH), entity_type, record_id)
+        if lock_row:
+            last_activity = float(lock_row.get("renewed_at") or lock_row.get("acquired_at") or 0.0)
+    timed_out = last_activity > 0 and (now_ts - last_activity) >= timeout_seconds
+    lock_lost = False
+    if entity_type and record_id is not None and session_hash:
+        status = check_record_lock(str(DB_PATH), entity_type, record_id, session_hash, now_epoch=now_ts)
+        lock_lost = not bool(status.get("owned"))
+    if not timed_out and not lock_lost:
+        return False
+    if entity_type and record_id is not None and session_hash:
+        release_record_lock(str(DB_PATH), entity_type, record_id, session_hash)
+    purge_expired_locks(str(DB_PATH), now_epoch=now_ts)
+    clear_active_ui_edit_state()
+    entity_label = EDIT_LOCK_ENTITY_LABELS.get(str(entity_type or ""), "Registro")
+    st.session_state["edit_lock_timeout_notice"] = (
+        f"A edição/cadastro em **{entity_label}** foi encerrada automaticamente por abandono "
+        f"após {timeout_minutes} minuto(s) sem ação. O bloqueio foi liberado para outros itens."
+    )
+    if current_user():
+        audit_event(
+            "EDIT_LOCK_ABANDONED",
+            str(entity_type or "record"),
+            str(record_id or ""),
+            {"timeout_minutes": timeout_minutes},
+        )
+    return True
 
 
 def get_system_control():
     with db() as conn:
-        row = conn.execute("SELECT maintenance_enabled,updated_at,updated_by FROM system_control WHERE id=1").fetchone()
-    return dict(row) if row else {"maintenance_enabled": 0, "updated_at": "", "updated_by": ""}
+        row = conn.execute(
+            "SELECT maintenance_enabled,edit_lock_timeout_minutes,updated_at,updated_by FROM system_control WHERE id=1"
+        ).fetchone()
+    return dict(row) if row else {
+        "maintenance_enabled": 0,
+        "edit_lock_timeout_minutes": DEFAULT_EDIT_LOCK_TIMEOUT_MINUTES,
+        "updated_at": "",
+        "updated_by": "",
+    }
 
 
 
@@ -2879,6 +3068,8 @@ def monitor_idle_session():
         st.session_state.pop("auth_session_token", None)
         st.session_state["flash_message"] = "Sua sessão foi encerrada após atingir o limite de inatividade. Entre novamente."
         st.rerun()
+    if expire_abandoned_edit_lock_if_needed():
+        st.rerun()
 
 
 get_fernet()
@@ -2914,12 +3105,33 @@ if public_proposal_token:
 set_login(auth_cookie_controller)
 if current_user():
     monitor_idle_session()
+    expire_abandoned_edit_lock_if_needed()
     if get_system_control()["maintenance_enabled"] and not is_admin():
         st.warning("O Synapse Admin está em manutenção. Tente novamente mais tarde.")
         st.stop()
 
 st.title("Synapse Admin")
 st.caption("Administração centralizada de clientes, máquinas, sistemas, serviços e acessos.")
+if st.session_state.get("edit_lock_timeout_notice"):
+    st.info(st.session_state.pop("edit_lock_timeout_notice"))
+active_edit_meta_banner = st.session_state.get("active_record_edit_meta")
+if current_user() and st.session_state.get("active_record_edit") is not None and isinstance(active_edit_meta_banner, dict):
+    _banner_entity = str(active_edit_meta_banner.get("entity_type") or "")
+    _banner_rec = str(active_edit_meta_banner.get("record_id") or "")
+    _banner_label = EDIT_LOCK_ENTITY_LABELS.get(_banner_entity, "Registro")
+    _banner_timeout = get_edit_lock_timeout_minutes()
+    _banner_last = float(active_edit_meta_banner.get("last_activity_at") or active_edit_meta_banner.get("started_at") or time.time())
+    _banner_rem_min = max(1, int(((_banner_timeout * 60) - (time.time() - _banner_last) + 59) // 60))
+    _bc1, _bc2 = st.columns([5, 1.6])
+    _bc1.caption(
+        f"Edição em andamento em **{_banner_label}** — liberação automática por abandono em até {_banner_rem_min} min "
+        f"(limite configurado: {_banner_timeout} min)."
+    )
+    if _bc2.button("Liberar edição atual", key="global_release_active_edit_lock", width="stretch"):
+        if _banner_entity and _banner_rec:
+            release_ui_record_lock(_banner_entity, _banner_rec)
+        clear_active_ui_edit_state()
+        st.rerun()
 active_user_for_alerts = current_user()
 if active_user_for_alerts:
     if can_receive_payment_alerts():
@@ -4538,6 +4750,33 @@ elif page == "Usuários":
         st.stop()
     st.subheader("Contas e perfis de acesso")
     st.caption("Senhas de login são armazenadas como hashes PBKDF2. Senhas de acesso a serviços permanecem criptografadas e só podem ser reveladas por administradores ou usuários autorizados. Operadores só excluem quando autorizados.")
+    with st.container(border=True):
+        st.markdown("**Tempo de abandono de edição (bloqueio de registros)**")
+        st.caption(
+            "Define por quantos minutos (1 a 15) um item aberto para edição ou cadastro (clientes, máquinas, acessos, chamados ou financeiro) "
+            "permanece bloqueado sem atividade antes de ser liberado automaticamente."
+        )
+        current_lock_timeout = get_edit_lock_timeout_minutes()
+        with st.form("edit_lock_timeout_config_form"):
+            lt_c1, lt_c2 = st.columns([3, 1.2])
+            new_lock_timeout = lt_c1.number_input(
+                "Tempo de abandono de operação (minutos)",
+                min_value=MIN_EDIT_LOCK_TIMEOUT_MINUTES,
+                max_value=MAX_EDIT_LOCK_TIMEOUT_MINUTES,
+                value=current_lock_timeout,
+                step=1,
+                key="admin_edit_lock_timeout_minutes",
+            )
+            lt_c2.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
+            save_lock_timeout = lt_c2.form_submit_button("Salvar tempo", type="primary", width="stretch")
+            if save_lock_timeout:
+                try:
+                    saved_timeout = set_edit_lock_timeout_minutes(int(new_lock_timeout))
+                except (ValueError, PermissionError) as exc:
+                    st.error(str(exc))
+                else:
+                    st.success(f"Tempo de abandono de edição atualizado para {saved_timeout} minuto(s).")
+                    st.rerun()
     role_labels = {"Usuário": "operator", "Visualizador": "viewer", "Administrador": "admin"}
     all_clients_for_scope = get_clients(respect_scope=False)
     scope_client_map = {f"{company_label(c)} (#{c['id']})": int(c["id"]) for c in all_clients_for_scope}
@@ -6346,6 +6585,7 @@ elif page == "Cadastrar máquinas":
                         with db() as conn:
                             cursor = conn.execute("INSERT INTO machine_activities(machine_id,activity_date,start_time,end_time,description,created_at) VALUES(?,?,?,?,?,?)", (machine["id"], activity_date.isoformat(), start_text, end_text, description, now()))
                         audit_event("CREATE", "machine_activity", cursor.lastrowid, {"machine_id": machine["id"], "activity_date": activity_date.isoformat(), "start_time": start_text, "end_time": end_text, "description": description})
+                        touch_ui_record_lock("machine", machine["id"])
                         st.success("Atividade registrada.")
                         st.rerun()
                 elif add_activity:
@@ -6379,6 +6619,7 @@ elif page == "Cadastrar máquinas":
                                     st.error(str(exc))
                                 else:
                                     st.session_state.pop("active_machine_activity_edit_id", None)
+                                    touch_ui_record_lock("machine", machine["id"])
                                     st.success("Atividade atualizada e registrada na auditoria.")
                                     st.rerun()
                             elif save_activity:
@@ -6396,6 +6637,7 @@ elif page == "Cadastrar máquinas":
                             with db() as conn:
                                 conn.execute("DELETE FROM machine_activities WHERE id=?", (activity["id"],))
                             audit_event("DELETE", "machine_activity", activity["id"], {"machine_id": machine["id"], "activity_date": activity["activity_date"], "start_time": activity["start_time"], "end_time": activity["end_time"], "description": activity["description"]})
+                            touch_ui_record_lock("machine", machine["id"])
                             if st.session_state.get("active_machine_activity_edit_id") == activity["id"]:
                                 st.session_state.pop("active_machine_activity_edit_id", None)
                             st.rerun()

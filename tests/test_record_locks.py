@@ -5,13 +5,19 @@ import unittest
 from pathlib import Path
 
 from record_locks import (
+    DEFAULT_EDIT_LOCK_TIMEOUT_MINUTES,
+    MAX_EDIT_LOCK_TIMEOUT_MINUTES,
+    MIN_EDIT_LOCK_TIMEOUT_MINUTES,
     acquire_record_lock,
     check_record_lock,
     ensure_lock_schema,
     get_record_lock,
+    normalize_edit_lock_timeout_minutes,
+    purge_expired_locks,
     release_record_lock,
     release_session_locks,
     renew_record_lock,
+    validate_edit_lock_timeout_minutes,
 )
 
 
@@ -99,6 +105,25 @@ class RecordLockTests(unittest.TestCase):
             acquire_record_lock(self.db_path, "unknown", 1, "h", "u")
         with self.assertRaises(ValueError):
             acquire_record_lock(self.db_path, "client", 1, "", "u")
+
+    def test_timeout_validation_bounds_and_normalization(self):
+        self.assertEqual(MIN_EDIT_LOCK_TIMEOUT_MINUTES, 1)
+        self.assertEqual(MAX_EDIT_LOCK_TIMEOUT_MINUTES, 15)
+        self.assertEqual(DEFAULT_EDIT_LOCK_TIMEOUT_MINUTES, 15)
+        for valid in (1, 5, 10, 15):
+            self.assertEqual(validate_edit_lock_timeout_minutes(valid), valid)
+        for invalid in (0, -3, 16, 60, True, False, "abc", None):
+            with self.assertRaises(ValueError):
+                validate_edit_lock_timeout_minutes(invalid)
+            self.assertEqual(normalize_edit_lock_timeout_minutes(invalid), DEFAULT_EDIT_LOCK_TIMEOUT_MINUTES)
+
+    def test_purge_expired_locks_removes_only_expired(self):
+        acquire_record_lock(self.db_path, "client", 10, "s1", "u1", now_epoch=100, lease_seconds=60)
+        acquire_record_lock(self.db_path, "machine", 20, "s2", "u2", now_epoch=100, lease_seconds=300)
+        res = purge_expired_locks(self.db_path, now_epoch=200)
+        self.assertEqual(res["purged"], 1)
+        self.assertIsNone(get_record_lock(self.db_path, "client", 10))
+        self.assertIsNotNone(get_record_lock(self.db_path, "machine", 20))
 
 
 if __name__ == "__main__":

@@ -11,6 +11,34 @@ _ALLOWED_ENTITY_TYPES = frozenset({
     "financial_invoice", "financial_entry",
 })
 
+MIN_EDIT_LOCK_TIMEOUT_MINUTES = 1
+MAX_EDIT_LOCK_TIMEOUT_MINUTES = 15
+DEFAULT_EDIT_LOCK_TIMEOUT_MINUTES = 15
+
+
+def validate_edit_lock_timeout_minutes(value: Any) -> int:
+    """Validate configurable edit-abandonment timeout (1 to 15 minutes)."""
+    if isinstance(value, bool):
+        raise ValueError("O tempo de abandono de edição deve ser um número inteiro entre 1 e 15 minutos.")
+    try:
+        minutes = int(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("O tempo de abandono de edição deve ser um número inteiro entre 1 e 15 minutos.") from exc
+    if minutes < MIN_EDIT_LOCK_TIMEOUT_MINUTES or minutes > MAX_EDIT_LOCK_TIMEOUT_MINUTES:
+        raise ValueError(
+            f"O tempo de abandono de edição deve ficar entre {MIN_EDIT_LOCK_TIMEOUT_MINUTES} "
+            f"e {MAX_EDIT_LOCK_TIMEOUT_MINUTES} minutos."
+        )
+    return minutes
+
+
+def normalize_edit_lock_timeout_minutes(value: Any) -> int:
+    """Return a valid timeout in [1, 15], falling back to the default when unset/invalid."""
+    try:
+        return validate_edit_lock_timeout_minutes(value)
+    except ValueError:
+        return DEFAULT_EDIT_LOCK_TIMEOUT_MINUTES
+
 
 def _validate_key(entity_type: str, record_id: Any) -> None:
     if entity_type not in _ALLOWED_ENTITY_TYPES:
@@ -210,6 +238,24 @@ def release_session_locks(db_path: str, session_hash: str) -> dict[str, int]:
         )
         conn.commit()
         return {"released": cur.rowcount}
+    except Exception:
+        if conn.in_transaction:
+            conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def purge_expired_locks(db_path: str, now_epoch: float | None = None) -> dict[str, int]:
+    """Remove expired edit locks from SQLite."""
+    now = time.time() if now_epoch is None else float(now_epoch)
+    conn = _connect(db_path)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        ensure_lock_schema(conn)
+        cur = conn.execute("DELETE FROM record_edit_locks WHERE expires_at <= ?", (now,))
+        conn.commit()
+        return {"purged": cur.rowcount}
     except Exception:
         if conn.in_transaction:
             conn.rollback()

@@ -24,7 +24,7 @@ O **sino de alertas** no canto superior direito exibe o contador de avisos pende
 
 ### 1.3 Proteção contra edição dupla (locks globais)
 
-Ao abrir um registro para edição em **Clientes**, **Máquinas**, **Acessos**, **Chamados** ou **Financeiro**, o sistema cria um bloqueio no SQLite para a sessão atual com lease renovável de 15 minutos. Outras sessões veem o aviso de bloqueio até o encerramento da edição por **Salvar** ou **Cancelar edição**. Na mesma sessão, apenas um item por categoria pode permanecer em edição por vez, e os formulários de inclusão iniciam fechados até o clique explícito em **Cadastrar** ou **Cadastrar/Editar**.
+Ao abrir um registro para edição ou cadastro em **Clientes**, **Máquinas**, **Acessos**, **Chamados** ou **Financeiro**, o sistema cria um bloqueio no SQLite para a sessão atual com **tempo de abandono configurável de 1 a 15 minutos** (padrão 15 minutos, ajustável pelo administrador em **Configurações → Usuários**). Se o item ficar aberto sem nenhuma ação durante esse prazo, o sistema libera automaticamente o formulário e o lock no banco — tanto na própria sessão quanto para outros usuários — destravando novamente os demais itens daquela categoria e registrando o evento na auditoria. Enquanto uma edição estiver aberta, o topo da tela exibe o tempo restante até a liberação automática e o atalho **Liberar edição atual**.
 
 ---
 
