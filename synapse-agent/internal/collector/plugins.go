@@ -1,0 +1,482 @@
+package collector
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"synapse-agent/internal/config"
+)
+
+type cachedPluginOutput struct {
+	ranAt   time.Time
+	results []PluginResult
+}
+
+var (
+	pluginCacheMu sync.Mutex
+	pluginCache   = make(map[string]cachedPluginOutput)
+)
+
+// CollectLocalPlugins runs executable scripts in pluginsDir with a strict timeout.
+// Supports both full Local Check syntax:
+//
+//	<0|1|2|3|P> "Service Name" metric=value[unit];warn;crit;min;max|m2=v2 Summary text
+//
+// and simple 3-field syntax:
+//
+//	<0|1|2> <check_name> <summary text>
+func CollectLocalPlugins(ctx context.Context, pluginsDir string) []PluginResult {
+	entries, err := os.ReadDir(pluginsDir)
+	if err != nil {
+		return nil
+	}
+	results := make([]PluginResult, 0)
+	for _, entry := range entries {
+		if entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
+			continue
+		}
+		fullPath := filepath.Join(pluginsDir, entry.Name())
+		info, err := entry.Info()
+		if err != nil {
+			continue
+		}
+		if runtime.GOOS != "windows" && info.Mode()&0o111 == 0 {
+			continue
+		}
+		out, err := runScriptWithTimeout(ctx, fullPath, "auto", 10*time.Second)
+		if err != nil {
+			results = append(results, PluginResult{
+				Name:    entry.Name(),
+				Status:  "WARN",
+				Summary: "falha na execução do plugin: " + err.Error(),
+				Source:  "local",
+			})
+			continue
+		}
+		parsed := ParsePluginLocalOutput(out, entry.Name(), "local", "")
+		results = append(results, parsed...)
+	}
+	return results
+}
+
+// SyncAndCollectRemotePlugins verifies SHA-256 of Ed25519-authenticated plugins pushed by the server,
+// writes them to managedDir with restricted permissions, prunes removed plugins, and runs them
+// respecting each plugin's cache interval and timeout. Only active when cfg.AllowRemotePlugins is true.
+func SyncAndCollectRemotePlugins(ctx context.Context, cfg *config.Config, managedDir string) []PluginResult {
+	if !cfg.AllowRemotePlugins || len(cfg.ServerPlugins) == 0 || strings.TrimSpace(managedDir) == "" {
+		return nil
+	}
+	if err := os.MkdirAll(managedDir, 0o700); err != nil {
+		return nil
+	}
+
+	expectedFiles := make(map[string]struct{})
+	results := make([]PluginResult, 0)
+
+	for _, spec := range cfg.ServerPlugins {
+		targetOS := strings.ToLower(strings.TrimSpace(spec.TargetOS))
+		if targetOS != "" && targetOS != "any" && targetOS != runtime.GOOS {
+			continue
+		}
+		fname := sanitizePluginFilename(spec.Filename)
+		if fname == "" {
+			continue
+		}
+		rawBytes, err := base64.StdEncoding.DecodeString(strings.TrimSpace(spec.ContentB64))
+		if err != nil || len(rawBytes) == 0 || len(rawBytes) > 512*1024 {
+			results = append(results, PluginResult{
+				Name:     spec.Name,
+				Status:   "WARN",
+				Summary:  "plugin remoto ignorado: conteúdo base64 inválido ou excede 512 KB",
+				Source:   "remote",
+				PluginID: spec.ID,
+			})
+			continue
+		}
+		sum := sha256.Sum256(rawBytes)
+		gotHash := hex.EncodeToString(sum[:])
+		wantHash := strings.ToLower(strings.TrimSpace(spec.SHA256))
+		if wantHash == "" || gotHash != wantHash {
+			results = append(results, PluginResult{
+				Name:     spec.Name,
+				Status:   "CRIT",
+				Summary:  "plugin remoto bloqueado: falha na verificação de integridade SHA-256",
+				Source:   "remote",
+				PluginID: spec.ID,
+			})
+			continue
+		}
+
+		expectedFiles[fname] = struct{}{}
+		fullPath := filepath.Join(managedDir, fname)
+
+		// Rewrite only if missing or hash differs
+		needWrite := true
+		if curBytes, rerr := os.ReadFile(fullPath); rerr == nil {
+			curSum := sha256.Sum256(curBytes)
+			if hex.EncodeToString(curSum[:]) == gotHash {
+				needWrite = false
+			}
+		}
+		if needWrite {
+			mode := os.FileMode(0o700)
+			if runtime.GOOS == "windows" {
+				mode = 0o600
+			}
+			if werr := os.WriteFile(fullPath, rawBytes, mode); werr != nil {
+				results = append(results, PluginResult{
+					Name:     spec.Name,
+					Status:   "WARN",
+					Summary:  "falha ao gravar plugin remoto: " + werr.Error(),
+					Source:   "remote",
+					PluginID: spec.ID,
+				})
+				continue
+			}
+		}
+
+		// Cache interval check (e.g., 300s for heavy plugins like updates or SMART)
+		cacheInterval := time.Duration(spec.IntervalSeconds) * time.Second
+		if cacheInterval < 0 {
+			cacheInterval = 0
+		}
+		cacheKey := "remote:" + spec.ID + ":" + gotHash
+		if cacheInterval > 0 {
+			pluginCacheMu.Lock()
+			entry, ok := pluginCache[cacheKey]
+			pluginCacheMu.Unlock()
+			if ok && time.Since(entry.ranAt) < cacheInterval {
+				results = append(results, entry.results...)
+				continue
+			}
+		}
+
+		timeout := time.Duration(spec.TimeoutSeconds) * time.Second
+		if timeout < 2*time.Second || timeout > 30*time.Second {
+			timeout = 10 * time.Second
+		}
+		out, runErr := runScriptWithTimeout(ctx, fullPath, spec.Interpreter, timeout)
+		var outResults []PluginResult
+		if runErr != nil {
+			outResults = []PluginResult{{
+				Name:     spec.Name,
+				Status:   "WARN",
+				Summary:  "falha na execução do plugin remoto: " + runErr.Error(),
+				Source:   "remote",
+				PluginID: spec.ID,
+			}}
+		} else {
+			outResults = ParsePluginLocalOutput(out, spec.Name, "remote", spec.ID)
+			if len(outResults) == 0 {
+				outResults = []PluginResult{{
+					Name:     spec.Name,
+					Status:   "OK",
+					Summary:  "Executado sem saída de serviço",
+					Source:   "remote",
+					PluginID: spec.ID,
+				}}
+			}
+		}
+		if cacheInterval > 0 {
+			pluginCacheMu.Lock()
+			pluginCache[cacheKey] = cachedPluginOutput{ranAt: time.Now(), results: outResults}
+			pluginCacheMu.Unlock()
+		}
+		results = append(results, outResults...)
+	}
+
+	// Prune obsolete managed plugins removed on the server
+	if entries, err := os.ReadDir(managedDir); err == nil {
+		for _, e := range entries {
+			if e.IsDir() {
+				continue
+			}
+			if _, keep := expectedFiles[e.Name()]; !keep {
+				_ = os.Remove(filepath.Join(managedDir, e.Name()))
+			}
+		}
+	}
+
+	return results
+}
+
+func sanitizePluginFilename(raw string) string {
+	base := filepath.Base(strings.TrimSpace(raw))
+	if base == "" || base == "." || base == ".." || strings.ContainsAny(base, `/\:*?"<>|`) {
+		return ""
+	}
+	return base
+}
+
+func runScriptWithTimeout(ctx context.Context, fullPath, interpreter string, timeout time.Duration) (string, error) {
+	cctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	interp := strings.ToLower(strings.TrimSpace(interpreter))
+	ext := strings.ToLower(filepath.Ext(fullPath))
+	var cmd *exec.Cmd
+
+	switch {
+		case interp == "powershell" || (interp == "auto" && ext == ".ps1"):
+			psBin := "powershell.exe"
+			if runtime.GOOS != "windows" {
+				psBin = "pwsh"
+			}
+			cmd = exec.CommandContext(cctx, psBin, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", fullPath)
+		case interp == "vbs" || interp == "cscript" || (interp == "auto" && ext == ".vbs"):
+			cmd = exec.CommandContext(cctx, "cscript.exe", "//Nologo", "//B", fullPath)
+		case interp == "cmd" || (interp == "auto" && (ext == ".bat" || ext == ".cmd")):
+			cmd = exec.CommandContext(cctx, "cmd.exe", "/C", fullPath)
+		case interp == "python3" || interp == "python" || (interp == "auto" && ext == ".py"):
+			pyBin := "python3"
+			if runtime.GOOS == "windows" {
+				pyBin = "python"
+			}
+			cmd = exec.CommandContext(cctx, pyBin, fullPath)
+		case interp == "bash" || (interp == "auto" && ext == ".bash" && runtime.GOOS != "windows"):
+			cmd = exec.CommandContext(cctx, "bash", fullPath)
+		case interp == "sh" || (interp == "auto" && ext == ".sh" && runtime.GOOS != "windows"):
+			cmd = exec.CommandContext(cctx, "sh", fullPath)
+	default:
+		cmd = exec.CommandContext(cctx, fullPath)
+	}
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+// ParsePluginLocalOutput parses standard Local Check lines (including quoted service names,
+// pipe-separated perfdata with thresholds, and dynamic status "P") as well as legacy 3-part lines.
+func ParsePluginLocalOutput(rawOutput, fallbackName, source, pluginID string) []PluginResult {
+	results := make([]PluginResult, 0)
+	currentSection := ""
+
+	for _, rawLine := range strings.Split(rawOutput, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if strings.HasPrefix(line, "<<<") && strings.HasSuffix(line, ">>>") {
+			currentSection = strings.Trim(line, "<>")
+			continue
+		}
+		// Tokenize: <state> <"service name"|service_name> <perfdata|-> <summary...>
+		stateTok, rest := splitFirstToken(line)
+		upperState := strings.ToUpper(stateTok)
+		isValidState := upperState == "0" || upperState == "1" || upperState == "2" || upperState == "3" ||
+			upperState == "P" || upperState == "OK" || upperState == "WARN" || upperState == "CRIT"
+		if !isValidState || rest == "" {
+			continue
+		}
+
+		svcName, afterName := splitServiceName(rest)
+		if svcName == "" {
+			svcName = fallbackName
+			if currentSection != "" {
+				svcName = currentSection
+			}
+		}
+
+		perfTok, summary := splitFirstToken(afterName)
+		var metrics []PluginMetric
+		if perfTok == "-" {
+			// Standard local check with no metrics
+		} else if strings.Contains(perfTok, "=") {
+			metrics = parsePluginPerfdata(perfTok)
+		} else {
+			// Legacy 3-field format: "<0|1|2> <name> <summary>"
+			if summary != "" {
+				summary = perfTok + " " + summary
+			} else {
+				summary = perfTok
+			}
+		}
+
+		status := "OK"
+		switch upperState {
+		case "0", "OK":
+			status = "OK"
+		case "1", "WARN", "3":
+			status = "WARN"
+		case "2", "CRIT":
+			status = "CRIT"
+		case "P":
+			status = evaluateDynamicPluginStatus(metrics)
+		}
+
+		results = append(results, PluginResult{
+			Name:     svcName,
+			Status:   status,
+			Summary:  strings.TrimSpace(summary),
+			Source:   source,
+			PluginID: pluginID,
+			Metrics:  metrics,
+		})
+	}
+	return results
+}
+
+func splitFirstToken(s string) (string, string) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "", ""
+	}
+	for i, r := range s {
+		if r == ' ' || r == '\t' {
+			return s[:i], strings.TrimSpace(s[i+1:])
+		}
+	}
+	return s, ""
+}
+
+func splitServiceName(s string) (string, string) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "", ""
+	}
+	if s[0] == '"' || s[0] == '\'' {
+		q := s[0]
+		end := strings.IndexByte(s[1:], q)
+		if end >= 0 {
+			name := strings.TrimSpace(s[1 : 1+end])
+			rest := strings.TrimSpace(s[2+end:])
+			return name, rest
+		}
+	}
+	return splitFirstToken(s)
+}
+
+func parsePluginPerfdata(perfField string) []PluginMetric {
+	parts := strings.Split(perfField, "|")
+	out := make([]PluginMetric, 0, len(parts))
+	for _, raw := range parts {
+		raw = strings.TrimSpace(raw)
+		eq := strings.IndexByte(raw, '=')
+		if eq <= 0 {
+			continue
+		}
+		mName := strings.TrimSpace(raw[:eq])
+		rhs := strings.TrimSpace(raw[eq+1:])
+		fields := strings.Split(rhs, ";")
+		val, unit, ok := parseNumberWithUnit(fields[0])
+		if !ok {
+			continue
+		}
+		pm := PluginMetric{Name: mName, Value: val, Unit: unit}
+		if len(fields) > 1 {
+			pm.Warn = parseOptionalThreshold(fields[1])
+		}
+		if len(fields) > 2 {
+			pm.Crit = parseOptionalThreshold(fields[2])
+		}
+		if len(fields) > 3 {
+			pm.Min = parseOptionalFloat(fields[3])
+		}
+		if len(fields) > 4 {
+			pm.Max = parseOptionalFloat(fields[4])
+		}
+		out = append(out, pm)
+	}
+	return out
+}
+
+func parseNumberWithUnit(token string) (float64, string, bool) {
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return 0, "", false
+	}
+	idx := 0
+	for idx < len(token) {
+		ch := token[idx]
+		if (ch >= '0' && ch <= '9') || ch == '.' || ch == '-' || ch == '+' {
+			idx++
+		} else {
+			break
+		}
+	}
+	if idx == 0 {
+		return 0, "", false
+	}
+	v, err := strconv.ParseFloat(token[:idx], 64)
+	if err != nil {
+		return 0, "", false
+	}
+	unit := strings.TrimSpace(token[idx:])
+	return v, unit, true
+}
+
+func parseOptionalFloat(s string) *float64 {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return nil
+	}
+	v, _, ok := parseNumberWithUnit(s)
+	if !ok {
+		return nil
+	}
+	return &v
+}
+
+// parseOptionalThreshold handles upper thresholds "80" or "lower:upper" ("10:80") by extracting upper bound.
+func parseOptionalThreshold(s string) *float64 {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return nil
+	}
+	if colon := strings.LastIndexByte(s, ':'); colon >= 0 {
+		upper := strings.TrimSpace(s[colon+1:])
+		if upper != "" {
+			return parseOptionalFloat(upper)
+		}
+		return nil
+	}
+	return parseOptionalFloat(s)
+}
+
+func evaluateDynamicPluginStatus(metrics []PluginMetric) string {
+	status := "OK"
+	for _, m := range metrics {
+		if m.Crit != nil && m.Value >= *m.Crit {
+			return "CRIT"
+		}
+		if m.Warn != nil && m.Value >= *m.Warn {
+			status = "WARN"
+		}
+	}
+	return status
+}
+
+// DefaultManagedPluginsDir resolves the sibling managed_plugins directory next to configPath.
+func DefaultManagedPluginsDir(configPath string) string {
+	dir := filepath.Dir(strings.TrimSpace(configPath))
+	if dir == "" || dir == "." {
+		return "managed_plugins"
+	}
+	return filepath.Join(dir, "managed_plugins")
+}
+
+// DescribeRemotePlugins formats a short CLI listing of synced server plugins.
+func DescribeRemotePlugins(cfg *config.Config) string {
+	var b strings.Builder
+	mode := "DESABILITADO (somente coletores nativos)"
+	if cfg.AllowRemotePlugins {
+		mode = "HABILITADO (executa scripts assinados Ed25519 + verificados por SHA-256)"
+	}
+	fmt.Fprintf(&b, "Modo de plugins remotos: %s\n", mode)
+	fmt.Fprintf(&b, "Plugins recebidos do servidor (%d):\n", len(cfg.ServerPlugins))
+	for _, p := range cfg.ServerPlugins {
+		fmt.Fprintf(&b, "  - %s | arquivo=%s | os=%s | intervalo=%ds | sha256=%.12s...\n",
+			p.Name, p.Filename, p.TargetOS, p.IntervalSeconds, p.SHA256)
+	}
+	return b.String()
+}
