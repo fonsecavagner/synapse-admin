@@ -48,6 +48,7 @@ Administradores têm acesso completo. Para outros usuários, **Propostas** inici
 ## Requisitos
 
 Python 3.10 ou superior.
+Sqlite3.
 
 ## Testes automatizados
 
@@ -200,9 +201,9 @@ O token é cifrado com `APP_ENCRYPTION_KEY` no SQLite e mascarado na interface. 
 
 ## Locks globais de edição (prevenção de edição dupla)
 
-- O módulo `record_locks.py` mantém bloqueios persistidos no SQLite (`record_edit_locks`) com `BEGIN IMMEDIATE`, lease renovável (15 minutos) e identificação pelo hash SHA-256 da sessão autenticada.
+- O módulo `record_locks.py` mantém bloqueios persistidos no SQLite (`record_edit_locks`) com `BEGIN IMMEDIATE`, prazo configurável de abandono entre **1 e 15 minutos** (padrão 15 minutos, ajustável pelo administrador em **Configurações → Usuários**) e identificação pelo hash SHA-256 da sessão autenticada.
 - Apenas uma sessão por vez pode editar um mesmo registro em **Clientes**, **Máquinas** (incluindo atividades da máquina), **Acessos**, **Chamados** e **Financeiro** (faturas/NFS-e, lançamentos manuais e contratos — sendo que a edição de contrato no Financeiro compartilha o mesmo lock global `client` da tela de Clientes).
-- A titularidade do lock é verificada novamente imediatamente antes de gravar ou excluir. Os locks são liberados ao salvar, cancelar/encerrar edição, fazer logout, expirar por ociosidade, ativar manutenção ou restaurar backup.
+- Se uma edição ou cadastro for abandonado sem ação até o tempo configurado, o sistema encerra automaticamente a operação (inclusive na própria sessão), remove o lock no SQLite, destrava os demais itens daquela categoria, registra `EDIT_LOCK_ABANDONED` na auditoria e exibe aviso informativo. Os locks também são liberados ao salvar, cancelar/encerrar edição, clicar em **Liberar edição atual**, fazer logout, expirar por ociosidade, ativar manutenção ou restaurar backup.
 
 ## Respostas por e-mail em chamados e separação de atividades
 
