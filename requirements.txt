@@ -1,0 +1,9 @@
+streamlit>=1.50,<2
+cryptography>=42,<47
+pandas>=2,<3
+python-dotenv>=1,<2
+reportlab>=4,<5
+Pillow>=9,<12
+streamlit-cookies-controller>=0.0.4,<0.1
+qrcode[pil]>=7.4,<9
+plotly>=5.24,<7

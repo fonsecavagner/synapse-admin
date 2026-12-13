@@ -1,0 +1,344 @@
+package config
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+
+	agentcrypto "synapse-agent/internal/crypto"
+)
+
+const AgentVersion = "1.0.0"
+
+// AllowedIntervals defines the installation-selectable push intervals in seconds:
+// 30s, 1m (default), 2m, 3m, 5m.
+var AllowedIntervals = []int{30, 60, 120, 180, 300}
+
+const DefaultIntervalSeconds = 60
+
+// MIBOIDSpec defines an equipment-specific OID pushed by the server from a MIB profile.
+type MIBOIDSpec struct {
+	Label   string `json:"label"`
+	OID     string `json:"oid"`
+	Mode    string `json:"mode,omitempty"` // "get" (default) or "walk"
+	Unit    string `json:"unit,omitempty"`
+	Profile string `json:"profile,omitempty"`
+}
+
+// RemotePluginSpec describes a Synapse agent plugin (native or imported .mkp) pushed by the server inside the Ed25519-signed reply.
+type RemotePluginSpec struct {
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	Filename        string `json:"filename"`
+	TargetOS        string `json:"target_os,omitempty"`   // any, linux, windows, darwin
+	Interpreter     string `json:"interpreter,omitempty"` // auto, sh, bash, python3, powershell, cmd
+	ContentB64      string `json:"content_b64"`
+	SHA256          string `json:"sha256"`
+	IntervalSeconds int    `json:"interval_seconds,omitempty"`
+	TimeoutSeconds  int    `json:"timeout_seconds,omitempty"`
+}
+
+// SNMPTarget holds an SNMP v1, v2c or v3 device configuration (both local agent config and server-synced).
+type SNMPTarget struct {
+	TargetMachineID int               `json:"target_machine_id,omitempty"`
+	Name            string            `json:"name"`
+	Host            string            `json:"host"`
+	Port            int               `json:"port"`
+	Version         string            `json:"version"` // v1, v2c, v3
+	Community       string            `json:"community,omitempty"`
+	V3Username      string            `json:"v3_username,omitempty"`
+	V3SecurityLevel string            `json:"v3_security_level,omitempty"` // noAuthNoPriv, authNoPriv, authPriv
+	V3AuthProtocol  string            `json:"v3_auth_protocol,omitempty"`  // MD5, SHA, SHA256, SHA512
+	V3AuthPassword  string            `json:"v3_auth_password,omitempty"`
+	V3PrivProtocol  string            `json:"v3_priv_protocol,omitempty"` // DES, AES, AES192, AES256
+	V3PrivPassword  string            `json:"v3_priv_password,omitempty"`
+	ExtraOIDs       map[string]string `json:"extra_oids,omitempty"`
+	MIBOIDs         []MIBOIDSpec      `json:"mib_oids,omitempty"`
+}
+
+// Config is persisted on the monitored host with restricted permissions (0600 on Unix).
+type Config struct {
+	ServerURL          string       `json:"server_url"`
+	CACertPath         string       `json:"ca_cert_path,omitempty"`
+	InsecureSkipVerify bool         `json:"insecure_skip_verify,omitempty"`
+	IntervalSeconds    int          `json:"interval_seconds"`
+	AgentUUID          string       `json:"agent_uuid,omitempty"`
+	KeyGeneration      int          `json:"key_generation,omitempty"`
+	KeyFingerprint     string       `json:"key_fingerprint,omitempty"`
+	AgentX25519PrivB64 string       `json:"agent_x25519_priv_b64,omitempty"`
+	AgentX25519PubB64  string       `json:"agent_x25519_pub_b64,omitempty"`
+	AgentEd25519PrivB64 string      `json:"agent_ed25519_priv_b64,omitempty"`
+	AgentEd25519PubB64 string       `json:"agent_ed25519_pub_b64,omitempty"`
+	ServerX25519PubB64 string       `json:"server_x25519_pub_b64,omitempty"`
+	ServerEd25519PubB64 string      `json:"server_ed25519_pub_b64,omitempty"`
+	SessionKeyB64      string       `json:"session_key_b64,omitempty"`
+	LastSeq            int64        `json:"last_seq"`
+	MonitoredServices  []string     `json:"monitored_services,omitempty"`
+	MonitoredProcesses []string     `json:"monitored_processes,omitempty"`
+	SNMPEnabled        bool         `json:"snmp_enabled"`
+	AllowLocalSNMP     bool         `json:"allow_local_snmp,omitempty"`
+	LocalSNMPTargets   []SNMPTarget `json:"local_snmp_targets,omitempty"`
+	ServerSNMPTargets  []SNMPTarget `json:"server_snmp_targets,omitempty"`
+		LocalSNMPSealedB64  string             `json:"local_snmp_sealed_b64,omitempty"`
+		ServerSNMPSealedB64 string             `json:"server_snmp_sealed_b64,omitempty"`
+		PluginsDir          string             `json:"plugins_dir,omitempty"`
+		AllowRemotePlugins  bool               `json:"allow_remote_plugins,omitempty"`
+		ManagedPluginsDir   string             `json:"managed_plugins_dir,omitempty"`
+		ServerPlugins       []RemotePluginSpec `json:"server_plugins,omitempty"`
+		Revoked             bool               `json:"revoked,omitempty"`
+		RevokedReason       string             `json:"revoked_reason,omitempty"`
+	}
+
+// DefaultConfigPath returns the standard OS-specific configuration file path.
+func DefaultConfigPath() string {
+	if env := strings.TrimSpace(os.Getenv("SYNAPSE_AGENT_CONFIG")); env != "" {
+		return env
+	}
+	switch runtime.GOOS {
+	case "windows":
+		base := os.Getenv("ProgramData")
+		if base == "" {
+			base = `C:\ProgramData`
+		}
+		return filepath.Join(base, "SynapseAgent", "config.json")
+	case "darwin":
+		return "/Library/Application Support/SynapseAgent/config.json"
+	default:
+		return "/etc/synapse-agent/config.json"
+	}
+}
+
+// ValidateInterval ensures the interval is one of the allowed options (30, 60, 120, 180, 300).
+func ValidateInterval(seconds int) (int, error) {
+	if seconds == 0 {
+		return DefaultIntervalSeconds, nil
+	}
+	if !slices.Contains(AllowedIntervals, seconds) {
+		return 0, fmt.Errorf("intervalo inválido (%ds): escolha entre 30, 60, 120, 180 ou 300 segundos", seconds)
+	}
+	return seconds, nil
+}
+
+// NormalizeSNMPTarget validates and normalizes a single SNMP target.
+func NormalizeSNMPTarget(t SNMPTarget) (SNMPTarget, error) {
+	t.Name = strings.TrimSpace(t.Name)
+	t.Host = strings.TrimSpace(t.Host)
+	if t.Name == "" || t.Host == "" {
+		return t, errors.New("nome e host/IP são obrigatórios para o alvo SNMP")
+	}
+	if t.Port <= 0 || t.Port > 65535 {
+		t.Port = 161
+	}
+	t.Version = strings.ToLower(strings.TrimSpace(t.Version))
+	switch t.Version {
+	case "v1", "1":
+		t.Version = "v1"
+	case "v2", "v2c", "2c", "":
+		t.Version = "v2c"
+	case "v3", "3":
+		t.Version = "v3"
+	default:
+		return t, fmt.Errorf("versão SNMP inválida '%s': use v1, v2c ou v3", t.Version)
+	}
+	if t.Version == "v1" || t.Version == "v2c" {
+		t.Community = strings.TrimSpace(t.Community)
+		if t.Community == "" {
+			t.Community = "public"
+		}
+		t.V3Username = ""
+		t.V3SecurityLevel = ""
+		t.V3AuthProtocol = ""
+		t.V3AuthPassword = ""
+		t.V3PrivProtocol = ""
+		t.V3PrivPassword = ""
+	} else {
+		t.Community = ""
+		t.V3Username = strings.TrimSpace(t.V3Username)
+		if t.V3Username == "" {
+			return t, errors.New("SNMP v3 exige v3_username")
+		}
+		t.V3SecurityLevel = strings.TrimSpace(t.V3SecurityLevel)
+		switch t.V3SecurityLevel {
+		case "", "authPriv":
+			t.V3SecurityLevel = "authPriv"
+		case "noAuthNoPriv", "authNoPriv":
+		default:
+			return t, fmt.Errorf("nível de segurança SNMP v3 inválido: %s", t.V3SecurityLevel)
+		}
+		if t.V3SecurityLevel != "noAuthNoPriv" {
+			t.V3AuthProtocol = strings.ToUpper(strings.TrimSpace(t.V3AuthProtocol))
+			if t.V3AuthProtocol == "" {
+				t.V3AuthProtocol = "SHA256"
+			}
+			switch t.V3AuthProtocol {
+			case "MD5", "SHA", "SHA256", "SHA512":
+			default:
+				return t, fmt.Errorf("protocolo de autenticação SNMP v3 inválido: %s", t.V3AuthProtocol)
+			}
+			if strings.TrimSpace(t.V3AuthPassword) == "" {
+				return t, errors.New("SNMP v3 com autenticação exige v3_auth_password")
+			}
+		} else {
+			t.V3AuthProtocol = ""
+			t.V3AuthPassword = ""
+		}
+		if t.V3SecurityLevel == "authPriv" {
+			t.V3PrivProtocol = strings.ToUpper(strings.TrimSpace(t.V3PrivProtocol))
+			if t.V3PrivProtocol == "" {
+				t.V3PrivProtocol = "AES"
+			}
+			switch t.V3PrivProtocol {
+			case "DES", "AES", "AES192", "AES256":
+			default:
+				return t, fmt.Errorf("protocolo de privacidade SNMP v3 inválido: %s", t.V3PrivProtocol)
+			}
+			if strings.TrimSpace(t.V3PrivPassword) == "" {
+				return t, errors.New("SNMP v3 authPriv exige v3_priv_password")
+			}
+		} else {
+			t.V3PrivProtocol = ""
+			t.V3PrivPassword = ""
+		}
+	}
+	return t, nil
+}
+
+// EffectiveSNMPTargets returns SNMP targets managed centrally by the server web UI.
+// Local targets are only merged when AllowLocalSNMP is explicitly enabled (server targets take priority).
+func (c *Config) EffectiveSNMPTargets() []SNMPTarget {
+	seen := make(map[string]struct{})
+	out := make([]SNMPTarget, 0, len(c.LocalSNMPTargets)+len(c.ServerSNMPTargets))
+	if c.SNMPEnabled {
+		for _, t := range c.ServerSNMPTargets {
+			norm, err := NormalizeSNMPTarget(t)
+			if err != nil {
+				continue
+			}
+			key := strings.ToLower(norm.Name)
+			if _, dup := seen[key]; dup {
+				continue
+			}
+			seen[key] = struct{}{}
+			out = append(out, norm)
+		}
+	}
+	if c.AllowLocalSNMP {
+		for _, t := range c.LocalSNMPTargets {
+			norm, err := NormalizeSNMPTarget(t)
+			if err != nil {
+				continue
+			}
+			key := strings.ToLower(norm.Name)
+			if _, dup := seen[key]; dup {
+				continue
+			}
+			seen[key] = struct{}{}
+			out = append(out, norm)
+		}
+	}
+	return out
+}
+
+// IsEnrolled reports whether the agent has active asymmetric and session keys saved.
+func (c *Config) IsEnrolled() bool {
+	return strings.TrimSpace(c.AgentUUID) != "" &&
+		c.KeyGeneration > 0 &&
+		strings.TrimSpace(c.SessionKeyB64) != "" &&
+		strings.TrimSpace(c.AgentEd25519PrivB64) != "" &&
+		!c.Revoked
+}
+
+// Load reads config from disk.
+func Load(path string) (*Config, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var cfg Config
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		return nil, fmt.Errorf("configuração JSON inválida em %s: %w", path, err)
+	}
+	if cfg.IntervalSeconds == 0 {
+		cfg.IntervalSeconds = DefaultIntervalSeconds
+	}
+	// Decrypt sealed SNMP targets stored at rest when session_key is available.
+	if sessKey, err := base64.StdEncoding.DecodeString(strings.TrimSpace(cfg.SessionKeyB64)); err == nil && len(sessKey) == 32 && cfg.AgentUUID != "" {
+		if cfg.ServerSNMPSealedB64 != "" {
+			if plain, err := agentcrypto.OpenLocalData(sessKey, cfg.AgentUUID, "server_snmp", cfg.ServerSNMPSealedB64); err == nil {
+				var targets []SNMPTarget
+				if json.Unmarshal(plain, &targets) == nil {
+					cfg.ServerSNMPTargets = targets
+				}
+			}
+		}
+		if cfg.LocalSNMPSealedB64 != "" {
+			if plain, err := agentcrypto.OpenLocalData(sessKey, cfg.AgentUUID, "local_snmp", cfg.LocalSNMPSealedB64); err == nil {
+				var targets []SNMPTarget
+				if json.Unmarshal(plain, &targets) == nil {
+					cfg.LocalSNMPTargets = targets
+				}
+			}
+		}
+	}
+	return &cfg, nil
+}
+
+// Save writes config atomically with restrictive permissions (0600 on Unix).
+func Save(path string, cfg *Config) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("falha ao criar diretório %s: %w", dir, err)
+	}
+	// Persist SNMP credentials encrypted at rest whenever the agent is enrolled with a session key.
+	toDisk := *cfg
+	if sessKey, err := base64.StdEncoding.DecodeString(strings.TrimSpace(cfg.SessionKeyB64)); err == nil && len(sessKey) == 32 && cfg.AgentUUID != "" {
+		if len(cfg.ServerSNMPTargets) > 0 {
+			if plain, err := json.Marshal(cfg.ServerSNMPTargets); err == nil {
+				if sealed, err := agentcrypto.SealLocalData(sessKey, cfg.AgentUUID, "server_snmp", plain); err == nil {
+					toDisk.ServerSNMPSealedB64 = sealed
+					toDisk.ServerSNMPTargets = nil
+				}
+			}
+		} else {
+			toDisk.ServerSNMPSealedB64 = ""
+			toDisk.ServerSNMPTargets = nil
+		}
+		if len(cfg.LocalSNMPTargets) > 0 {
+			if plain, err := json.Marshal(cfg.LocalSNMPTargets); err == nil {
+				if sealed, err := agentcrypto.SealLocalData(sessKey, cfg.AgentUUID, "local_snmp", plain); err == nil {
+					toDisk.LocalSNMPSealedB64 = sealed
+					toDisk.LocalSNMPTargets = nil
+				}
+			}
+		} else {
+			toDisk.LocalSNMPSealedB64 = ""
+			toDisk.LocalSNMPTargets = nil
+		}
+	}
+	data, err := json.MarshalIndent(&toDisk, "", "  ")
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return fmt.Errorf("falha ao gravar arquivo temporário %s: %w", tmp, err)
+	}
+	if runtime.GOOS != "windows" {
+		_ = os.Chmod(tmp, 0o600)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("falha ao mover configuração para %s: %w", path, err)
+	}
+	if runtime.GOOS != "windows" {
+		_ = os.Chmod(path, 0o600)
+	}
+	return nil
+}
