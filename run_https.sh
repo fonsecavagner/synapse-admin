@@ -35,6 +35,7 @@ export SYNAPSE_TICKET_WORKER_MANAGED=1
 
 rotate_private_log() {
   local log_file="$1"
+  mkdir -p "$(dirname "${log_file}")"
   if [[ -f "${log_file}" && "$(wc -c <"${log_file}")" -gt 1048576 ]]; then
     mv -f "${log_file}" "${log_file}.1"
     chmod 600 "${log_file}.1"
