@@ -10,7 +10,9 @@ import json
 import os
 import re
 import secrets
+import shutil
 import sqlite3
+import subprocess
 import tarfile
 import time
 import uuid
@@ -3379,6 +3381,73 @@ def _guess_plugin_os_and_interpreter(filename: str, content: str) -> tuple[str, 
     if "/sh" in first_line:
         return "linux", "sh"
     return "linux", "auto"
+
+
+def validate_agent_plugin_script(filename: str, target_os: str, interpreter: str, script_content: str) -> dict[str, Any]:
+    """Preflight plugin content without executing third-party code on the web server."""
+    issues: list[str] = []
+    warnings: list[str] = []
+    raw_name = str(filename or "").strip()
+    clean_name = sanitize_plugin_filename(raw_name)
+    if "/" in raw_name or "\\" in raw_name or raw_name in (".", ".."):
+        issues.append("Nome de arquivo não pode conter caminhos ou separadores.")
+    raw = str(script_content or "")
+    if not clean_name:
+        issues.append("Nome de arquivo inválido.")
+    if not raw.strip():
+        issues.append("O conteúdo do script está vazio.")
+    if "\x00" in raw:
+        issues.append("O conteúdo contém byte NUL.")
+    if len(raw.encode("utf-8")) > MAX_PLUGIN_SCRIPT_BYTES:
+        issues.append("O script excede o limite de 256 KB.")
+    os_value = str(target_os or "any").strip().lower()
+    if os_value not in VALID_PLUGIN_OS:
+        issues.append("Sistema operacional de destino inválido.")
+    interp = str(interpreter or "auto").strip().lower()
+    if interp not in VALID_PLUGIN_INTERPRETERS:
+        issues.append("Interpretador não suportado.")
+    if issues:
+        return {"ok": False, "syntax_checked": False, "issues": issues, "warnings": warnings}
+
+    syntax_checked = False
+    effective_interp = interp
+    if effective_interp == "auto":
+        _, effective_interp = _guess_plugin_os_and_interpreter(clean_name, raw)
+    if effective_interp in ("python", "python3") or clean_name.lower().endswith(".py"):
+        try:
+            ast.parse(raw, filename=clean_name)
+            syntax_checked = True
+        except SyntaxError as exc:
+            issues.append(f"Sintaxe Python inválida na linha {exc.lineno}: {exc.msg}.")
+    elif effective_interp in ("sh", "bash") or clean_name.lower().endswith((".sh", ".bash")):
+        shell_name = "bash" if effective_interp == "bash" or clean_name.lower().endswith(".bash") else "sh"
+        shell_path = shutil.which(shell_name)
+        if not shell_path and shell_name == "bash":
+            shell_path = shutil.which("sh")
+            shell_name = "sh"
+        if shell_path:
+            try:
+                checked = subprocess.run(
+                    [shell_path, "-n"], input=raw, text=True, capture_output=True, timeout=3, check=False
+                )
+                syntax_checked = True
+                if checked.returncode:
+                    detail = (checked.stderr or checked.stdout or "syntax check failed").strip().splitlines()
+                    issues.append(f"Sintaxe {shell_name} inválida: {detail[0][:240]}.")
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                warnings.append(f"Não foi possível concluir a validação de sintaxe do shell: {exc.__class__.__name__}.")
+        else:
+            warnings.append("Interpretador de shell não instalado no servidor; sintaxe não verificada.")
+    elif effective_interp in ("powershell", "cmd") or clean_name.lower().endswith((".ps1", ".bat", ".cmd", ".vbs")):
+        warnings.append("Este interpretador não está disponível para parser seguro neste servidor; valide a sintaxe no SO de destino.")
+    else:
+        warnings.append("Interpretador automático não identificado; sintaxe não foi verificada.")
+
+    lowered = raw.lower()
+    if any(marker in lowered for marker in ("rm -rf", "invoke-expression", "iex ", "downloadstring", "curl ", "wget ", "sudo ", "chmod 777")):
+        warnings.append("Há comandos potencialmente sensíveis; revise o conteúdo antes de atribuir a um agente.")
+    warnings.append("Pré-teste estático não executa o script e não comprova segurança ou sucesso no host.")
+    return {"ok": not issues, "syntax_checked": syntax_checked, "issues": issues, "warnings": warnings}
 
 
 def _extract_snmp_trees_from_python(py_source: str, source_file: str) -> list[dict[str, Any]]:

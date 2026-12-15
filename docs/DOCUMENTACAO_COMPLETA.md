@@ -11,7 +11,6 @@ O projeto é licenciado sob a **GNU Affero General Public License v3.0 (GNU AGPL
 | Guia | Conteúdo principal |
 |---|---|
 | **[Documentação Completa (este arquivo)](DOCUMENTACAO_COMPLETA.md)** | Visão geral do projeto, arquitetura técnica, mapa de módulos, integrações externas e funções usadas por múltiplos módulos. |
-| **[Instalação do Servidor e Configurações Iniciais](INSTALACAO_SERVIDOR_E_CONFIGURACAO.md)** | Requisitos do servidor, `.env`, chave de criptografia, HTTPS/TLS, portas, `systemd`, backup automático, API de saúde e checklist de primeiro acesso. |
 | **[Instalação dos Agentes de Monitoramento](INSTALACAO_AGENTES.md)** | Pré-requisitos de software no cliente, instalação passo a passo em Linux, Windows, FreeBSD, OpenBSD e macOS, SNMP, os 77 checks embarcados por SO, plugins e solução de problemas. |
 | **[Manual de Uso do Sistema](MANUAL_DE_USO.md)** | Operação diária de todos os menus, submenus, abas, fluxos de trabalho, permissões por perfil e regras de negócio. |
 
@@ -27,7 +26,6 @@ O Synapse Admin opera com um servidor central e, opcionalmente, agentes distribu
 |                                                                         |
 |  1. Interface Web (Streamlit — app.py) ............... HTTPS :8501      |
 |  2. API de Agentes Go (agent_api.py) ................. HTTPS :8766      |
-|  3. API REST de Saúde (health_api.py) ................ HTTP  :8765      |
 |  4. Worker IMAP de Chamados (ticket_worker.py) ....... contínuo         |
 |  5. Worker de Backup e Retenção (backup_worker.py) ... agendado         |
 |                                                                         |
@@ -70,7 +68,6 @@ O Synapse Admin opera com um servidor central e, opcionalmente, agentes distribu
 | **Chamados** | `Chamados` | `app.py`, `ticket_email.py`, `ticket_worker.py`, `ticket_events.py`, `ticket_notifications.py` | Help desk com abertura manual ou via IMAP (comum, Google, Microsoft 365, OAuth2 genérico), triagem automática por domínio, threading de respostas, comentários, atividades do chamado e integração com atividades de máquina. |
 | **Monitoramento** | `Monitoramento` | `monitoring_ui.py`, `telemetry.py`, `agent_api.py`, `dashboard_components.py`, `monitoring_reports.py`, `monitoring_notifications.py`, `synapse-agent/` | Telemetria em tempo real via agentes Go e SNMP v1/v2c/v3, dashboards configuráveis (Grade e Mapa) com rotação e modo Tela Cheia, semáforos, inventário de hardware, 77 checks embarcados por SO, MIBs, plugins remotos, alertas e relatórios PDF. |
 | **Minha Empresa** | `Minha Empresa` | `app.py` | Cadastro da prestadora de serviços (razão social, nome fantasia, CNPJ, contatos e endereço), usado em cabeçalhos de relatórios e propostas. |
-| **Configurações** | `Configurações → ...` | `app.py`, `mfa.py`, `backup_worker.py`, `health_api.py`, `record_locks.py`, `client_scope.py` | Certificados HTTPS, Usuários e permissões, Auditoria e autoauditoria, Backup/Restauração/Manutenção/Recriar banco, Chamados por e-mail, Telegram, Notificações internas, E-mail SMTP/OAuth2 e Personalização da interface. |
 
 ---
 
@@ -101,6 +98,5 @@ Vários subsistemas do Synapse Admin foram construídos como serviços transvers
 | **Servidor SMTP de Envio** | SMTP TLS/STARTTLS (senha/app password ou OAuth2 com refresh token) | `Configurações → Configuração de e-mail` | Propostas, Financeiro, Chamados e Monitoramento. |
 | **Telegram Bot API** | HTTPS (`api.telegram.org`) com token cifrado e Chat ID numérico | `Configurações → Configuração do Telegram` | Chamados e Monitoramento. |
 | **Extratos Bancários OFX** | Importação local de arquivos `.ofx` (até 10 MB, deduplicação por FITID) | `Financeiro → Importar OFX` | Financeiro e Reconciliação. |
-| **Monitoramento Externo (Health API)** | REST JSON (`GET /health/live` e `GET /health/ready`) com Bearer token opcional/obrigatório fora de loopback | `.env` (`SYNAPSE_HEALTH_*`) | Integração com ferramentas externas (ex.: Zabbix ou Checkmk) para vigiar a saúde do próprio servidor Synapse. |
 | **Agentes Go e SNMP** | HTTPS push cifrado (`X25519 + Ed25519 + HKDF-SHA256 + AES-256-GCM`) + SNMP `v1`/`v2c`/`v3` + importação de MIBs (`.mib`/`.my`) | `Monitoramento → Agentes, Chaves e SNMP` | Monitoramento, Dashboards, Semáforos e Relatórios de Monitoração. |
 | **Pacotes `.mkp` (`exchange.checkmk.com`)** | Importação **experimental** de pacotes `.mkp` com entrega cifrada/assinada aos agentes | `Monitoramento → Agentes, Chaves e SNMP → Plugins de Monitoração` | Monitoramento (extensão opcional de scripts de agente; pode não funcionar com todos os plugins de terceiros). |

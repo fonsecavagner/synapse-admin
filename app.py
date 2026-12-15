@@ -4282,7 +4282,15 @@ elif page == "Chamados":
                     st.rerun()
                 except (ValueError, PermissionError) as exc:
                     st.error(str(exc))
-    archive_filter = st.selectbox("Exibição dos chamados", ["Ativos", "Arquivados", "Todos"], key="ticket_archive_filter")
+    with db() as conn:
+        assignee_catalog = conn.execute("SELECT id,full_name,username FROM users WHERE active=1 AND role IN ('admin','operator') ORDER BY full_name COLLATE NOCASE").fetchall()
+    assignee_labels = {"Todos": None, "Sem responsável": -1, **{f"{u['full_name']} (@{u['username']})": int(u['id']) for u in assignee_catalog}}
+    filter_cols = st.columns([1.2, 2.2, 1.2, 1.2, 1.6])
+    archive_filter = filter_cols[0].selectbox("Exibição", ["Ativos", "Arquivados", "Todos"], key="ticket_archive_filter")
+    ticket_search = filter_cols[1].text_input("Buscar chamado", placeholder="Título, cliente, máquina ou solicitante", key="ticket_search_query").strip()
+    status_filter = filter_cols[2].selectbox("Status", ["Todos", "Novo", "Em triagem", "Em andamento", "Aguardando cliente", "Resolvido", "Fechado", "Cancelado"], key="ticket_status_filter")
+    priority_filter = filter_cols[3].selectbox("Prioridade", ["Todas", "Urgente", "Alta", "Normal", "Baixa"], key="ticket_priority_filter")
+    assignee_filter = filter_cols[4].selectbox("Responsável", list(assignee_labels), key="ticket_assignee_filter")
     with db() as conn:
         ticket_query = """SELECT t.*,c.name AS client_name,c.company AS client_company,c.ticket_notify_channels,c.ticket_telegram_chat_id,m.name AS machine_name,m.client_machine_number,u.full_name AS assignee_name
             FROM tickets t LEFT JOIN clients c ON c.id=t.client_id LEFT JOIN machines m ON m.id=t.machine_id LEFT JOIN users u ON u.id=t.assigned_to"""
@@ -4291,18 +4299,38 @@ elif page == "Chamados":
             t_conds.append("t.is_archived=0")
         elif archive_filter == "Arquivados":
             t_conds.append("t.is_archived=1")
+        if status_filter != "Todos":
+            t_conds.append("t.status=?")
+            t_params.append(status_filter)
+        if priority_filter != "Todas":
+            t_conds.append("t.priority=?")
+            t_params.append(priority_filter)
+        if ticket_search:
+            like = f"%{ticket_search[:150]}%"
+            t_conds.append("(t.subject LIKE ? OR t.description LIKE ? OR c.name LIKE ? OR c.company LIKE ? OR m.name LIKE ? OR t.requester_name LIKE ? OR t.requester_email LIKE ?)")
+            t_params.extend([like] * 7)
+        selected_assignee = assignee_labels[assignee_filter]
+        if selected_assignee == -1:
+            t_conds.append("t.assigned_to IS NULL")
+        elif selected_assignee is not None:
+            t_conds.append("t.assigned_to=?")
+            t_params.append(selected_assignee)
         t_scope, t_scope_params = sql_client_filter("t.client_id", current_user_allowed_client_ids(conn))
         if t_scope:
             t_conds.append(t_scope)
             t_params.extend(t_scope_params)
         archive_where = (" WHERE " + " AND ".join(t_conds)) if t_conds else ""
-        ticket_rows = conn.execute(ticket_query + archive_where + " ORDER BY CASE t.status WHEN 'Fechado' THEN 2 WHEN 'Cancelado' THEN 3 WHEN 'Resolvido' THEN 1 ELSE 0 END,t.updated_at DESC,t.id DESC LIMIT 200", t_params).fetchall()
+        total_ticket_rows = int(conn.execute("SELECT COUNT(*) FROM tickets t LEFT JOIN clients c ON c.id=t.client_id LEFT JOIN machines m ON m.id=t.machine_id" + archive_where, t_params).fetchone()[0])
+        page_size = 100
+        page_count = max(1, (total_ticket_rows + page_size - 1) // page_size)
+        ticket_page = int(st.number_input("Página da fila", min_value=1, max_value=page_count, value=min(int(st.session_state.get("ticket_page", 1)), page_count), step=1, key="ticket_page"))
+        ticket_rows = conn.execute(ticket_query + archive_where + " ORDER BY CASE t.status WHEN 'Fechado' THEN 2 WHEN 'Cancelado' THEN 3 WHEN 'Resolvido' THEN 1 ELSE 0 END,t.updated_at DESC,t.id DESC LIMIT ? OFFSET ?", [*t_params, page_size, (ticket_page - 1) * page_size]).fetchall()
         active_ticket_users = conn.execute("SELECT id,full_name,username FROM users WHERE active=1 AND role IN ('admin','operator') ORDER BY full_name COLLATE NOCASE").fetchall()
         tm_scope, tm_params = sql_client_filter("m.client_id", current_user_allowed_client_ids(conn))
         tm_where = f" WHERE {tm_scope}" if tm_scope else ""
         all_ticket_machines = conn.execute(f"SELECT m.id,m.client_id,m.name,m.client_machine_number,c.company,c.name AS client_name FROM machines m JOIN clients c ON c.id=m.client_id{tm_where} ORDER BY c.name COLLATE NOCASE,m.name COLLATE NOCASE,m.id", tm_params).fetchall()
-    status_filter = st.selectbox("Filtrar por status", ["Todos", "Novo", "Em triagem", "Em andamento", "Aguardando cliente", "Resolvido", "Fechado", "Cancelado"], key="ticket_status_filter")
-    shown_tickets = [row for row in ticket_rows if status_filter == "Todos" or row["status"] == status_filter]
+    shown_tickets = ticket_rows
+    st.caption(f"{total_ticket_rows} chamado(s) encontrado(s) · página {ticket_page} de {page_count} · exibindo até {page_size} por página.")
     if not shown_tickets:
         st.info("Nenhum chamado corresponde ao filtro.")
     active_edit = st.session_state.get("active_record_edit")

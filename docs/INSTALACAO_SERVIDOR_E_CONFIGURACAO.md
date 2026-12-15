@@ -20,7 +20,6 @@ Este guia descreve como instalar, proteger e realizar a configuração inicial d
 |---|---|---|---|---|
 | **Interface Web (Streamlit)** | `PORT` | `8501` | `0.0.0.0` (com TLS) / `127.0.0.1` (sem TLS) | Navegadores dos administradores, operadores, visualizadores e (se `PUBLIC_APP_URL` configurado) clientes abrindo links de aceite de proposta. |
 | **API de Agentes Go** | `SYNAPSE_AGENT_API_PORT` | `8766` | `127.0.0.1` (altere para `0.0.0.0` para receber agentes da rede) | Máquinas clientes com `synapse-agent` (tráfego de saída dos clientes para o servidor). |
-| **API REST de Saúde** | `SYNAPSE_HEALTH_PORT` | `8765` | `127.0.0.1` | Monitoramento local ou servidor externo de monitoramento (exige `SYNAPSE_HEALTH_TOKEN` se o bind não for loopback). |
 
 > **Atenção:** no `run_https.sh`, se `SYNAPSE_AGENT_API_BIND` não for definido no `.env`, a API de agentes escuta apenas em `127.0.0.1`. Para receber conexões de agentes em outras máquinas ou via VPN, descomente e defina `SYNAPSE_AGENT_API_BIND=0.0.0.0` no `.env`.
 
@@ -93,12 +92,6 @@ SYNAPSE_AGENT_API_PORT=8766
 SYNAPSE_AGENT_API_TLS=1
 SYNAPSE_TELEMETRY_RETENTION_DAYS=30
 
-# API REST de saúde (/health/live e /health/ready)
-SYNAPSE_HEALTH_API_ENABLED=1
-SYNAPSE_HEALTH_BIND=127.0.0.1
-SYNAPSE_HEALTH_PORT=8765
-# Obrigatório se SYNAPSE_HEALTH_BIND não for 127.0.0.1 / ::1 / localhost
-# SYNAPSE_HEALTH_TOKEN=DefinaUmTokenBearerForteAqui
 ```
 
 Observações sobre o provisionamento inicial:
@@ -115,7 +108,6 @@ chmod +x run_https.sh
 ```
 
 O que acontece na primeira execução (sem certificado TLS em `tls/server.crt` e `tls/server.key`):
-1. O script inicia automaticamente `ticket_worker.py`, `backup_worker.py`, `health_api.py` e `agent_api.py`, criando arquivos de log com permissão `0600`.
 2. Como ainda não existe certificado TLS, o Streamlit sobe **somente em `http://127.0.0.1:8501`** para impedir exposição de login em texto claro pela rede.
 3. Acesse `http://127.0.0.1:8501` (diretamente no servidor ou via túnel SSH `ssh -L 8501:127.0.0.1:8501 usuario@servidor`).
 4. Faça login com o usuário administrador criado via `.env` e conclua o cadastro inicial do **MFA (TOTP)**.
@@ -180,7 +172,6 @@ Para executar localmente:
 Se precisar da API de agentes Go ou dos workers em paralelo no Windows, inicie em serviços separados (ex.: via NSSM ou Agendador de Tarefas):
 - `.\.venv\Scripts\python.exe agent_api.py`
 - `.\.venv\Scripts\python.exe backup_worker.py --database dados_clientes.sqlite3`
-- `.\.venv\Scripts\python.exe health_api.py`
 
 > Para acesso remoto no Windows, nunca exponha o Streamlit diretamente em HTTP. Configure HTTPS no próprio Streamlit (`--server.sslCertFile` e `--server.sslKeyFile`) ou publique atrás de um proxy reverso TLS (Nginx/Caddy/IIS) com `SESSION_COOKIE_SECURE=true` no `.env`.
 

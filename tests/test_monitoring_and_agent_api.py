@@ -86,6 +86,18 @@ def _seal_python_envelope(agent_uuid: str, key_gen: int, seq: int, ts: int, sess
 
 
 class MonitoringProtocolAndMIBTests(unittest.TestCase):
+    def test_agent_api_rejects_non_loopback_bind_without_tls(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "main.sqlite3"
+            db_path.touch()
+            with self.assertRaisesRegex(ValueError, "TLS certificate and private key are required"):
+                agent_api.create_agent_server(
+                    database_path=str(db_path),
+                    encryption_key=Fernet.generate_key().decode("ascii"),
+                    bind="0.0.0.0",
+                    port=0,
+                )
+
     def setUp(self):
         self.tmpdir = tempfile.TemporaryDirectory()
         self.main_db = Path(self.tmpdir.name) / "main.sqlite3"

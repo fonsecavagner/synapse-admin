@@ -69,6 +69,7 @@ from telemetry import (
     upsert_agent_plugin,
     upsert_mib_profile,
     validate_background_image,
+    validate_agent_plugin_script,
 )
 
 STATUS_META = {
@@ -2769,7 +2770,18 @@ def render_monitoring_page(
                                         imp_c1, imp_c2, imp_c3 = st.columns([2.4, 1.1, 1.3])
                                         imp_name = imp_c1.text_input("Nome do plugin no Synapse", value=f"{parsed_mkp['title']} — {sc['filename']}"[:96], key=f"mkp_imp_name_{s_i}")
                                         imp_int = imp_c2.number_input("Cache (s)", 0, 86400, 120, step=30, key=f"mkp_imp_int_{s_i}")
-                                        if imp_c3.button("Importar script", key=f"mkp_imp_btn_{s_i}", type="primary", width="stretch"):
+                                        preflight_key = f"mkp_preflight_{sc['sha256']}"
+                                        if imp_c3.button("Testar sem executar", key=f"mkp_test_btn_{s_i}", width="stretch"):
+                                            st.session_state[preflight_key] = validate_agent_plugin_script(sc["filename"], sc["target_os"], sc["interpreter"], sc["script_content"])
+                                        preflight = st.session_state.get(preflight_key)
+                                        if preflight:
+                                            if preflight["ok"]:
+                                                st.success("Pré-teste estático aprovado." + (" Sintaxe verificada." if preflight["syntax_checked"] else " Sintaxe não verificada neste servidor."))
+                                            else:
+                                                st.error("Pré-teste encontrou problemas: " + " ".join(preflight["issues"]))
+                                            for warning in preflight["warnings"]:
+                                                st.warning(warning)
+                                        if imp_c3.button("Importar como inativo", key=f"mkp_imp_btn_{s_i}", type="primary", width="stretch", disabled=not bool(preflight and preflight["ok"])):
                                             with db_ctx() as conn:
                                                 pid_new = upsert_agent_plugin(
                                                     conn,
@@ -2784,11 +2796,11 @@ def render_monitoring_page(
                                                     interpreter=sc["interpreter"],
                                                     interval_seconds=int(imp_int),
                                                     timeout_seconds=12,
-                                                    enabled=True,
+                                                    enabled=False,
                                                     actor_username=user["username"],
                                                 )
                                             audit_event("IMPORT_CHECKMK_MKP_PLUGIN", "agent_plugin", pid_new, {"mkp": mkp_file.name, "script": sc["filename"]})
-                                            st.success(f"Plugin '{imp_name}' importado! Vá à aba 'Atribuir aos agentes e gerenciar' para vinculá-lo às máquinas.")
+                                            st.success(f"Plugin '{imp_name}' importado inativo. Revise e habilite-o na aba de gerenciamento antes de atribuí-lo.")
                                             st.rerun()
                             if parsed_mkp["snmp_oids"]:
                                 st.markdown("**OIDs SNMP (`SNMPTree`) extraídos do .mkp — importar como Perfil de MIB SNMP**")
@@ -2855,15 +2867,18 @@ def render_monitoring_page(
                         cp_interp = cp4.selectbox("Interpretador", list(VALID_PLUGIN_INTERPRETERS), index=0)
                         cp_int = cp5.number_input("Cache / intervalo (s)", 0, 86400, 60, step=30)
                         cp_to = cp6.number_input("Timeout (s)", 2, 30, 10, step=1)
-                        cp_en = cp7.checkbox("Ativo", value=True)
+                        cp7.caption("Novo script será salvo inativo")
                         cp_desc = st.text_input("Descrição", placeholder="O que este plugin monitora")
                         cp_code = st.text_area(
                             "Código do script *",
                             height=180,
                             placeholder='#!/bin/sh\necho \'P "Meu Servico" latencia_ms=14.2ms;100;500 Resposta saudavel\'\n',
                         )
-                        if st.form_submit_button("Salvar plugin", type="primary"):
+                        if st.form_submit_button("Testar sintaxe e salvar como inativo", type="primary"):
                             try:
+                                preflight = validate_agent_plugin_script(cp_file, cp_os, cp_interp, cp_code)
+                                if not preflight["ok"]:
+                                    raise ValueError("Pré-teste reprovado: " + " ".join(preflight["issues"]))
                                 with db_ctx() as conn:
                                     pid_c = upsert_agent_plugin(
                                         conn,
@@ -2876,11 +2891,13 @@ def render_monitoring_page(
                                         interpreter=cp_interp,
                                         interval_seconds=int(cp_int),
                                         timeout_seconds=int(cp_to),
-                                        enabled=bool(cp_en),
+                                        enabled=False,
                                         actor_username=user["username"],
                                     )
                                 audit_event("UPSERT_AGENT_PLUGIN", "agent_plugin", pid_c, {"name": cp_name, "filename": cp_file, "target_os": cp_os})
-                                st.success(f"Plugin '{cp_name}' salvo com integridade SHA-256.")
+                                st.success(f"Pré-teste concluído; plugin '{cp_name}' salvo inativo com SHA-256. Revise e habilite na aba de gerenciamento.")
+                                for warning in preflight["warnings"]:
+                                    st.warning(warning)
                                 st.rerun()
                             except ValueError as exc:
                                 st.error(str(exc))
@@ -2910,6 +2927,29 @@ def render_monitoring_page(
                         pl_sel_map = {f"{p['name']} ({p['target_os']} · {p['filename']})": int(p["id"]) for p in agent_plugins_list}
                         sel_pl_lbl = st.selectbox("Selecionar plugin para atribuir às máquinas ou excluir", list(pl_sel_map.keys()), key="synapse_assign_pl_sel")
                         sel_pid = pl_sel_map[sel_pl_lbl]
+                        selected_plugin = next(p for p in agent_plugins_list if int(p["id"]) == sel_pid)
+                        st.code(selected_plugin["script_content"][:6000], language=selected_plugin["interpreter"])
+                        st.caption(f"SHA-256 completo: `{selected_plugin['sha256']}` · estado: {'ATIVO' if selected_plugin['enabled'] else 'INATIVO'} · atribuição só entrega o script a agentes que também tenham execução remota autorizada localmente.")
+                        if selected_plugin["enabled"]:
+                            if st.button("Desativar plugin", key=f"synapse_plugin_disable_{sel_pid}"):
+                                with db_ctx() as conn:
+                                    conn.execute("UPDATE agent_plugins SET enabled=0,updated_at=? WHERE id=?", (datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), sel_pid))
+                                audit_event("DISABLE_AGENT_PLUGIN", "agent_plugin", sel_pid, {"name": selected_plugin["name"], "sha256": selected_plugin["sha256"]})
+                                st.rerun()
+                        else:
+                            confirm_plugin_review = st.checkbox("Revisei o código e aceito o risco de execução no host selecionado", key=f"synapse_plugin_review_{sel_pid}")
+                            if st.button("Testar sintaxe e habilitar", key=f"synapse_plugin_enable_{sel_pid}", disabled=not confirm_plugin_review):
+                                preflight = validate_agent_plugin_script(selected_plugin["filename"], selected_plugin["target_os"], selected_plugin["interpreter"], selected_plugin["script_content"])
+                                if preflight["ok"]:
+                                    with db_ctx() as conn:
+                                        conn.execute("UPDATE agent_plugins SET enabled=1,updated_at=? WHERE id=?", (datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), sel_pid))
+                                    audit_event("ENABLE_AGENT_PLUGIN", "agent_plugin", sel_pid, {"name": selected_plugin["name"], "sha256": selected_plugin["sha256"], "syntax_checked": preflight["syntax_checked"]})
+                                    for warning in preflight["warnings"]:
+                                        st.warning(warning)
+                                    st.success("Pré-teste concluído; plugin habilitado. Isso não executa o código nem substitui homologação em agente de testes.")
+                                    st.rerun()
+                                else:
+                                    st.error("Pré-teste reprovado: " + " ".join(preflight["issues"]))
                         with db_ctx() as conn:
                             cur_assigned_mids = set(get_plugin_machine_ids(conn, sel_pid))
                         default_m_lbls = [lbl for lbl, mid_v in machine_choice_map.items() if mid_v in cur_assigned_mids]
