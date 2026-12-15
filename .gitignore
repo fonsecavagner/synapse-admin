@@ -9,6 +9,7 @@ __pycache__/
 # Bancos de dados, backups e arquivos temporários
 *.db
 *.sqlite
+.sqlite/
 *.sqlite3
 *.sqlite3-wal
 *.sqlite3-shm
@@ -28,6 +29,7 @@ tmp_*
 !.env.example
 tls/
 certs/
+.certs/
 *.key
 *.pem
 *.crt

@@ -48,7 +48,6 @@ Administradores têm acesso completo. Para outros usuários, **Propostas** inici
 ## Requisitos
 
 Python 3.10 ou superior.
-Sqlite3.
 
 ## Testes automatizados
 
