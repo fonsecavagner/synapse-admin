@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import ipaddress
 import logging
 import os
 import sqlite3
@@ -243,10 +244,6 @@ class AgentHandler(BaseHTTPRequestHandler):
         return parsed
 
     def do_GET(self):
-        parsed = urlsplit(self.path)
-        if parsed.path == "/api/agent/v1/health" and not parsed.query:
-            self._respond(200, {"status": "ok"})
-            return
         self._respond(404, {"error": "not_found"})
 
     def do_POST(self):
@@ -385,8 +382,19 @@ def create_agent_server(
     if not 0 <= port <= 65535:
         raise ValueError("invalid port")
 
+    try:
+        is_loopback = ipaddress.ip_address(bind).is_loopback
+    except ValueError:
+        is_loopback = bind.strip().lower() == "localhost"
+    cert_exists = bool(cert_path and Path(cert_path).is_file())
+    key_exists = bool(key_path and Path(key_path).is_file())
+    if cert_exists != key_exists:
+        raise ValueError("Both TLS certificate and private key must be provided and readable")
+    if not is_loopback and not (cert_exists and key_exists):
+        raise ValueError("TLS certificate and private key are required when the agent API binds to a non-loopback address")
+
     server = AgentHTTPServer((bind, port), AgentHandler, database_path, encryption_key, retention_days=retention_days)
-    if cert_path and key_path and Path(cert_path).is_file() and Path(key_path).is_file():
+    if cert_exists and key_exists:
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         ctx.minimum_version = ssl.TLSVersion.TLSv1_2
         ctx.load_cert_chain(certfile=str(cert_path), keyfile=str(key_path))

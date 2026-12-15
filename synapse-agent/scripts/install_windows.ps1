@@ -20,6 +20,42 @@ New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
 
 $TargetBin = Join-Path $InstallDir "synapse-agent.exe"
 $ConfigPath = Join-Path $DataDir "config.json"
+
+if ((Test-Path $ConfigPath) -and -not (Test-Path $TargetBin)) {
+    throw "Configuração de agente existente, mas binário instalado ausente; abortando para não sobrescrever identidade/chaves."
+}
+
+# Upgrade path: validate and preserve the existing paired config; never re-enroll.
+if ((Test-Path $ConfigPath) -and (Test-Path $TargetBin)) {
+    & $TargetBin status --config $ConfigPath | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Configuração existente inválida; binário e configuração não foram alterados." }
+    $BackupBin = Join-Path $InstallDir "synapse-agent.exe.backup"
+    $StagedBin = Join-Path $InstallDir "synapse-agent.exe.new"
+    Copy-Item -Force $TargetBin $BackupBin
+    & $TargetBin stop-service --config $ConfigPath | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        Remove-Item -Force $BackupBin
+        throw "Não foi possível parar o serviço; atualização cancelada sem alterar o binário ou config.json."
+    }
+    Copy-Item -Force $BinaryPath $StagedBin
+    Move-Item -Force $StagedBin $TargetBin
+    & $TargetBin status --config $ConfigPath | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        Copy-Item -Force $BackupBin $TargetBin
+        & $TargetBin start-service --config $ConfigPath | Out-Null
+        throw "Binário novo incompatível; binário anterior restaurado e config.json preservado."
+    }
+    & $TargetBin start-service --config $ConfigPath | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        Copy-Item -Force $BackupBin $TargetBin
+        & $TargetBin start-service --config $ConfigPath | Out-Null
+        throw "Não foi possível iniciar após a atualização; binário anterior restaurado."
+    }
+    Remove-Item -Force $BackupBin
+    Write-Host "Agente atualizado sem novo pareamento; identidade, chaves e config.json foram preservados."
+    exit 0
+}
+
 Copy-Item -Force $BinaryPath $TargetBin
 
 if (-not $ServerUrl) {

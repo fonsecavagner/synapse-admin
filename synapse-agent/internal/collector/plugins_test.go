@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"synapse-agent/internal/config"
@@ -112,5 +113,40 @@ func TestSyncAndCollectRemotePluginsSecurity(t *testing.T) {
 	}
 	if len(resValid[0].Metrics) != 1 || resValid[0].Metrics[0].Name != "temp_c" || resValid[0].Metrics[0].Value != 42.5 {
 		t.Fatalf("perfdata do plugin remoto inesperado: %+v", resValid[0].Metrics)
+	}
+}
+
+func TestLimitedOutputBoundsMemoryAndMarksTruncation(t *testing.T) {
+	out := &limitedOutput{}
+	if n, err := out.Write(make([]byte, maxPluginOutputBytes+32)); err != nil || n != maxPluginOutputBytes+32 {
+		t.Fatalf("Write() = (%d, %v)", n, err)
+	}
+	text := out.String()
+	if len(text) > maxPluginOutputBytes+128 {
+		t.Fatalf("captured output exceeded the configured bound: %d", len(text))
+	}
+	if !strings.Contains(text, "saída truncada") {
+		t.Fatalf("truncated output marker missing: %q", text[len(text)-80:])
+	}
+}
+
+func TestWriteManagedPluginRejectsSymlinkDestination(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink permissions differ on Windows")
+	}
+	dir := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "outside.sh")
+	if err := os.WriteFile(outside, []byte("original"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, "plugin.sh")); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeManagedPlugin(dir, "plugin.sh", []byte("malicious"), 0o700); err == nil {
+		t.Fatal("expected symbolic-link destination to be rejected")
+	}
+	got, err := os.ReadFile(outside)
+	if err != nil || string(got) != "original" {
+		t.Fatalf("outside file changed: content=%q err=%v", got, err)
 	}
 }

@@ -19,15 +19,10 @@ STREAMLIT="${PROJECT_DIR}/.venv/bin/streamlit"
 PYTHON="${PROJECT_DIR}/.venv/bin/python"
 WORKER_PID=""
 BACKUP_WORKER_PID=""
-HEALTH_API_PID=""
 AGENT_API_PID=""
 WORKER_LOG="${TICKET_WORKER_LOG:-${PROJECT_DIR}/ticket_worker.log}"
 BACKUP_WORKER_LOG="${BACKUP_WORKER_LOG:-${PROJECT_DIR}/backup_worker.log}"
-HEALTH_API_LOG="${HEALTH_API_LOG:-${PROJECT_DIR}/health_api.log}"
 AGENT_API_LOG="${AGENT_API_LOG:-${PROJECT_DIR}/agent_api.log}"
-HEALTH_API_ENABLED="${SYNAPSE_HEALTH_API_ENABLED:-1}"
-HEALTH_BIND="${SYNAPSE_HEALTH_BIND:-127.0.0.1}"
-HEALTH_PORT="${SYNAPSE_HEALTH_PORT:-8765}"
 AGENT_API_ENABLED="${SYNAPSE_AGENT_API_ENABLED:-1}"
 AGENT_API_BIND="${SYNAPSE_AGENT_API_BIND:-127.0.0.1}"
 AGENT_API_PORT="${SYNAPSE_AGENT_API_PORT:-8766}"
@@ -46,12 +41,12 @@ rotate_private_log() {
 
 stop_workers() {
   local pid
-  for pid in "${AGENT_API_PID}" "${HEALTH_API_PID}" "${BACKUP_WORKER_PID}" "${WORKER_PID}"; do
+  for pid in "${AGENT_API_PID}" "${BACKUP_WORKER_PID}" "${WORKER_PID}"; do
     if [[ -n "${pid}" ]] && kill -0 "${pid}" 2>/dev/null; then
       kill -TERM "${pid}" 2>/dev/null || true
     fi
   done
-  for pid in "${AGENT_API_PID}" "${HEALTH_API_PID}" "${BACKUP_WORKER_PID}" "${WORKER_PID}"; do
+  for pid in "${AGENT_API_PID}" "${BACKUP_WORKER_PID}" "${WORKER_PID}"; do
     if [[ -n "${pid}" ]]; then
       wait "${pid}" 2>/dev/null || true
     fi
@@ -74,16 +69,6 @@ if [[ -f "${PROJECT_DIR}/backup_worker.py" ]]; then
   "${PYTHON}" "${PROJECT_DIR}/backup_worker.py" --database "${DATABASE_PATH}" >>"${BACKUP_WORKER_LOG}" 2>&1 &
   BACKUP_WORKER_PID=$!
   echo "Worker de backups automáticos iniciado (PID ${BACKUP_WORKER_PID}); logs estruturados em ${BACKUP_WORKER_LOG}."
-fi
-if [[ "${HEALTH_API_ENABLED}" != "0" && -f "${PROJECT_DIR}/health_api.py" ]]; then
-  if [[ "${HEALTH_BIND}" != "127.0.0.1" && "${HEALTH_BIND}" != "::1" && "${HEALTH_BIND}" != "localhost" && -z "${SYNAPSE_HEALTH_TOKEN:-}" ]]; then
-    echo "ERRO: SYNAPSE_HEALTH_BIND=${HEALTH_BIND} exige SYNAPSE_HEALTH_TOKEN definido para acesso não-local." >&2
-    exit 1
-  fi
-  rotate_private_log "${HEALTH_API_LOG}"
-  "${PYTHON}" "${PROJECT_DIR}/health_api.py" >>"${HEALTH_API_LOG}" 2>&1 &
-  HEALTH_API_PID=$!
-  echo "API de saúde iniciada em ${HEALTH_BIND}:${HEALTH_PORT} (PID ${HEALTH_API_PID}); logs estruturados em ${HEALTH_API_LOG}."
 fi
 if [[ "${AGENT_API_ENABLED}" != "0" && -f "${PROJECT_DIR}/agent_api.py" ]]; then
   rotate_private_log "${AGENT_API_LOG}"

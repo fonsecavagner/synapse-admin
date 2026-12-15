@@ -1,11 +1,13 @@
 package collector
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -27,6 +29,79 @@ var (
 	pluginCacheMu sync.Mutex
 	pluginCache   = make(map[string]cachedPluginOutput)
 )
+
+const maxPluginOutputBytes = 1 << 20
+
+type limitedOutput struct {
+	mu        sync.Mutex
+	buf       bytes.Buffer
+	truncated bool
+}
+
+func (w *limitedOutput) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	n := len(p)
+	remaining := maxPluginOutputBytes - w.buf.Len()
+	if remaining > 0 {
+		if len(p) > remaining {
+			_, _ = w.buf.Write(p[:remaining])
+			w.truncated = true
+		} else {
+			_, _ = w.buf.Write(p)
+		}
+	} else if len(p) > 0 {
+		w.truncated = true
+	}
+	return n, nil
+}
+
+func (w *limitedOutput) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	out := w.buf.String()
+	if w.truncated {
+		out += "\n[saída truncada pelo limite de segurança de 1 MiB]"
+	}
+	return out
+}
+
+func writeManagedPlugin(dir, filename string, content []byte, mode os.FileMode) error {
+	clean := sanitizePluginFilename(filename)
+	if clean == "" || clean != filename {
+		return fmt.Errorf("nome de arquivo de plugin inválido")
+	}
+	path := filepath.Join(dir, clean)
+	if info, err := os.Lstat(path); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 || info.IsDir() {
+			return fmt.Errorf("destino do plugin não pode ser link simbólico ou diretório")
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".synapse-plugin-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+	if err := tmp.Chmod(mode); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := io.Copy(tmp, bytes.NewReader(content)); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpPath, path)
+}
 
 // CollectLocalPlugins runs executable scripts in pluginsDir with a strict timeout.
 // Supports both full Local Check syntax:
@@ -80,8 +155,15 @@ func SyncAndCollectRemotePlugins(ctx context.Context, cfg *config.Config, manage
 	if err := os.MkdirAll(managedDir, 0o700); err != nil {
 		return nil
 	}
+	if dirInfo, err := os.Lstat(managedDir); err != nil || dirInfo.Mode()&os.ModeSymlink != 0 || !dirInfo.IsDir() {
+		return []PluginResult{{Name: "Remote plugins", Status: "CRIT", Summary: "diretório gerenciado inválido ou link simbólico", Source: "remote"}}
+	}
+	if runtime.GOOS != "windows" {
+		_ = os.Chmod(managedDir, 0o700)
+	}
 
 	expectedFiles := make(map[string]struct{})
+	filenameHashes := make(map[string]string)
 	results := make([]PluginResult, 0)
 
 	for _, spec := range cfg.ServerPlugins {
@@ -117,12 +199,25 @@ func SyncAndCollectRemotePlugins(ctx context.Context, cfg *config.Config, manage
 			})
 			continue
 		}
+		if previousHash, exists := filenameHashes[fname]; exists && previousHash != gotHash {
+			results = append(results, PluginResult{
+				Name: spec.Name, Status: "CRIT",
+				Summary: "plugin remoto bloqueado: outro plugin usa o mesmo nome de arquivo com conteúdo diferente",
+				Source:  "remote", PluginID: spec.ID,
+			})
+			continue
+		}
+		filenameHashes[fname] = gotHash
 
 		expectedFiles[fname] = struct{}{}
 		fullPath := filepath.Join(managedDir, fname)
 
 		// Rewrite only if missing or hash differs
 		needWrite := true
+		if info, lerr := os.Lstat(fullPath); lerr == nil && (info.Mode()&os.ModeSymlink != 0 || info.IsDir()) {
+			results = append(results, PluginResult{Name: spec.Name, Status: "CRIT", Summary: "plugin remoto bloqueado: arquivo local inseguro no diretório gerenciado", Source: "remote", PluginID: spec.ID})
+			continue
+		}
 		if curBytes, rerr := os.ReadFile(fullPath); rerr == nil {
 			curSum := sha256.Sum256(curBytes)
 			if hex.EncodeToString(curSum[:]) == gotHash {
@@ -134,7 +229,7 @@ func SyncAndCollectRemotePlugins(ctx context.Context, cfg *config.Config, manage
 			if runtime.GOOS == "windows" {
 				mode = 0o600
 			}
-			if werr := os.WriteFile(fullPath, rawBytes, mode); werr != nil {
+			if werr := writeManagedPlugin(managedDir, fname, rawBytes, mode); werr != nil {
 				results = append(results, PluginResult{
 					Name:     spec.Name,
 					Status:   "WARN",
@@ -228,31 +323,34 @@ func runScriptWithTimeout(ctx context.Context, fullPath, interpreter string, tim
 	var cmd *exec.Cmd
 
 	switch {
-		case interp == "powershell" || (interp == "auto" && ext == ".ps1"):
-			psBin := "powershell.exe"
-			if runtime.GOOS != "windows" {
-				psBin = "pwsh"
-			}
-			cmd = exec.CommandContext(cctx, psBin, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", fullPath)
-		case interp == "vbs" || interp == "cscript" || (interp == "auto" && ext == ".vbs"):
-			cmd = exec.CommandContext(cctx, "cscript.exe", "//Nologo", "//B", fullPath)
-		case interp == "cmd" || (interp == "auto" && (ext == ".bat" || ext == ".cmd")):
-			cmd = exec.CommandContext(cctx, "cmd.exe", "/C", fullPath)
-		case interp == "python3" || interp == "python" || (interp == "auto" && ext == ".py"):
-			pyBin := "python3"
-			if runtime.GOOS == "windows" {
-				pyBin = "python"
-			}
-			cmd = exec.CommandContext(cctx, pyBin, fullPath)
-		case interp == "bash" || (interp == "auto" && ext == ".bash" && runtime.GOOS != "windows"):
-			cmd = exec.CommandContext(cctx, "bash", fullPath)
-		case interp == "sh" || (interp == "auto" && ext == ".sh" && runtime.GOOS != "windows"):
-			cmd = exec.CommandContext(cctx, "sh", fullPath)
+	case interp == "powershell" || (interp == "auto" && ext == ".ps1"):
+		psBin := "powershell.exe"
+		if runtime.GOOS != "windows" {
+			psBin = "pwsh"
+		}
+		cmd = exec.CommandContext(cctx, psBin, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", fullPath)
+	case interp == "vbs" || interp == "cscript" || (interp == "auto" && ext == ".vbs"):
+		cmd = exec.CommandContext(cctx, "cscript.exe", "//Nologo", "//B", fullPath)
+	case interp == "cmd" || (interp == "auto" && (ext == ".bat" || ext == ".cmd")):
+		cmd = exec.CommandContext(cctx, "cmd.exe", "/C", fullPath)
+	case interp == "python3" || interp == "python" || (interp == "auto" && ext == ".py"):
+		pyBin := "python3"
+		if runtime.GOOS == "windows" {
+			pyBin = "python"
+		}
+		cmd = exec.CommandContext(cctx, pyBin, fullPath)
+	case interp == "bash" || (interp == "auto" && ext == ".bash" && runtime.GOOS != "windows"):
+		cmd = exec.CommandContext(cctx, "bash", fullPath)
+	case interp == "sh" || (interp == "auto" && ext == ".sh" && runtime.GOOS != "windows"):
+		cmd = exec.CommandContext(cctx, "sh", fullPath)
 	default:
 		cmd = exec.CommandContext(cctx, fullPath)
 	}
-	out, err := cmd.CombinedOutput()
-	return string(out), err
+	output := &limitedOutput{}
+	cmd.Stdout = output
+	cmd.Stderr = output
+	err := cmd.Run()
+	return output.String(), err
 }
 
 // ParsePluginLocalOutput parses standard Local Check lines (including quoted service names,

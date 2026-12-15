@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"math/rand/v2"
 	"sync"
 	"time"
 
@@ -143,7 +144,11 @@ func (p *Program) runLoop(ctx context.Context) {
 			}
 		}
 
-		timer := time.NewTimer(time.Duration(interval) * time.Second)
+		delay := nextCycleDelay(time.Duration(interval)*time.Second, 10*time.Second, rand.Int64N)
+		if p.Logger != nil {
+			p.Logger.Printf("próxima coleta em %s (jitter aleatório incluído)", delay.Round(time.Millisecond))
+		}
+		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
@@ -151,4 +156,21 @@ func (p *Program) runLoop(ctx context.Context) {
 		case <-timer.C:
 		}
 	}
+}
+
+// nextCycleDelay staggers agents installed or enrolled at the same time.
+// A zero jitter preserves the configured base interval exactly.
+func nextCycleDelay(interval, maxJitter time.Duration, draw func(int64) int64) time.Duration {
+	if interval < 0 {
+		interval = 0
+	}
+	if maxJitter <= 0 || draw == nil {
+		return interval
+	}
+	maxMillis := int64(maxJitter/time.Millisecond) + 1
+	jitterMillis := draw(maxMillis)
+	if jitterMillis < 0 || jitterMillis >= maxMillis {
+		jitterMillis = 0
+	}
+	return interval + time.Duration(jitterMillis)*time.Millisecond
 }

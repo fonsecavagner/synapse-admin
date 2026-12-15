@@ -10,6 +10,7 @@ Agente próprio multiplataforma escrito em Go (**Linux**, **FreeBSD**, **OpenBSD
 - **Credenciais SNMP cifradas em repouso:** comunidades SNMP v1/v2c e senhas SNMP v3 são seladas em disco (`config.json` permissão `0600`) com AES-256-GCM derivado via HKDF (`server_snmp_sealed_b64` / `local_snmp_sealed_b64`), nunca ficando em texto claro no arquivo.
 - **Revogação e reinstalação:** se o administrador revogar ou reemitir as chaves no Synapse Admin, o agente interrompe envios antigos e permite novo `enroll` preservando alvos SNMP locais.
 - **Intervalo configurável na instalação:** `30` (30s), `60` (1 minuto, padrão), `120` (2 minutos), `180` (3 minutos) ou `300` (5 minutos).
+- **Jitter entre envios:** depois de cada ciclo, o serviço adiciona aleatoriamente de 0 a 10.000 ms ao intervalo-base; o primeiro ciclo continua imediato e `once` não recebe atraso.
 - **Coletas nativas Synapse e 77 checks padrão embarcados por plataforma (`//go:embed`):** além da telemetria básica (CPU, load, RAM/swap, discos, rede RX/TX, conexões TCP, serviços nativos, top processos e inventário de hardware) e das checagens nativas em Go (`synapse_checks.go`), cada binário embarca automaticamente os scripts padrão da sua plataforma (`.sh`, `.bash`, `.py`, `.ps1`, `.vbs`, `.bat`) com auto-detecção silenciosa e cache de 5 minutos:
   - **Linux (`builtin_checks/linux/` — 31 checks):** APT, Zypper, DNF/YUM, LVM, MDADM RAID, File Handles, nftables/iptables, NFS, Quotas, Bonding, DM-Multipath, Ceph, CUPS, Postfix/Mailq, Systemd failed units, IPMI, S.M.A.R.T., Dell OpenManage, ISC DHCPD, Docker Engine, Container interfaces, Logins, SSHD config, IBM DB2, Oracle DB, SAP HANA, Antivírus Linux, Mailman, TSM, Hardware RAID (StorCLI/MegaCLI) e NVIDIA GPU.
   - **BSD / macOS (`builtin_checks/bsd/` — 12 checks):** ZFS Pools, HAProxy, BSD pkg/syspatch updates, PF Firewall, GEOM Mirror, FreeBSD Jails, CARP HA, Inodes BSD, S.M.A.R.T., SSHD config, Active Logins e NTP.
@@ -75,6 +76,8 @@ Os administradores podem usar modelos prontos do Synapse, cadastrar scripts pró
 
 Por segurança, a execução de plugins remotos vem **desabilitada por padrão** (`allow_remote_plugins: false`). Para autorizar um host a executar plugins enviados pelo servidor:
 
+Na interface web, scripts importados de MKP e scripts personalizados passam por pré-teste estático de sintaxe, sem executar código de terceiros no servidor. Scripts externos entram inativos no catálogo; habilitação e atribuição exigem revisão explícita. O pré-teste não comprova segurança ou funcionamento no host: PowerShell, cmd e VBScript precisam de validação no SO de destino. A execução remota continua exigindo opt-in local no agente.
+
 ```bash
 # Habilitar ou desabilitar plugins remotos assinados
 sudo synapse-agent plugins mode --allow-remote=true
@@ -83,3 +86,7 @@ sudo synapse-agent plugins mode --allow-remote=false
 # Listar plugins sincronizados e hashes SHA-256
 synapse-agent plugins list
 ```
+
+## Atualização de instalação existente
+
+Execute o instalador da nova versão com o binário atualizado. Se houver `config.json` e binário instalado, o instalador valida a configuração, interrompe o serviço, substitui somente o executável e reinicia o serviço sem solicitar token nem chamar `enroll`. UUID, chaves, sessão, sequência, alvos SNMP e demais políticas locais permanecem no arquivo. Se a configuração existir mas o binário estiver ausente ou a configuração for inválida, o instalador aborta para evitar sobrescrever a identidade. O binário anterior é mantido para rollback durante a operação de atualização.

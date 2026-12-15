@@ -12,10 +12,42 @@ if [[ ! -f "$BIN_SRC" ]]; then
   exit 1
 fi
 
-install -m 0755 "$BIN_SRC" /usr/local/bin/synapse-agent
+TARGET_BIN="/usr/local/bin/synapse-agent"
+CFG="/Library/Application Support/SynapseAgent/config.json"
 mkdir -p "/Library/Application Support/SynapseAgent"
 chmod 0700 "/Library/Application Support/SynapseAgent"
-CFG="/Library/Application Support/SynapseAgent/config.json"
+
+if [[ -f "$CFG" && ! -x "$TARGET_BIN" ]]; then
+  echo "Configuração de agente existente, mas binário instalado ausente; abortando para não sobrescrever identidade/chaves." >&2
+  exit 1
+fi
+
+# Upgrade path: retain the current cryptographic identity and all local settings.
+if [[ -f "$CFG" && -x "$TARGET_BIN" ]]; then
+  "$TARGET_BIN" status --config "$CFG" >/dev/null
+  BACKUP_BIN="$(mktemp /usr/local/bin/synapse-agent.backup.XXXXXX)"
+  TEMP_BIN="${TARGET_BIN}.new.$$"
+  cp -p "$TARGET_BIN" "$BACKUP_BIN"
+  if ! "$TARGET_BIN" stop-service --config "$CFG" >/dev/null 2>&1; then
+    rm -f "$BACKUP_BIN"
+    echo "Não foi possível parar o serviço; atualização cancelada sem alterar o binário ou config.json." >&2
+    exit 1
+  fi
+  install -m 0755 "$BIN_SRC" "$TEMP_BIN"
+  mv -f "$TEMP_BIN" "$TARGET_BIN"
+  if ! "$TARGET_BIN" status --config "$CFG" >/dev/null || ! "$TARGET_BIN" start-service --config "$CFG"; then
+    "$TARGET_BIN" stop-service --config "$CFG" >/dev/null 2>&1 || true
+    mv -f "$BACKUP_BIN" "$TARGET_BIN"
+    "$TARGET_BIN" start-service --config "$CFG" >/dev/null 2>&1 || true
+    echo "Atualização falhou; binário anterior restaurado e config.json preservado." >&2
+    exit 1
+  fi
+  rm -f "$BACKUP_BIN"
+  echo "Agente atualizado sem novo pareamento; identidade, chaves e config.json foram preservados."
+  exit 0
+fi
+
+install -m 0755 "$BIN_SRC" "$TARGET_BIN"
 
 read -rp "URL do servidor Synapse (ex.: https://monitor.empresa.com:8766): " SERVER_URL
 read -rp "Token único de pareamento: " TOKEN

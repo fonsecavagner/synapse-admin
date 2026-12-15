@@ -93,6 +93,10 @@ Um certificado autoassinado criptografa o tráfego, mas navegadores mostram um a
 
 ## Segurança e operação
 
+- A API REST de health check foi removida; use monitoramento do processo/servidor pela infraestrutura de implantação.
+- A API de agentes exige certificado e chave TLS válidos quando vinculada a endereço não-local; por padrão, mantenha o bind em `127.0.0.1` se não houver exposição remota necessária.
+- A fila de chamados oferece busca textual, filtros por status/prioridade/responsável e paginação de 100 registros.
+
 - **Administrador:** acesso total, inclusive credenciais, dados da prestadora, contas, logs, backup/restauração e recriação dos dados. Em **Backup e restauração**, pode ativar/desativar manutenção mediante confirmação textual; ativar revoga as demais sessões e bloqueia os outros perfis. A barreira da aplicação não interrompe uma execução já em andamento nem processos externos: para restauração crítica, pare também qualquer outra instância/processo que use o mesmo SQLite.
 - Na seção administrativa **Usuários**, o administrador pode excluir contas mediante confirmação. A operação invalida as sessões da conta, remove suas preferências visuais e registra `DELETE_USER` na auditoria; eventos antigos permanecem preservados. Não é possível excluir a própria conta em uso nem o último administrador ativo.
 - **Usuário:** pode consultar/criar/editar os módulos autorizados; exclusões e ações especiais dependem de permissões adicionais do administrador. O administrador também pode habilitar acesso a relatórios, visualização de senhas e um dos níveis financeiros. Um ID numérico opcional de chat/grupo Telegram pode ser vinculado à conta para avisos quando um chamado for atribuído ao usuário.
@@ -191,12 +195,7 @@ O token é cifrado com `APP_ENCRYPTION_KEY` no SQLite e mascarado na interface. 
 
 ## Monitoramento, API REST de saúde e logs locais
 
-- O serviço `health_api.py` (iniciado automaticamente por `run_https.sh` quando habilitado) disponibiliza uma API REST local voltada a ferramentas como **Checkmk** ou **Zabbix**:
-  - `GET /health/live`: confirma que o processo de monitoramento está ativo (`200 OK`).
-  - `GET /health/ready`: verifica `PRAGMA quick_check`, presença das tabelas essenciais e conectividade TCP na porta configurada do Streamlit (`200 OK` ou `503 Service Unavailable`).
 - As respostas JSON retornam somente estado agregado, códigos de verificação e timestamp UTC — **sem nomes de clientes, e-mails, credenciais, caminhos de disco ou detalhes sensíveis**.
-- Por padrão, o serviço faz bind somente em `127.0.0.1:8765`. Se configurado para endereço não-loopback (`SYNAPSE_HEALTH_HOST`), a variável `SYNAPSE_HEALTH_TOKEN` torna-se **obrigatória** e todas as requisições exigem `Authorization: Bearer <token>` (comparação em tempo constante).
-- O launcher `run_https.sh` supervisiona `ticket_worker.py`, `backup_worker.py` e `health_api.py`, rotaciona logs locais com permissão restrita (`0600`) e encerra os processos auxiliares no encerramento do servidor.
 
 ## Locks globais de edição (prevenção de edição dupla)
 
@@ -232,10 +231,10 @@ O token é cifrado com `APP_ENCRYPTION_KEY` no SQLite e mascarado na interface. 
 - **Checagens nativas Synapse (77 scripts padrão embarcados por SO) e importação experimental de `.mkp` (`exchange.checkmk.com`):**
   - O agente Go (**Linux**, **FreeBSD**, **OpenBSD**, **Windows** e **macOS**) executa nativamente checagens em Go (`Synapse: NTP / Clock Sync`, `Synapse: Docker Containers`, `Synapse: OS Updates & Reboot`, `Synapse: Security Logs`, `Synapse: Filesystem Inodes & Mounts`) e embarca via `//go:embed` **77 scripts padrão organizados por plataforma** (`31` Linux em `.sh`/`.bash`/`.py`, `12` BSD/macOS em `.sh`, `22` Windows em `.ps1`/`.vbs`/`.bat` e `12` multiplataforma em `.py`), com auto-detecção silenciosa e cache de 5 minutos.
   - Suporte completo ao formato de **Local Checks** (`0|1|2|3|P "Serviço" metrica=valor[unid];warn;crit;min;max|m2=v2 Resumo`), incluindo avaliação dinâmica de estado `P` e publicação automática das métricas `perfdata` no construtor de gráficos do dashboard.
-  - Na aba **Agentes, Chaves e SNMP → Plugins de Monitoração**, administradores podem enviar pacotes **`.mkp`** baixados de `https://exchange.checkmk.com` (**função experimental**, que pode não funcionar com todos os plugins de terceiros), importar modelos prontos Synapse, criar scripts personalizados e atribuí-los às máquinas. A entrega ocorre exclusivamente dentro da resposta cifrada AES-256-GCM e assinada com Ed25519, com verificação obrigatória de SHA-256 e opt-in explícito no agente (`allow_remote_plugins: false` por padrão; habilitável via `synapse-agent plugins mode --allow-remote=true`).
+  - Na aba **Agentes, Chaves e SNMP → Plugins de Monitoração**, administradores podem pré-testar sintaxe de pacotes **`.mkp`** e scripts personalizados antes de importá-los ou habilitá-los. O pré-teste não executa código de terceiros no servidor e não certifica segurança ou funcionamento no host; alguns formatos (PowerShell/cmd/VBS) não têm parser disponível para validação. Imports ficam inativos até revisão e habilitação explícita. A entrega ocorre exclusivamente dentro da resposta cifrada AES-256-GCM e assinada com Ed25519, com verificação obrigatória de SHA-256 e opt-in explícito no agente (`allow_remote_plugins: false` por padrão; habilitável via `synapse-agent plugins mode --allow-remote=true`).
 - **Alertas de monitoramento por Telegram e E-mail (`monitoring_notifications.py`):** opcionalmente habilitados em **Monitoramento → Alertas (Telegram/E-mail)**, reutilizando os bots Telegram e a conta SMTP/OAuth2 já configurados no sistema, com escolha de severidades (`CRIT`, `WARN`, `OFFLINE`), aviso de recuperação (`OK`), janela de cooldown anti-flood (tabela `monitoring_alert_dispatches`) e botão de envio de teste. Se nenhum canal estiver configurado ou habilitado, o monitoramento opera silenciosamente apenas com o sino interno.
 - **Biblioteca de MIBs específicas por equipamento:** em **Agentes, Chaves e SNMP**, o administrador pode importar perfis prontos (MikroTik RouterOS, Cisco IOS, Fortinet FortiGate, Nobreak APC/PowerNet, Printer-MIB) ou enviar arquivos `.mib`/`.my` para extração automática de OIDs, vinculando perfis a equipamentos SNMP específicos. Os OIDs (`GET` e `WALK`) são entregues de forma cifrada aos agentes na resposta do servidor.
-- **Agente próprio em Go (`synapse-agent/`):** compila sem dependências externas (`CGO_ENABLED=0`) para **Linux**, **Windows** e **macOS** (`amd64` e `arm64`) e roda como serviço nativo (`systemd`, Windows Service e `launchd`) em modo **push**. Na instalação permite escolher o intervalo entre **30 segundos**, **1 minuto (padrão)**, **2 minutos**, **3 minutos** e **5 minutos**, além de oferecer CLI local para gerenciar alvos SNMP (`synapse-agent snmp add|list|remove`). Consulte `synapse-agent/README.md`.
+- **Agente próprio em Go (`synapse-agent/`):** compila sem dependências externas (`CGO_ENABLED=0`) para **Linux**, **Windows** e **macOS** (`amd64` e `arm64`) e roda como serviço nativo (`systemd`, Windows Service e `launchd`) em modo **push**. Na instalação permite escolher intervalos de **30 segundos**, **1 minuto (padrão)**, **2 minutos**, **3 minutos** ou **5 minutos**, acrescidos de jitter aleatório de 0–10 segundos para evitar envios sincronizados. Reexecutar o instalador em máquina pareada atualiza somente o binário e preserva `config.json`, tokens e chaves, sem novo pareamento. Consulte `synapse-agent/README.md`.
 - **Limites conhecidos:** a API de agentes (`agent_api.py`, porta padrão `8766`) usa o mesmo certificado TLS do servidor quando `SYNAPSE_AGENT_API_TLS=1`; certificados autoassinados exigem informar `--ca-cert` ou `--insecure` no pareamento do agente. Os testes automatizados validam o protocolo assimétrico, MIBs, dashboards e a execução real do binário Go contra `agent_api.py` em loopback com SQLite temporário; testes contra equipamentos SNMP físicos e instalação de serviços nativos em Windows/macOS devem ser validados no ambiente de destino.
 
 ## Arquivos
@@ -243,14 +242,13 @@ O token é cifrado com `APP_ENCRYPTION_KEY` no SQLite e mascarado na interface. 
 - `app.py`: aplicação e criação automática do esquema SQLite.
 - `client_scope.py`: migração aditiva e filtros de restrição de usuários por clientes selecionados.
 - `telemetry.py`: protocolo assimétrico X25519+Ed25519+HKDF+AES-256-GCM, revogação/reemissão, banco de telemetria separado, biblioteca de MIBs SNMP e CRUD de dashboards Grafana/NagVis.
-- `agent_api.py`: servidor HTTP/HTTPS dedicado (`/api/agent/v1/enroll`, `/api/agent/v1/ingest`, `/api/agent/v1/health`) com rate limiting.
+- `agent_api.py`: servidor HTTP/HTTPS dedicado (`/api/agent/v1/enroll`, `/api/agent/v1/ingest`) com rate limiting; não oferece endpoint de health check.
 - `dashboard_components.py`: componentes interativos bidirecionais offline (`st.components.v2`) para grade Grafana drag-and-drop/resize e mapa NagVis.
 - `monitoring_ui.py`: interface do módulo Monitoramento (Dashboards com widget universal, Semáforos, Detalhes da Máquina, SNMP, MIBs, Regras Granulares, Alertas e Agentes/Chaves).
 - `monitoring_notifications.py`: configuração e despacho assíncrono de alertas de monitoramento via Telegram e SMTP/OAuth2 com cooldown anti-flood.
 - `synapse-agent/`: código-fonte completo do agente multiplataforma em Go, testes unitários, `Makefile` de cross-compile e instaladores Linux/Windows/macOS.
 - `record_locks.py`: locks globais persistentes no SQLite para impedir edição dupla entre sessões.
 - `backup_worker.py`: worker de backup automático criptografado, limpeza por retenção/cota de 90%, alerta administrativo e expurgo auditável de auditoria >5 anos.
-- `health_api.py`: API REST local `/health/live` e `/health/ready` para Checkmk/Zabbix com Bearer obrigatório fora de loopback.
 - `crm.py`: validação, pipeline e atividades do CRM.
 - `proposals.py`: validação, PDFs, revisões e aceite de propostas.
 - `mfa.py`: códigos TOTP e códigos de recuperação de uso único.
@@ -258,10 +256,8 @@ O token é cifrado com `APP_ENCRYPTION_KEY` no SQLite e mascarado na interface. 
 - `ticket_worker.py`: worker contínuo configurável, com lock de instância, deduplicação, notificações de abertura e movimentação após o commit e alertas internos.
 - `ticket_events.py`: despacho de notificações internas via Telegram/e-mail e aviso ao responsável.
 - `ticket_notifications.py`: envio e formatação de notificações Telegram de chamados, com destino numérico e erros sem credenciais.
-- `run_https.sh`: launcher HTTPS que supervisiona Streamlit, `ticket_worker.py`, `backup_worker.py`, `health_api.py` e `agent_api.py`, rotaciona logs `0600` e encerra os processos auxiliares.
 - `finance_integrations.py`: parser OFX limitado a 10 MB e transporte SMTP TLS/OAuth2 com anexos limitados.
 - `tests/test_proposals.py`: validações, AppTest público, revisões, aceite e SMTP simulado em SQLite temporário.
-- `tests/test_client_scope.py`, `tests/test_monitoring_and_agent_api.py`, `tests/test_record_locks.py`, `tests/test_backup_worker.py`, `tests/test_health_api.py`, `tests/test_migrations.py`, `tests/test_ticket_ui.py`, `tests/test_finance_access.py`, `tests/test_ticket_email.py`, `tests/test_ticket_worker.py`, `tests/test_ticket_oauth.py`, `tests/test_ticket_events.py`, `tests/test_ticket_notifications.py`, `tests/test_mfa.py`, `tests/test_crm.py`: suíte automatizada executada exclusivamente contra SQLite temporário.
 - `requirements.txt`: dependências Python.
 - `.env.example`: exemplo das variáveis; copie e preencha sem versionar valores reais.
 - `docs/`: documentação completa do projeto, guias de instalação do servidor e dos agentes e manual de uso.

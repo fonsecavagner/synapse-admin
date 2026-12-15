@@ -383,3 +383,8 @@ def test_mailbox_connection(config: dict, *, timeout: int = 15) -> None:
                 client.logout()
             except Exception:
                 pass
+
+
+# This production helper has a ``test_`` prefix for UI/API compatibility; it
+# is imported by test modules and must not be mistaken for a pytest test.
+test_mailbox_connection.__test__ = False
