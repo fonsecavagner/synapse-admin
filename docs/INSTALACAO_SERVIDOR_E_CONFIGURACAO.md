@@ -1,0 +1,215 @@
+> **Backend de banco de dados:** somente PostgreSQL é suportado. Configure uma instância/schema PostgreSQL isolado para testes; não use o banco de produção.
+
+# Instalação do Servidor e Configurações Iniciais
+
+Este guia descreve como instalar, proteger e realizar a configuração inicial do servidor **Synapse Admin** em ambiente Linux (recomendado para produção) ou Windows (uso local ou atrás de proxy reverso HTTPS).
+
+---
+
+## 1. Requisitos do servidor
+
+- **Sistema operacional:** Linux 64 bits (`amd64` ou `arm64`, ex.: Debian 12+, Ubuntu 22.04+, Rocky/AlmaLinux 9+) recomendado para produção com `./run_https.sh`. Windows 10/11 ou Server é suportado para execução local ou atrás de proxy reverso TLS.
+- **Python:** `3.10` ou superior com módulo `venv` e `pip`.
+- **PostgreSQL:** servidor local com schemas `app` e `telemetry`; os utilitários cliente `pg_dump` e `pg_restore` são necessários para backups/restaurações.
+- **OpenSSL CLI:** obrigatório no Linux/macOS para validação automática do par de certificado/chave TLS pelo `./run_https.sh`.
+- **Recursos recomendados:** 2 vCPUs, 2 GB de RAM (4 GB se houver muitos agentes simultâneos) e 10 GB livres em disco (acrescente espaço conforme a retenção desejada de backups automáticos e telemetria).
+- **Go `1.24+` (opcional):** necessário apenas se você quiser recompilar os binários do `synapse-agent` a partir do código-fonte; os 8 binários pré-compilados já acompanham a pasta `synapse-agent/dist/`.
+
+---
+
+## 2. Portas de rede utilizadas pelo servidor
+
+| Serviço | Variável no `.env` | Porta padrão | Bind padrão | Quem precisa acessar |
+|---|---|---|---|---|
+| **Interface Web (Streamlit)** | `PORT` | `8501` | `0.0.0.0` (com TLS) / `127.0.0.1` (sem TLS) | Navegadores dos administradores, operadores, visualizadores e (se `PUBLIC_APP_URL` configurado) clientes abrindo links de aceite de proposta. |
+| **Gateway de cookie HttpOnly** | `SESSION_COOKIE_GATEWAY_PORT` | `8767` | `0.0.0.0` com TLS / `127.0.0.1` sem TLS | Navegador; deve usar o mesmo hostname público da interface. |
+| **API de Agentes Go** | `SYNAPSE_AGENT_API_PORT` | `8766` | `127.0.0.1` (altere para `0.0.0.0` para receber agentes da rede) | Máquinas clientes com `synapse-agent` (tráfego de saída dos clientes para o servidor). |
+
+> **Atenção:** no `run_https.sh`, se `SYNAPSE_AGENT_API_BIND` não for definido no `.env`, a API de agentes escuta apenas em `127.0.0.1`. Para receber conexões de agentes em outras máquinas ou via VPN, descomente e defina `SYNAPSE_AGENT_API_BIND=0.0.0.0` no `.env`.
+
+---
+
+## 3. Instalação passo a passo no Linux
+
+### 3.1 Preparar diretórios e ambiente virtual
+
+```bash
+sudo apt install python3-venv python3-pip postgresql postgresql-client unzip
+getent passwd synapse >/dev/null || sudo useradd --system --home /opt/Synapse --shell /usr/sbin/nologin synapse
+sudo -u postgres createuser --login synapse
+sudo -u postgres createdb --owner=synapse synapse_admin
+
+# Exemplo no caminho esperado pelas unidades systemd incluídas
+sudo mkdir -p /opt/Synapse
+sudo chown -R "$USER":"$USER" /opt/Synapse
+cd /opt/Synapse
+
+# Extraia o ZIP distributivo ou clone o repositório Git nesta pasta
+# unzip synapse_admin_full_distribution.zip -d /opt/Synapse
+
+python3 -m venv .venv
+source .venv/bin/activate
+pip install --upgrade pip
+pip install -r requirements.txt
+```
+
+### 3.2 Criar o arquivo `.env` e gerar a chave de criptografia
+
+Copie o modelo `.env.example` e restrinja imediatamente as permissões do arquivo:
+
+```bash
+cp .env.example .env
+chmod 600 .env
+```
+
+Gere a chave Fernet (`APP_ENCRYPTION_KEY`) uma única vez:
+
+```bash
+.venv/bin/python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+```
+
+
+### 3.3 Variáveis principais do `.env`
+
+Edite `.env` e ajuste as variáveis conforme o ambiente:
+
+```ini
+# Obrigatórias na primeira inicialização
+APP_ENCRYPTION_KEY=COLE_A_CHAVE_FERNET_GERADA_AQUI
+BOOTSTRAP_ADMIN_USERNAME=admin
+BOOTSTRAP_ADMIN_NAME=Administrador
+ADMIN_PASSWORD=UseUmaSenhaForteComPeloMenos12Caracteres!
+
+# PostgreSQL local: o backend padrão usa socket Unix e os schemas app/telemetry
+SYNAPSE_DATABASE_BACKEND=postgresql
+DATABASE_URL="host=/var/run/postgresql dbname=synapse_admin"
+
+# Opcional: URL HTTPS pública usada nos links de aceite de propostas (sem barra final ou parâmetros)
+# PUBLIC_APP_URL=https://synapse.suaempresa.com.br
+
+# Opcional: marque true somente se o TLS terminar em proxy reverso (Nginx/Caddy/Traefik)
+# SESSION_COOKIE_SECURE=true
+
+# Cookie de autenticação HttpOnly. Configure a origem EXATA exibida no navegador.
+# Com proxy HTTPS na porta 443, use https://synapse.suaempresa.com.br.
+# Acesso direto pelo launcher na porta 8501 exige https://synapse.suaempresa.com.br:8501.
+SESSION_COOKIE_GATEWAY_ALLOWED_ORIGIN=https://synapse.suaempresa.com.br:8501
+SESSION_COOKIE_GATEWAY_URL=https://synapse.suaempresa.com.br:8767
+SESSION_COOKIE_GATEWAY_PORT=8767
+# Se houver proxy reverso, encaminhe também a porta 8767 ao mesmo servidor
+# e preserve TLS até o gateway, ou termine TLS no gateway com o certificado configurado.
+
+# Opcional: chave de compatibilidade para backups automáticos legados sem senha configurada na interface
+# SYNAPSE_AUTO_BACKUP_KEY=GereOutraChaveForteSeparadaAqui
+
+# API de Agentes Go (obrigatório ajustar BIND=0.0.0.0 para agentes remotos/VPN)
+SYNAPSE_AGENT_API_ENABLED=1
+SYNAPSE_AGENT_API_BIND=0.0.0.0
+SYNAPSE_AGENT_API_PORT=8766
+SYNAPSE_AGENT_API_TLS=1
+# Retenção configurável dos históricos de telemetria: 30, 60, 120, 365 ou 730 dias.
+SYNAPSE_TELEMETRY_RETENTION_DAYS=30
+SYNAPSE_SECURITY_EVENT_RETENTION_DAYS=90
+
+```
+
+Observações sobre o provisionamento inicial:
+- `ADMIN_PASSWORD` precisa ter **no mínimo 12 caracteres** e só é lida quando o banco ainda não possui nenhum usuário cadastrado. Depois de criar o primeiro administrador, você pode remover `ADMIN_PASSWORD` do `.env`.
+
+### 3.4 Primeira inicialização e ativação de HTTPS
+
+Garanta permissão de execução ao launcher e inicie o servidor:
+
+```bash
+chmod +x run_https.sh
+./run_https.sh
+```
+
+O que acontece na primeira execução (sem certificado TLS em `tls/server.crt` e `tls/server.key`):
+2. Como ainda não existe certificado TLS, o Streamlit sobe **somente em `http://127.0.0.1:8501`** para impedir exposição de login em texto claro pela rede.
+3. Acesse `http://127.0.0.1:8501` (diretamente no servidor ou via túnel SSH `ssh -L 8501:127.0.0.1:8501 usuario@servidor`).
+4. Faça login com o usuário administrador criado via `.env` e conclua o cadastro inicial do **MFA (TOTP)**.
+5. Acesse **Configurações → Certificados HTTPS**:
+   - **Produção / domínio próprio:** faça upload do certificado `fullchain.pem` e da chave privada correspondente (`.key`).
+   - **Rede interna / VPN:** gere um certificado autoassinado válido por 365 dias informando o DNS ou IP do servidor (campo SAN).
+6. Encerre (`Ctrl+C`) e execute `./run_https.sh` novamente. O launcher valida o par certificado/chave, aplica `chmod 600` na chave privada e sobe o painel em **HTTPS (`https://<IP-ou-DNS>:8501`)**, o gateway de cookie HttpOnly em `SESSION_COOKIE_GATEWAY_URL` e a API de agentes em **HTTPS (`https://<IP-ou-DNS>:8766`)**.
+7. Libere no firewall a porta configurada do gateway e encaminhe-a para o processo `run_https.sh`. O gateway exige `Origin` idêntico a `SESSION_COOKIE_GATEWAY_ALLOWED_ORIGIN` (incluindo porta quando não for 443); no acesso direto do passo 6, use `https://<IP-ou-DNS>:8501`. Se a origem estiver sem a porta `8501`, o navegador bloqueará a emissão do cookie e o login não sobreviverá ao reload. Atrás de proxy reverso, configure `PUBLIC_APP_URL` e `SESSION_COOKIE_GATEWAY_ALLOWED_ORIGIN` com a mesma origem HTTPS pública (normalmente sem porta se o acesso externo usa 443). O launcher valida essa configuração antes de iniciar os serviços. O gateway não deve ser publicado em outro hostname que não o do painel.
+
+---
+
+## 4. Executar o servidor como serviço `systemd` no Linux
+
+O pacote inclui as unidades `systemd/synapse-admin.service` e `systemd/synapse-backup-worker.service`. Instale-as no host (ajuste `/opt/Synapse` somente se o diretório da instalação for outro):
+
+```bash
+sudo chown -R synapse:synapse /opt/Synapse
+sudo install -o root -g root -m 0644 systemd/synapse-admin.service /etc/systemd/system/
+sudo install -o root -g root -m 0644 systemd/synapse-backup-worker.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now synapse-admin.service
+```
+
+O worker de backup agendado inicia junto com o serviço principal, consulta a configuração criptografada no PostgreSQL e para quando o serviço principal é parado. Comandos de operação:
+
+```bash
+sudo systemctl status synapse-admin.service
+sudo systemctl status synapse-backup-worker.service
+sudo systemctl stop synapse-admin.service
+sudo systemctl start synapse-admin.service
+```
+
+`ExecStop` envia SIGTERM explicitamente ao processo principal. O launcher encerra os subprocessos e o systemd aguarda até 60 segundos antes de finalizar a parada.
+
+---
+
+## 5. Instalação no Windows (uso local ou atrás de proxy reverso)
+
+```powershell
+cd C:\SynapseAdmin
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+copy .env.example .env
+# Edite .env com APP_ENCRYPTION_KEY e ADMIN_PASSWORD
+```
+
+Para executar localmente:
+
+```powershell
+$env:DATABASE_URL = "postgresql://synapse_admin:SENHA@127.0.0.1:5432/synapse_admin"
+$env:SESSION_COOKIE_GATEWAY_ALLOWED_ORIGIN = "http://127.0.0.1:8501"
+$env:SESSION_COOKIE_GATEWAY_URL = "http://127.0.0.1:8767"
+$env:SESSION_COOKIE_GATEWAY_BIND = "127.0.0.1"
+$env:SESSION_COOKIE_GATEWAY_PORT = "8767"
+$env:SESSION_COOKIE_SECURE = "false"
+Start-Process -NoNewWindow .\.venv\Scripts\python.exe -ArgumentList "session_cookie_gateway.py --database `"$env:DATABASE_URL`""
+\.venv\Scripts\streamlit.exe run app.py --server.address 127.0.0.1 --server.port 8501 --server.enableCORS true --server.enableXsrfProtection true
+```
+
+O gateway local deve permanecer ativo junto ao Streamlit. Para acesso remoto, não use essa configuração HTTP; instale TLS e configure origem e URL HTTPS como descrito para Linux.
+
+Se precisar da API de agentes Go ou dos workers em paralelo no Windows, inicie em serviços separados (ex.: via NSSM ou Agendador de Tarefas):
+- `.\.venv\Scripts\python.exe agent_api.py`
+- `\.venv\Scripts\python.exe backup_worker.py --database "$env:DATABASE_URL"`
+
+> Para acesso remoto no Windows, nunca exponha o Streamlit diretamente em HTTP. Configure HTTPS no próprio Streamlit (`--server.sslCertFile` e `--server.sslKeyFile`) ou publique atrás de um proxy reverso TLS (Nginx/Caddy/IIS) com `SESSION_COOKIE_SECURE=true` no `.env`.
+
+---
+
+## 6. Checklist de configurações iniciais no painel
+
+Após ativar o HTTPS e autenticar como administrador, siga esta ordem para deixar o sistema pronto para operação:
+
+1. **Ativar e guardar códigos de recuperação do MFA:** no primeiro login, escaneie o QR Code no aplicativo autenticador (Google Authenticator, Authy, FreeOTP, Bitwarden etc.) e guarde os códigos de recuperação em local seguro (eles são exibidos uma única vez).
+2. **Cadastrar sua empresa (`Minha Empresa`):** informe razão social, nome fantasia, CNPJ, telefone, e-mail e endereço. Esses dados alimentam relatórios e propostas comerciais.
+3. **Personalizar relatórios (`Relatórios → Personalização do relatório`):** envie o logo da empresa (PNG/JPEG até 2 MB) e defina o título padrão dos PDFs. O mesmo logo será reaproveitado nas propostas e nos relatórios de monitoração.
+4. **Configurar Backup automático (`Configurações → Backup e restauração`):**
+   - Defina periodicidade (**semanal** ou **mensal**), pasta local absoluta de destino, máximo de cópias, prazo de retenção (até 5 anos) e cota de espaço em MB (o alerta dispara ao atingir 90%).
+5. **Configurar e-mail de envio (`Configurações → Email do sistema`):** configure SMTP (senha de aplicativo ou OAuth2) se desejar enviar propostas, alertas financeiros, notificações de chamados ou alertas de monitoramento por e-mail. Use o botão de envio de teste.
+6. **Configurar Telegram (`Configurações → Configuração do Telegram`):** opcional; crie uma ou mais configurações nomeadas (token do bot + Chat ID numérico de grupo ou conversa) e valide com **Enviar mensagem de teste**.
+7. **Configurar Chamados por E-mail (`Configurações → Chamados por Email`):** opcional; escolha **Conta comum**, **Google**, **Microsoft 365** ou **OAuth2 genérico**, defina o intervalo automático (2, 5, 10, 15 ou 20 minutos), salve e clique em **Testar conexão IMAP**. O launcher padrão inicia o worker inline com proteção contra polling duplicado. Após persistir as mensagens, elas são marcadas como lidas e movidas para **Chamados Processados** (criada quando ausente); confira as permissões IMAP da conta para criar/mover mensagens.
+8. **Configurar Notificações Internas (`Configurações → Notificações internas dos Chamados`):** selecione os perfis de Telegram e a lista de destinatários internos de e-mail para eventos de chamados.
+9. **Criar contas de usuários (`Configurações → Usuários`):**
+   - Crie contas individuais com perfil **Administrador**, **Usuário** (`operator`), **Visualizador** (`viewer`) ou **Visualizador de painéis**.
+   - Para perfis comuns, defina tempo máximo de inatividade (5 a 35 minutos), permissões por módulo, permissões especiais (revelar senhas, excluir registros, registrar atividade por chamado, administrar chamados), escopo restrito de clientes (se aplicável) e Chat ID Telegram individual. O Visualizador de painéis acessa somente os dois painéis de monitoração; **Não deslogar por ociosidade** vem marcado por padrão e pode ser desmarcado para aplicar o limite da conta.
+10. Em **Configurações → Backup e restauração**, informe uma senha de criptografia para novos backups automáticos. A senha fica cifrada nas configurações. Uma troca afeta arquivos futuros; para restaurar backups existentes, use a senha da criação correspondente. Deixe os dois campos vazios para manter a senha atual.

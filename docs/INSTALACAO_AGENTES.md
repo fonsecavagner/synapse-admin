@@ -1,0 +1,371 @@
+# Instalação dos Agentes de Monitoramento (`synapse-agent`)
+
+O **Synapse Agent** é o agente oficial multiplataforma do Synapse Admin, escrito em **Go** e compilado como um **binário estático único (`CGO_ENABLED=0`)**. Ele opera em modo **push**: o agente sempre inicia a conexão de saída para a API do servidor Synapse Admin (porta padrão `8766`), usando criptografia assimétrica individual por máquina (`X25519 + Ed25519 + HKDF-SHA256 + AES-256-GCM`) e autenticação mútua.
+
+---
+
+## 1. Pré-requisitos de software na máquina cliente
+
+Como o agente é um binário estático autossuficiente, **não é necessário instalar Go, Java, .NET, Node.js nem bibliotecas externas** no cliente.
+
+### 1.1 Pré-requisitos obrigatórios
+
+- **Sistema operacional suportado:**
+  - Linux (`amd64` ou `arm64`)
+  - Windows 10/11 ou Windows Server 2012 R2+ (`amd64`)
+  - FreeBSD (`amd64` ou `arm64`)
+  - OpenBSD (`amd64`)
+  - macOS (`amd64` ou `arm64`)
+- **Privilégio administrativo na instalação:** `root`/`sudo` (Linux, BSD e macOS) ou PowerShell como **Administrador** (Windows), para registrar o serviço nativo e consultar serviços, logs e hardware do sistema.
+- **Saída de rede até o servidor:** acesso TCP de saída HTTPS da máquina cliente até `<URL-do-servidor>:8766` (ou a porta configurada em `SYNAPSE_AGENT_API_PORT`). **Nenhuma porta de entrada precisa ser aberta no cliente.**
+- **Relógio sincronizado:** diferença máxima de ±5 minutos entre cliente e servidor (exigência da proteção criptográfica anti-replay).
+- **Espaço em disco:** aproximadamente 15 MB livres.
+
+Com apenas esses requisitos, o agente já coleta automaticamente CPU, RAM/swap, partições de disco, rede RX/TX, conexões TCP, serviços nativos, top processos, inventário de hardware, SNMP `v1`/`v2c`/`v3` (quando coletor) e as 5 checagens nativas em Go (`NTP / Clock Sync`, `Docker Containers`, `OS Updates & Reboot`, `Security Logs` e `Filesystem Inodes & Mounts`).
+
+### 1.2 Interpretadores para os 77 checks embarcados por plataforma
+
+Quase todos os checks usam interpretadores que **já acompanham o próprio sistema operacional**. Se um interpretador opcional não estiver instalado, o agente **não falha**: apenas ignora silenciosamente os scripts que dependem dele.
+
+| Plataforma | Interpretadores nativos (já no SO) | Interpretador opcional | O que depende do opcional |
+|---|---|---|---|
+| **Linux** | `sh`, `bash` | `python3` (recomendado; já vem na maioria das distros) | 12 checks multiplataforma (Apache, Nginx, PostgreSQL, MySQL/MariaDB, Redis, MongoDB, DNS, JVM Jolokia, Crash Files, Logwatch, Sockets TCP, Gateway Latency) + `isc_dhcpd.py` e `docker_engine.py`. |
+| **Windows** | `powershell.exe`, `cscript.exe` (WSH), `cmd.exe` | `python` (opcional) | Apenas os 12 checks multiplataforma `.py`, caso queira monitorar Apache/Nginx/PostgreSQL/Redis/MongoDB/DNS no Windows. Todos os 22 checks nativos de Windows rodam sem Python. |
+| **FreeBSD / OpenBSD / macOS** | `sh` | `python3` (opcional) | Apenas os 12 checks multiplataforma `.py`. Todos os 12 checks BSD/macOS rodam com `sh` nativo. |
+
+### 1.3 Utilitários opcionais de hardware
+
+Checks específicos de hardware só emitem resultados quando a ferramenta de diagnóstico está instalada na máquina. Se não existir, o check sai silenciosamente sem gerar alerta:
+- `smartmontools` (`smartctl`): saúde S.M.A.R.T. de discos em Linux/BSD.
+- `ipmitool`: sensores IPMI em servidores físicos Linux.
+- `storcli` / `megacli` / `omreport`: controladoras RAID de hardware e Dell OpenManage.
+- `nvidia-smi`: saúde e temperatura de GPUs NVIDIA.
+- `socat` ou `nc`: estatísticas de HAProxy via socket em BSD.
+
+---
+
+## 2. Binários disponíveis em `synapse-agent/dist/`
+
+| Sistema Operacional | Arquitetura | Arquivo do binário |
+|---|---|---|
+| Linux | x86_64 (`amd64`) | `synapse-agent-linux-amd64` |
+| Linux | ARM64 (`arm64`) | `synapse-agent-linux-arm64` |
+| Windows | x86_64 (`amd64`) | `synapse-agent-windows-amd64.exe` |
+| Windows | ARM64 (`arm64`) | `synapse-agent-windows-arm64.exe` |
+| FreeBSD | x86_64 (`amd64`) | `synapse-agent-freebsd-amd64` |
+| FreeBSD | ARM64 (`arm64`) | `synapse-agent-freebsd-arm64` |
+| OpenBSD | x86_64 (`amd64`) | `synapse-agent-openbsd-amd64` |
+| macOS (Intel) | x86_64 (`amd64`) | `synapse-agent-darwin-amd64` |
+| macOS (Apple Silicon) | ARM64 (`arm64`) | `synapse-agent-darwin-arm64` |
+
+Para recompilar todos os binários a partir do código-fonte (requer Go `1.24+`):
+
+```bash
+cd synapse-agent
+make test
+make build-all
+```
+
+O alvo `build-all` gera também `dist/release-manifest.json`, com versão, tamanho e SHA-256 por plataforma. Para publicar atualização automática, copie os binários e o manifesto completos para `synapse-agent/dist/` no servidor (ou para o diretório definido em `SYNAPSE_AGENT_UPDATE_DIR`) e reinicie a API de agentes para recarregar o manifesto. A API expõe somente os assets declarados e validados; ela não publica configuração, chaves ou código-fonte.
+
+---
+
+## 3. Passo comum no servidor antes de instalar em qualquer SO
+
+Antes de instalar na máquina cliente, prepare o cadastro no servidor Synapse Admin:
+
+1. No `.env` do servidor, confirme que `SYNAPSE_AGENT_API_ENABLED=1` e `SYNAPSE_AGENT_API_BIND=0.0.0.0` (e reinicie o servidor se alterou).
+2. Libere a porta `8766/tcp` no firewall do servidor para as redes/VPN dos clientes.
+3. Em **Cadastrar → Máquinas**, certifique-se de que a máquina existe e marque o modo de monitoramento como **Monitorada via Agente Synapse (Go)** (ou marque também como **Agente Coletor SNMP** se ela for consultar switches/firewalls/impressoras daquela rede).
+4. Abra **Monitoramento → Agentes, Chaves e SNMP**, selecione o cliente e a máquina, clique em **Habilitar / Gerar token de pareamento** e copie o **token único** exibido (ele expira automaticamente após o prazo configurado e só pode ser usado uma vez).
+
+Depois de instalado, um administrador pode selecionar o host na mesma aba e usar **Solicitar atualização segura**. A ação aparece somente para agentes ativos, conectados recentemente e com asset compatível no manifesto; requer confirmação na interface. O agente valida a política assinada, o caminho fixo, tamanho e SHA-256 do binário. A atualização substitui apenas o executável e conserva `config.json`, identidade e chaves. O pedido pode ser cancelado antes do próximo contato.
+
+### Buffer local e limite de offline
+
+Se a API ficar indisponível, cada coleta é gravada primeiro em `telemetry-spool/` junto ao `config.json`, cifrada com AES-256-GCM e protegida pelas permissões da conta de serviço. Ao reconectar, o agente envia a fila na ordem de coleta; `collected_at` original é preservado e o banco mantém a série histórica. Registros só são removidos depois de uma resposta autenticada e da gravação local da sequência/configuração atual. Um identificador estável por amostra permite repetir com segurança o envio quando a resposta se perde após o servidor gravar os dados.
+
+Não apague nem copie separadamente os arquivos da fila ou `.spool-key`: perder a chave torna as amostras pendentes irrecuperáveis. A fila pode crescer durante interrupções longas; monitore o espaço livre na partição do agente. No painel, **Offline após (minutos)** aceita valores a partir de 1 minuto; um novo envio válido reativa o agente como online mesmo após esse limite.
+
+### Sobre certificado TLS no pareamento (`--ca-cert` vs `--insecure`)
+
+- **Certificado confiável (Let's Encrypt / CA pública):** não precisa de flag extra.
+- **CA corporativa interna:** copie o arquivo PEM da CA para o cliente e informe `--ca-cert /caminho/da/ca.pem`.
+- **Certificado autoassinado gerado pelo próprio Synapse Admin:** informe `--ca-cert /caminho/para/server.crt` para confiar explicitamente no certificado; a validação TLS não pode ser desativada.
+
+---
+
+## 4. Instalação passo a passo por sistema operacional
+
+### 4.1 Linux (`systemd`)
+
+#### Opção A — Script interativo (recomendado)
+
+Copie o binário (`synapse-agent-linux-amd64` ou `arm64`) e `synapse-agent/scripts/install_linux.sh` para o host Linux e execute:
+
+```bash
+chmod +x install_linux.sh synapse-agent-linux-amd64
+sudo ./install_linux.sh ./synapse-agent-linux-amd64
+```
+
+O script pergunta a URL do servidor (ex.: `https://monitor.suaempresa.com:8766`), o token único, o intervalo (`30s`, `1 min`, `2 min`, `3 min` ou `5 min`), a opção de certificado TLS, realiza o pareamento (`enroll`) e registra/inicia o serviço systemd **`SynapseAgent.service`**.
+
+#### Opção B — Instalação manual (automação / Ansible / SSH)
+
+```bash
+sudo install -m 0755 ./synapse-agent-linux-amd64 /usr/local/bin/synapse-agent
+sudo mkdir -p /etc/synapse-agent && sudo chmod 0700 /etc/synapse-agent
+
+sudo /usr/local/bin/synapse-agent enroll \
+  --server "https://SEU_SERVIDOR:8766" \
+  --token "SEU_TOKEN_UNICO" \
+  --interval 60 \
+  --config /etc/synapse-agent/config.json \
+  --ca-cert /etc/synapse-agent/server.crt   # omita se usar uma CA pública já confiável
+
+sudo /usr/local/bin/synapse-agent install-service --config /etc/synapse-agent/config.json
+sudo /usr/local/bin/synapse-agent start-service --config /etc/synapse-agent/config.json
+```
+
+Verificação no Linux:
+
+```bash
+sudo systemctl status SynapseAgent.service
+sudo /usr/local/bin/synapse-agent status --config /etc/synapse-agent/config.json
+sudo journalctl -u SynapseAgent.service -n 50 --no-pager
+```
+
+---
+
+### 4.2 Windows (Windows Service)
+
+Abra o **PowerShell como Administrador**.
+
+#### Opção A — Script PowerShell interativo ou parametrizado (recomendado)
+
+```powershell
+# Modo interativo
+.\install_windows.ps1 -BinaryPath .\synapse-agent-windows-amd64.exe
+
+# Modo não-interativo (exemplo com certificado confiável)
+.\install_windows.ps1 `
+  -BinaryPath .\synapse-agent-windows-amd64.exe `
+  -ServerUrl "https://SEU_SERVIDOR:8766" `
+  -Token "SEU_TOKEN_UNICO" `
+  -Interval 60
+
+# Com certificado autoassinado (use -CaCert ou -Insecure)
+.\install_windows.ps1 `
+  -BinaryPath .\synapse-agent-windows-amd64.exe `
+  -ServerUrl "https://SEU_SERVIDOR:8766" `
+  -Token "SEU_TOKEN_UNICO" `
+  -Interval 60 `
+  -CaCert "C:\ProgramData\SynapseAgent\server.crt"
+```
+
+#### Opção B — Instalação manual
+
+```powershell
+New-Item -ItemType Directory -Force -Path "$env:ProgramFiles\SynapseAgent", "$env:ProgramData\SynapseAgent" | Out-Null
+Copy-Item -Force .\synapse-agent-windows-amd64.exe "$env:ProgramFiles\SynapseAgent\synapse-agent.exe"
+
+& "$env:ProgramFiles\SynapseAgent\synapse-agent.exe" enroll `
+  --server "https://SEU_SERVIDOR:8766" `
+  --token "SEU_TOKEN_UNICO" `
+  --interval 60 `
+  --config "$env:ProgramData\SynapseAgent\config.json"
+
+& "$env:ProgramFiles\SynapseAgent\synapse-agent.exe" install-service --config "$env:ProgramData\SynapseAgent\config.json"
+& "$env:ProgramFiles\SynapseAgent\synapse-agent.exe" start-service --config "$env:ProgramData\SynapseAgent\config.json"
+```
+
+Verificação no Windows:
+
+```powershell
+Get-Service SynapseAgent
+& "$env:ProgramFiles\SynapseAgent\synapse-agent.exe" status --config "$env:ProgramData\SynapseAgent\config.json"
+```
+
+---
+
+### 4.3 FreeBSD (`rc.d`)
+
+Copie `synapse-agent-freebsd-amd64` (ou `arm64`) para o servidor FreeBSD e execute como `root`:
+
+```sh
+install -m 0755 ./synapse-agent-freebsd-amd64 /usr/local/bin/synapse-agent
+mkdir -p /usr/local/etc/synapse-agent
+chmod 0700 /usr/local/etc/synapse-agent
+
+/usr/local/bin/synapse-agent enroll \
+  --server "https://SEU_SERVIDOR:8766" \
+  --token "SEU_TOKEN_UNICO" \
+  --interval 60 \
+  --config /usr/local/etc/synapse-agent/config.json
+```
+
+O serviço nativo instalado pelo agente no FreeBSD chama-se **`SynapseAgent`**. Se criar manualmente o script rc.d abaixo, use o mesmo nome no arquivo e nas variáveis:
+
+```sh
+#!/bin/sh
+# PROVIDE: SynapseAgent
+# REQUIRE: NETWORKING
+# KEYWORD: shutdown
+
+. /etc/rc.subr
+
+name="SynapseAgent"
+rcvar="SynapseAgent_enable"
+pidfile="/var/run/${name}.pid"
+command="/usr/sbin/daemon"
+command_args="-P ${pidfile} -r -f -T synapse-agent /usr/local/bin/synapse-agent run --config /usr/local/etc/synapse-agent/config.json"
+
+load_rc_config $name
+: ${SynapseAgent_enable:="NO"}
+run_rc_command "$1"
+```
+
+Habilite e inicie o serviço:
+
+```sh
+chmod 0755 /usr/local/etc/rc.d/SynapseAgent
+sysrc SynapseAgent_enable="YES"
+service SynapseAgent start
+service SynapseAgent status
+```
+
+---
+
+### 4.4 OpenBSD (`rc.d`)
+
+Copie `synapse-agent-openbsd-amd64` para o host OpenBSD e execute como `root`:
+
+```sh
+install -m 0755 ./synapse-agent-openbsd-amd64 /usr/local/bin/synapse-agent
+mkdir -p /etc/synapse-agent
+chmod 0700 /etc/synapse-agent
+
+/usr/local/bin/synapse-agent enroll \
+  --server "https://SEU_SERVIDOR:8766" \
+  --token "SEU_TOKEN_UNICO" \
+  --interval 60 \
+  --config /etc/synapse-agent/config.json
+```
+
+No OpenBSD, o nome do serviço rc.d manual é **`synapse_agent`**. Ele é diferente do identificador `SynapseAgent` usado no Linux, Windows, FreeBSD e macOS:
+
+```sh
+#!/bin/ksh
+daemon="/usr/local/bin/synapse-agent"
+daemon_flags="run --config /etc/synapse-agent/config.json"
+rc_bg=YES
+rc_reload=NO
+
+. /etc/rc.d/rc.subr
+rc_cmd $1
+```
+
+Habilite e inicie o serviço:
+
+```sh
+chmod 0755 /etc/rc.d/synapse_agent
+rcctl enable synapse_agent
+rcctl start synapse_agent
+rcctl check synapse_agent
+```
+
+---
+
+### 4.5 macOS (`launchd`)
+
+Copie `synapse-agent-darwin-arm64` (Apple Silicon) ou `synapse-agent-darwin-amd64` (Intel) e `install_macos.sh`:
+
+```bash
+chmod +x install_macos.sh synapse-agent-darwin-arm64
+sudo ./install_macos.sh ./synapse-agent-darwin-arm64
+```
+
+O script instala o binário em `/usr/local/bin/synapse-agent`, salva a configuração em `/Library/Application Support/SynapseAgent/config.json` (permissão `0700`) e registra no `launchd` o label **`SynapseAgent`**, em `/Library/LaunchDaemons/SynapseAgent.plist`.
+
+Verificação no macOS:
+
+```bash
+sudo /usr/local/bin/synapse-agent status --config "/Library/Application Support/SynapseAgent/config.json"
+sudo launchctl list | grep SynapseAgent
+```
+
+---
+
+## 5. Os 77 checks padrão embarcados por sistema operacional
+
+Além da telemetria principal (CPU, RAM, discos, rede, TCP, serviços, processos e hardware) e das 5 checagens nativas em Go, cada binário já embarca via `//go:embed` apenas os scripts da sua plataforma somados aos 12 checks multiplataforma. Todos os nomes seguem o padrão `Synapse: ...` e funcionam com **auto-detecção silenciosa** (se o software não existe no host, nada é enviado) e cache de 5 minutos.
+
+| Grupo | Quantidade | Checks incluídos |
+|---|---|---|
+| **Linux** (`linux-*`) | 31 | APT, Zypper, DNF/YUM, LVM, MDADM RAID, File Handles, nftables/iptables, NFS, Quotas, Bonding, DM-Multipath, Ceph, CUPS, Postfix/Mailq, Systemd failed units, IPMI, S.M.A.R.T., Dell OpenManage, ISC DHCPD, Docker Engine, Container interfaces, Logins ativos, SSHD config, IBM DB2, Oracle DB, SAP HANA, Antivírus Linux (ClamAV/Kaspersky/Symantec), Mailman, TSM Backup, Hardware RAID (StorCLI/MegaCLI) e NVIDIA GPU. |
+| **BSD / macOS** (`freebsd-*`, `openbsd-*`, `darwin-*`) | 12 | ZFS Pools, HAProxy, atualizações `pkg`/`syspatch`, PF Firewall, GEOM Mirror, FreeBSD Jails, CARP HA, Inodes BSD, S.M.A.R.T., SSHD config, Logins ativos e NTP BSD. |
+| **Windows** (`windows-*`) | 22 | Active Directory Replication, IIS App Pools, Hyper-V VMs, MSSQL Server, MS Exchange, Windows Update (WUA), Scheduled Tasks, Veeam Backup, Arcserve Backup, Citrix Farm, RDS Licenses, Windows DHCP Pools, Windows License, Impressoras Windows, NIC Teaming/Bonding, MPIO Multipath, Windows Defender/Antivírus, Hardware RAID (StorCLI), NVIDIA GPU, MySQL, Oracle DB e MS Office License. |
+| **Multiplataforma** (em todos os binários) | 12 | Apache `server-status`, Nginx `stub_status`, PostgreSQL, MySQL/MariaDB, Redis, MongoDB, DNS Resolver, JVM Jolokia, Crash Files, System Logwatch, Kernel TCP Sockets e Gateway Latency. |
+
+---
+
+## 6. Modo Coletor SNMP e Plugins Remotos Assinados
+
+### 6.1 Coleta SNMP (centralizada pela web — padrão recomendado)
+
+Cada agente instalado na rede do cliente pode coletar **SNMP v1, v2c ou v3** de switches, roteadores, firewalls, nobreaks, impressoras e servidores sem agente.
+
+1. Marque o agente como **Coletor SNMP** na ficha da máquina ou em **Monitoramento → Agentes, Chaves e SNMP**.
+2. Cadastre os equipamentos de rede como máquinas do mesmo cliente com modo **Monitorada via SNMP (via Agente Coletor)**, ou cadastre alvos SNMP avulsos na aba **Agentes, Chaves e SNMP**.
+3. O servidor envia a lista de alvos, credenciais SNMP e OIDs de MIB dentro da resposta cifrada e assinada do `ingest`. No disco do cliente, todas as comunidades e senhas SNMP são salvas cifradas (`server_snmp_sealed_b64`).
+
+> Uma máquina cadastrada como alvo **SNMP** continua sendo um host do cliente para escopo, dashboards e relatórios, mas não instala agente nem recebe token próprio. O token pertence ao agente coletor que consulta os dispositivos. Plugins locais são executados somente no agente coletor atribuído; o equipamento SNMP não executa scripts.
+
+Opcionalmente, para redes isoladas que precisem cadastrar alvos localmente pela CLI do agente:
+
+```bash
+synapse-agent snmp mode --allow-local=true
+synapse-agent snmp add --name "Switch Core" --host 192.168.10.2 --version v2c --community public
+synapse-agent snmp list
+```
+
+### 6.2 Plugins locais gerenciados e entregues pelo servidor
+
+O administrador revisa e habilita o plugin no catálogo e o atribui explicitamente a uma ou mais máquinas com agente em **Monitoramento → Agentes, Chaves e SNMP**. Essa atribuição é o opt-in administrativo por máquina. Na próxima comunicação autenticada, o servidor envia a política criptografada/assinada; o agente verifica a assinatura Ed25519 e o SHA-256, grava o script em `managed_plugins/` com permissões restritas e o executa localmente no host, sem sandbox. Desabilitar, desatribuir ou excluir o plugin faz a política deixar de anunciá-lo; no próximo contato autenticado, o agente interrompe futuras execuções e remove o arquivo local. Enquanto o agente estiver offline, a mudança fica pendente até que ele reconecte.
+
+Não é necessário instalar `bubblewrap` nem configurar sandbox. O agente mantém opt-in, veto local, política autenticada, verificação de assinatura/hash, timeout, limite de saída e controle de processos; esses mecanismos não isolam o script dos recursos disponíveis ao usuário do serviço.
+
+Se a política local da máquina precisar bloquear plugins atribuídos pelo servidor, o administrador local pode ativar o bloqueio de emergência. Isso apaga os arquivos gerenciados e impede a execução mesmo que o servidor continue atribuindo plugins, até o bloqueio ser removido localmente:
+
+```bash
+sudo /usr/local/bin/synapse-agent plugins mode --allow-remote=false
+```
+
+Plugins Synapse e scripts personalizados são código executável com os privilégios do serviço do agente. Use uma conta de serviço dedicada com privilégios mínimos, restrinja arquivos/segredos acessíveis, revise e homologue o código em host descartável e atribua somente aos hosts necessários. A triagem estática não garante detecção de todo código nocivo; sem sandbox, uma falha pode afetar o host.
+
+---
+
+## 7. Operação, revogação e solução de problemas
+
+### Testar uma coleta única manualmente (sem esperar o serviço)
+
+```bash
+sudo /usr/local/bin/synapse-agent once --config /etc/synapse-agent/config.json
+```
+
+### Reinstalar ou trocar chaves após formatação de uma máquina
+
+1. No Synapse Admin, abra **Monitoramento → Agentes, Chaves e SNMP**.
+2. Localize a máquina e clique em **Revogar e refazer negociação**.
+3. O servidor invalida imediatamente as chaves antigas (incrementando `key_generation`), preserva todo o histórico de telemetria da máquina e gera um novo token único.
+4. Execute `synapse-agent enroll` na máquina reinstalada com o novo token e reinicie o serviço.
+
+### Problemas comuns
+
+| Sintoma | Causa provável | Como resolver |
+|---|---|---|
+| `connection refused` na porta `8766` | `SYNAPSE_AGENT_API_BIND` está em `127.0.0.1` ou porta bloqueada no firewall | Defina `SYNAPSE_AGENT_API_BIND=0.0.0.0` no `.env` do servidor, reinicie `./run_https.sh` e libere `8766/tcp`. |
+| `x509: certificate signed by unknown authority` | Servidor usa certificado autoassinado ou CA interna | Passe `--ca-cert /caminho/server.crt` (ou `--insecure` em VPN interna) no `enroll`. |
+| `timestamp outside replay window` / erro `401` | Relógio do cliente ou servidor dessincronizado (>5 min) | Ajuste NTP/Chrony/W32Time no cliente e no servidor. |
+| Checks Python não aparecem | `python3` não está instalado no host | Comportamento esperado; instale `python3` se desejar os 12 checks multiplataforma. |
+| Agente aparece `OFFLINE` após revogação | Chave antiga foi revogada pelo administrador | Gere novo token em **Agentes, Chaves e SNMP** e rode novo `enroll` no cliente. |
