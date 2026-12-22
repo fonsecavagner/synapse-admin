@@ -49,24 +49,74 @@ clearButton?.addEventListener("click", () => {
   searchInput.focus();
 });
 
-
+const galleryShell = document.querySelector("#gallery-shell");
 const galleryFilters = Array.from(document.querySelectorAll(".screen-filter"));
 const screenshotCards = Array.from(document.querySelectorAll(".shot-card"));
 const galleryCount = document.querySelector("#gallery-count");
+const previousButton = document.querySelector("#gallery-prev");
+const nextButton = document.querySelector("#gallery-next");
+let selectedGalleryFilter = "all";
+let currentScreenshotIndex = 0;
+
+function matchingScreenshots() {
+  return screenshotCards.filter((card) =>
+    selectedGalleryFilter === "all" || card.dataset.shotCategory === selectedGalleryFilter
+  );
+}
+
+function renderGallery() {
+  const visibleCards = matchingScreenshots();
+  if (visibleCards.length === 0) {
+    screenshotCards.forEach((card) => { card.hidden = true; });
+    if (galleryCount) galleryCount.textContent = "Nenhuma captura nesta categoria.";
+    return;
+  }
+
+  currentScreenshotIndex = (currentScreenshotIndex + visibleCards.length) % visibleCards.length;
+  const activeCard = visibleCards[currentScreenshotIndex];
+  screenshotCards.forEach((card) => { card.hidden = card !== activeCard; });
+
+  const number = activeCard.querySelector(".shot-number")?.textContent?.trim() || "";
+  const title = activeCard.querySelector("figcaption strong")?.textContent?.trim() || "Captura do sistema";
+  if (galleryCount) {
+    galleryCount.textContent = `Tela ${currentScreenshotIndex + 1} de ${visibleCards.length} · ${number} · ${title}`;
+  }
+  const isSingleImage = visibleCards.length < 2;
+  if (previousButton) previousButton.disabled = isSingleImage;
+  if (nextButton) nextButton.disabled = isSingleImage;
+}
+
+function moveGallery(direction) {
+  const count = matchingScreenshots().length;
+  if (count < 2) return;
+  currentScreenshotIndex = (currentScreenshotIndex + direction + count) % count;
+  renderGallery();
+}
 
 function filterScreenshots(selected) {
-  let visible = 0;
-  for (const card of screenshotCards) {
-    const show = selected === "all" || card.dataset.shotCategory === selected;
-    card.hidden = !show;
-    if (show) visible += 1;
-  }
+  selectedGalleryFilter = selected;
+  currentScreenshotIndex = 0;
   for (const button of galleryFilters) {
     const active = button.dataset.filter === selected;
     button.classList.toggle("is-active", active);
     button.setAttribute("aria-pressed", String(active));
   }
-  if (galleryCount) galleryCount.textContent = `${visible} captura${visible === 1 ? "" : "s"} sanitizada${visible === 1 ? "" : "s"}`;
+  renderGallery();
 }
 
-galleryFilters.forEach((button) => button.addEventListener("click", () => filterScreenshots(button.dataset.filter)));
+galleryFilters.forEach((button) => {
+  button.addEventListener("click", () => filterScreenshots(button.dataset.filter));
+});
+previousButton?.addEventListener("click", () => moveGallery(-1));
+nextButton?.addEventListener("click", () => moveGallery(1));
+galleryShell?.addEventListener("keydown", (event) => {
+  if (event.key === "ArrowLeft") {
+    event.preventDefault();
+    moveGallery(-1);
+  } else if (event.key === "ArrowRight") {
+    event.preventDefault();
+    moveGallery(1);
+  }
+});
+
+renderGallery();
