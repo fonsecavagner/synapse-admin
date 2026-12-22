@@ -1,0 +1,68 @@
+{
+  "version": "1.2.3",
+  "assets": [
+    {
+      "os": "linux",
+      "arch": "amd64",
+      "name": "synapse-agent-linux-amd64",
+      "size": 8351904,
+      "sha256": "218da60b658657bca686abdac7367dc535b97dfe151ac0505381d736aed1077a"
+    },
+    {
+      "os": "linux",
+      "arch": "arm64",
+      "name": "synapse-agent-linux-arm64",
+      "size": 7667872,
+      "sha256": "577fedbfcf4abb28bd53963d499d4177f733416eaa76cbf0d95c58e89f2fc779"
+    },
+    {
+      "os": "freebsd",
+      "arch": "amd64",
+      "name": "synapse-agent-freebsd-amd64",
+      "size": 8020138,
+      "sha256": "6e4d0ba2f43abd7b7b00024e3ab28d8a3bb308856d512951caabb238da3cab34"
+    },
+    {
+      "os": "freebsd",
+      "arch": "arm64",
+      "name": "synapse-agent-freebsd-arm64",
+      "size": 7405738,
+      "sha256": "dc6b3026789ae9955e0cd7dcfdea0809036741b74f22b883fe13611db2b77667"
+    },
+    {
+      "os": "openbsd",
+      "arch": "amd64",
+      "name": "synapse-agent-openbsd-amd64",
+      "size": 8048923,
+      "sha256": "20f5e27bb781149be8a9b45387c748112016951a7b41a21012cf12fc34559b3f"
+    },
+    {
+      "os": "windows",
+      "arch": "amd64",
+      "name": "synapse-agent-windows-amd64.exe",
+      "size": 8522752,
+      "sha256": "f12545f55399d7c8122812f8fac77ba8ba45a5543d328383cb17b9ac663c2e6d"
+    },
+    {
+      "os": "windows",
+      "arch": "arm64",
+      "name": "synapse-agent-windows-arm64.exe",
+      "size": 7726080,
+      "sha256": "b1c756da4b8c319b68a308dd1f1a8861037f593fd89b3d8490b7bf755bc3f5a3"
+    },
+    {
+      "os": "darwin",
+      "arch": "amd64",
+      "name": "synapse-agent-darwin-amd64",
+      "size": 8425408,
+      "sha256": "c8c64121ef7a19d858af6c06c6439d2f71b6b580acf8ef02cb5abd7a7252b6e7"
+    },
+    {
+      "os": "darwin",
+      "arch": "arm64",
+      "name": "synapse-agent-darwin-arm64",
+      "size": 7899858,
+      "sha256": "2f60fa95053501ce52f13abde47fca08cfdf5fe04084503a2e257997841b9858"
+    }
+  ]
+}
