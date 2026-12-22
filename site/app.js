@@ -48,3 +48,25 @@ clearButton?.addEventListener("click", () => {
   filterDocumentation();
   searchInput.focus();
 });
+
+
+const galleryFilters = Array.from(document.querySelectorAll(".screen-filter"));
+const screenshotCards = Array.from(document.querySelectorAll(".shot-card"));
+const galleryCount = document.querySelector("#gallery-count");
+
+function filterScreenshots(selected) {
+  let visible = 0;
+  for (const card of screenshotCards) {
+    const show = selected === "all" || card.dataset.shotCategory === selected;
+    card.hidden = !show;
+    if (show) visible += 1;
+  }
+  for (const button of galleryFilters) {
+    const active = button.dataset.filter === selected;
+    button.classList.toggle("is-active", active);
+    button.setAttribute("aria-pressed", String(active));
+  }
+  if (galleryCount) galleryCount.textContent = `${visible} captura${visible === 1 ? "" : "s"} sanitizada${visible === 1 ? "" : "s"}`;
+}
+
+galleryFilters.forEach((button) => button.addEventListener("click", () => filterScreenshots(button.dataset.filter)));
