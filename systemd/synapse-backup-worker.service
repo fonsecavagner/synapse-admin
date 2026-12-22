@@ -1,0 +1,20 @@
+[Unit]
+Description=Synapse Admin scheduled encrypted database backups
+After=network-online.target synapse-admin.service
+Wants=network-online.target
+PartOf=synapse-admin.service
+
+[Service]
+Type=simple
+User=synapse
+Group=synapse
+WorkingDirectory=/opt/Synapse
+ExecStart=/opt/Synapse/.venv/bin/python /opt/Synapse/backup_worker.py
+Restart=on-failure
+RestartSec=10
+KillSignal=SIGTERM
+TimeoutStopSec=30
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
