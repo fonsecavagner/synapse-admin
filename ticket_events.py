@@ -1,3 +1,6 @@
+# Copyright (C) 2026 Vagner Fonseca / Synapse Admin Project.
+# SPDX-License-Identifier: AGPL-3.0-only; see LICENSE for the full text.
+
 """Dispatch de notificações internas de chamados, isolado dos efeitos Streamlit."""
 from __future__ import annotations
 

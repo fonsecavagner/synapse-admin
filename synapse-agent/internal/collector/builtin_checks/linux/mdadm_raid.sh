@@ -1,4 +1,7 @@
 #!/bin/sh
+# Copyright (C) 2026 Vagner Fonseca / Synapse Admin Project.
+# SPDX-License-Identifier: AGPL-3.0-only; see LICENSE for the full text.
+
 # Synapse Builtin Check: Linux Software RAID (/proc/mdstat)
 [ -r /proc/mdstat ] || exit 0
 grep -q '^md[0-9]' /proc/mdstat || exit 0

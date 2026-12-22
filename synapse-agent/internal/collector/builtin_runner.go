@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Vagner Fonseca / Synapse Admin Project.
+// SPDX-License-Identifier: AGPL-3.0-only; see LICENSE for the full text.
+
 package collector
 
 import (
@@ -118,11 +121,41 @@ func interpreterAvailableForExt(ext string) bool {
 }
 
 func ensureEmbeddedScriptsDir() (string, error) {
-	dir := filepath.Join(os.TempDir(), "synapse-agent-builtin-checks")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	dir, err := os.MkdirTemp(os.TempDir(), "synapse-agent-builtin-checks-")
+	if err != nil {
+		return "", err
+	}
+	// MkdirTemp creates private directories, and explicitly enforce that invariant
+	// even when the process has an unusual umask or platform defaults.
+	if err := os.Chmod(dir, 0o700); err != nil {
+		_ = os.Remove(dir)
 		return "", err
 	}
 	return dir, nil
+}
+
+func stageEmbeddedScript(dir string, sc embeddedScriptItem, mode os.FileMode) (string, error) {
+	// Script names come from embedded assets, but validate them before joining so
+	// this helper cannot be redirected outside its private staging directory.
+	if sc.Name == "" || filepath.Base(sc.Name) != sc.Name || sc.Group == "" || filepath.Base(sc.Group) != sc.Group {
+		return "", os.ErrInvalid
+	}
+	fullPath := filepath.Join(dir, sc.Group+"_"+sc.Name)
+	flags := os.O_WRONLY | os.O_CREATE | os.O_EXCL
+	f, err := os.OpenFile(fullPath, flags, mode)
+	if err != nil {
+		return "", err
+	}
+	if _, err = f.Write(sc.Content); err != nil {
+		_ = f.Close()
+		_ = os.Remove(fullPath)
+		return "", err
+	}
+	if err = f.Close(); err != nil {
+		_ = os.Remove(fullPath)
+		return "", err
+	}
+	return fullPath, nil
 }
 
 // CollectEmbeddedPlatformChecks executes embedded OS-appropriate checks and multiplatform checks
@@ -145,6 +178,7 @@ func CollectEmbeddedPlatformChecks(ctx context.Context) []PluginResult {
 	if err != nil {
 		return nil
 	}
+	defer os.RemoveAll(workDir)
 
 	type job struct {
 		item embeddedScriptItem
@@ -159,18 +193,9 @@ func CollectEmbeddedPlatformChecks(ctx context.Context) []PluginResult {
 		if !interpreterAvailableForExt(filepath.Ext(sc.Name)) {
 			continue
 		}
-		fullPath := filepath.Join(workDir, sc.Group+"_"+sc.Name)
-		needWrite := true
-		if cur, rerr := os.ReadFile(fullPath); rerr == nil {
-			sum := sha256.Sum256(cur)
-			if hex.EncodeToString(sum[:]) == sc.SHA256 {
-				needWrite = false
-			}
-		}
-		if needWrite {
-			if werr := os.WriteFile(fullPath, sc.Content, mode); werr != nil {
-				continue
-			}
+		fullPath, werr := stageEmbeddedScript(workDir, sc, mode)
+		if werr != nil {
+			continue
 		}
 		jobs = append(jobs, job{item: sc, path: fullPath})
 	}
@@ -202,9 +227,9 @@ func CollectEmbeddedPlatformChecks(ctx context.Context) []PluginResult {
 				if ctx.Err() != nil {
 					return
 				}
-				rawOut, runErr := runScriptWithTimeout(ctx, j.path, "auto", embeddedScriptTimeout)
+				rawOut, _ := runScriptWithTimeout(ctx, j.path, "auto", embeddedScriptTimeout)
 				trimmed := strings.TrimSpace(rawOut)
-				if runErr != nil || trimmed == "" {
+				if trimmed == "" {
 					continue
 				}
 				parsed := ParsePluginLocalOutput(trimmed, "Synapse: "+strings.TrimSuffix(j.item.Name, filepath.Ext(j.item.Name)), "builtin_synapse", "")
@@ -218,12 +243,19 @@ func CollectEmbeddedPlatformChecks(ctx context.Context) []PluginResult {
 		}()
 	}
 	wg.Wait()
+	if ctx.Err() != nil {
+		return results
+	}
 
 	sort.Slice(results, func(i, j int) bool {
 		return results[i].Name < results[j].Name
 	})
 
 	embeddedCacheMu.Lock()
+	if ctx.Err() != nil {
+		embeddedCacheMu.Unlock()
+		return results
+	}
 	embeddedCacheAt = time.Now()
 	embeddedCachedResults = append([]PluginResult(nil), results...)
 	embeddedCacheMu.Unlock()

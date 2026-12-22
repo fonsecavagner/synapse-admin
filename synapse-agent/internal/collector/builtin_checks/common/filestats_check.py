@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 Vagner Fonseca / Synapse Admin Project.
+# SPDX-License-Identifier: AGPL-3.0-only; see LICENSE for the full text.
+
 # Synapse Builtin Check: Core Dump / Crash Files Watch (Multiplataforma)
 import os, sys
 dirs = ["/var/crash", "/var/lib/systemd/coredump"] if os.name != "nt" else []

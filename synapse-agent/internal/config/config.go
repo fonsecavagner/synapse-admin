@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Vagner Fonseca / Synapse Admin Project.
+// SPDX-License-Identifier: AGPL-3.0-only; see LICENSE for the full text.
+
 package config
 
 import (
@@ -14,11 +17,11 @@ import (
 	agentcrypto "synapse-agent/internal/crypto"
 )
 
-const AgentVersion = "1.0.0"
+const AgentVersion = "1.2.3"
 
 // AllowedIntervals defines the installation-selectable push intervals in seconds:
-// 30s, 1m (default), 2m, 3m, 5m.
-var AllowedIntervals = []int{30, 60, 120, 180, 300}
+// 1m (default), 2m, 3m, 5m.
+var AllowedIntervals = []int{60, 120, 180, 300}
 
 const DefaultIntervalSeconds = 60
 
@@ -31,7 +34,7 @@ type MIBOIDSpec struct {
 	Profile string `json:"profile,omitempty"`
 }
 
-// RemotePluginSpec describes a Synapse agent plugin (native or imported .mkp) pushed by the server inside the Ed25519-signed reply.
+// RemotePluginSpec describes a Synapse agent plugin pushed by the server inside the Ed25519-signed reply.
 type RemotePluginSpec struct {
 	ID              string `json:"id"`
 	Name            string `json:"name"`
@@ -42,6 +45,36 @@ type RemotePluginSpec struct {
 	SHA256          string `json:"sha256"`
 	IntervalSeconds int    `json:"interval_seconds,omitempty"`
 	TimeoutSeconds  int    `json:"timeout_seconds,omitempty"`
+}
+
+// RESTAPIItemSpec maps one JSON Pointer response field to an independent service state.
+type RESTAPIItemSpec struct {
+	Name        string   `json:"name"`
+	JSONPointer string   `json:"json_pointer"`
+	Mode        string   `json:"mode"`
+	Direction   string   `json:"direction,omitempty"`
+	Warn        float64  `json:"warn,omitempty"`
+	Crit        float64  `json:"crit,omitempty"`
+	Unit        string   `json:"unit,omitempty"`
+	OKValues    []string `json:"ok_values,omitempty"`
+	WarnValues  []string `json:"warn_values,omitempty"`
+	CritValues  []string `json:"crit_values,omitempty"`
+}
+
+// RESTAPICheckSpec performs one bounded HTTPS GET and evaluates multiple independent JSON fields.
+type RESTAPICheckSpec struct {
+	Name           string            `json:"name"`
+	Host           string            `json:"host"`
+	Port           int               `json:"port"`
+	Path           string            `json:"path"`
+	TimeoutSeconds int               `json:"timeout_seconds"`
+	AllowedHosts   []string          `json:"allowed_hosts"`
+	AllowPrivate   bool              `json:"allow_private,omitempty"`
+	AuthType       string            `json:"auth_type,omitempty"`
+	Username       string            `json:"username,omitempty"`
+	Password       string            `json:"password,omitempty"`
+	Token          string            `json:"token,omitempty"`
+	Items          []RESTAPIItemSpec `json:"items"`
 }
 
 // SNMPTarget holds an SNMP v1, v2c or v3 device configuration (both local agent config and server-synced).
@@ -64,36 +97,40 @@ type SNMPTarget struct {
 
 // Config is persisted on the monitored host with restricted permissions (0600 on Unix).
 type Config struct {
-	ServerURL          string       `json:"server_url"`
-	CACertPath         string       `json:"ca_cert_path,omitempty"`
-	InsecureSkipVerify bool         `json:"insecure_skip_verify,omitempty"`
-	IntervalSeconds    int          `json:"interval_seconds"`
-	AgentUUID          string       `json:"agent_uuid,omitempty"`
-	KeyGeneration      int          `json:"key_generation,omitempty"`
-	KeyFingerprint     string       `json:"key_fingerprint,omitempty"`
-	AgentX25519PrivB64 string       `json:"agent_x25519_priv_b64,omitempty"`
-	AgentX25519PubB64  string       `json:"agent_x25519_pub_b64,omitempty"`
-	AgentEd25519PrivB64 string      `json:"agent_ed25519_priv_b64,omitempty"`
-	AgentEd25519PubB64 string       `json:"agent_ed25519_pub_b64,omitempty"`
-	ServerX25519PubB64 string       `json:"server_x25519_pub_b64,omitempty"`
-	ServerEd25519PubB64 string      `json:"server_ed25519_pub_b64,omitempty"`
-	SessionKeyB64      string       `json:"session_key_b64,omitempty"`
-	LastSeq            int64        `json:"last_seq"`
-	MonitoredServices  []string     `json:"monitored_services,omitempty"`
-	MonitoredProcesses []string     `json:"monitored_processes,omitempty"`
-	SNMPEnabled        bool         `json:"snmp_enabled"`
-	AllowLocalSNMP     bool         `json:"allow_local_snmp,omitempty"`
-	LocalSNMPTargets   []SNMPTarget `json:"local_snmp_targets,omitempty"`
-	ServerSNMPTargets  []SNMPTarget `json:"server_snmp_targets,omitempty"`
-		LocalSNMPSealedB64  string             `json:"local_snmp_sealed_b64,omitempty"`
-		ServerSNMPSealedB64 string             `json:"server_snmp_sealed_b64,omitempty"`
-		PluginsDir          string             `json:"plugins_dir,omitempty"`
-		AllowRemotePlugins  bool               `json:"allow_remote_plugins,omitempty"`
-		ManagedPluginsDir   string             `json:"managed_plugins_dir,omitempty"`
-		ServerPlugins       []RemotePluginSpec `json:"server_plugins,omitempty"`
-		Revoked             bool               `json:"revoked,omitempty"`
-		RevokedReason       string             `json:"revoked_reason,omitempty"`
-	}
+	ServerURL           string             `json:"server_url"`
+	CACertPath          string             `json:"ca_cert_path,omitempty"`
+	InsecureSkipVerify  bool               `json:"insecure_skip_verify,omitempty"`
+	IntervalSeconds     int                `json:"interval_seconds"`
+	AgentUUID           string             `json:"agent_uuid,omitempty"`
+	KeyGeneration       int                `json:"key_generation,omitempty"`
+	KeyFingerprint      string             `json:"key_fingerprint,omitempty"`
+	AgentX25519PrivB64  string             `json:"agent_x25519_priv_b64,omitempty"`
+	AgentX25519PubB64   string             `json:"agent_x25519_pub_b64,omitempty"`
+	AgentEd25519PrivB64 string             `json:"agent_ed25519_priv_b64,omitempty"`
+	AgentEd25519PubB64  string             `json:"agent_ed25519_pub_b64,omitempty"`
+	ServerX25519PubB64  string             `json:"server_x25519_pub_b64,omitempty"`
+	ServerEd25519PubB64 string             `json:"server_ed25519_pub_b64,omitempty"`
+	SessionKeyB64       string             `json:"session_key_b64,omitempty"`
+	LastSeq             int64              `json:"last_seq"`
+	MonitoredServices   []string           `json:"monitored_services,omitempty"`
+	MonitoredProcesses  []string           `json:"monitored_processes,omitempty"`
+	SNMPEnabled         bool               `json:"snmp_enabled"`
+	AllowLocalSNMP      bool               `json:"allow_local_snmp,omitempty"`
+	LocalSNMPTargets    []SNMPTarget       `json:"local_snmp_targets,omitempty"`
+	ServerSNMPTargets   []SNMPTarget       `json:"server_snmp_targets,omitempty"`
+	LocalSNMPSealedB64  string             `json:"local_snmp_sealed_b64,omitempty"`
+	ServerSNMPSealedB64 string             `json:"server_snmp_sealed_b64,omitempty"`
+	PluginsDir          string             `json:"plugins_dir,omitempty"`
+	AllowRemotePlugins  bool               `json:"allow_remote_plugins,omitempty"`
+	BlockRemotePlugins  bool               `json:"block_remote_plugins,omitempty"`
+	ManagedPluginsDir   string             `json:"managed_plugins_dir,omitempty"`
+	ServerPlugins       []RemotePluginSpec `json:"server_plugins,omitempty"`
+	DisabledPluginNames []string           `json:"disabled_plugin_names,omitempty"`
+	ServerRESTAPIChecks []RESTAPICheckSpec `json:"-"`
+	ServerRESTSealedB64 string             `json:"server_rest_api_sealed_b64,omitempty"`
+	Revoked             bool               `json:"revoked,omitempty"`
+	RevokedReason       string             `json:"revoked_reason,omitempty"`
+}
 
 // DefaultConfigPath returns the standard OS-specific configuration file path.
 func DefaultConfigPath() string {
@@ -114,13 +151,13 @@ func DefaultConfigPath() string {
 	}
 }
 
-// ValidateInterval ensures the interval is one of the allowed options (30, 60, 120, 180, 300).
+// ValidateInterval ensures the interval is one of the allowed options (60, 120, 180, 300).
 func ValidateInterval(seconds int) (int, error) {
 	if seconds == 0 {
 		return DefaultIntervalSeconds, nil
 	}
 	if !slices.Contains(AllowedIntervals, seconds) {
-		return 0, fmt.Errorf("intervalo inválido (%ds): escolha entre 30, 60, 120, 180 ou 300 segundos", seconds)
+		return 0, fmt.Errorf("intervalo inválido (%ds): escolha entre 60, 120, 180 ou 300 segundos", seconds)
 	}
 	return seconds, nil
 }
@@ -256,6 +293,9 @@ func (c *Config) IsEnrolled() bool {
 
 // Load reads config from disk.
 func Load(path string) (*Config, error) {
+	if err := secureConfigPath(path, false); err != nil {
+		return nil, fmt.Errorf("falha ao validar/proteger arquivo de configuração %s: %w", path, err)
+	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -285,9 +325,26 @@ func Load(path string) (*Config, error) {
 				}
 			}
 		}
+		if cfg.ServerRESTSealedB64 != "" {
+			if plain, err := agentcrypto.OpenLocalData(sessKey, cfg.AgentUUID, "server_rest_api_checks", cfg.ServerRESTSealedB64); err == nil {
+				var checks []RESTAPICheckSpec
+				if json.Unmarshal(plain, &checks) == nil {
+					cfg.ServerRESTAPIChecks = checks
+				}
+			}
+		}
 	}
 	return &cfg, nil
 }
+
+// SecurePath applies the same restrictive permissions/ACL used for config.json.
+// It is exported for other agent-owned persistent stores such as the telemetry spool.
+func SecurePath(path string, directory bool) error {
+	return secureConfigPath(path, directory)
+}
+
+// localDataSealer is replaceable in package tests to exercise fail-closed persistence.
+var localDataSealer = agentcrypto.SealLocalData
 
 // Save writes config atomically with restrictive permissions (0600 on Unix).
 func Save(path string, cfg *Config) error {
@@ -295,50 +352,90 @@ func Save(path string, cfg *Config) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("falha ao criar diretório %s: %w", dir, err)
 	}
+	if err := secureConfigPath(dir, true); err != nil {
+		return fmt.Errorf("falha ao proteger diretório de configuração %s: %w", dir, err)
+	}
 	// Persist SNMP credentials encrypted at rest whenever the agent is enrolled with a session key.
 	toDisk := *cfg
 	if sessKey, err := base64.StdEncoding.DecodeString(strings.TrimSpace(cfg.SessionKeyB64)); err == nil && len(sessKey) == 32 && cfg.AgentUUID != "" {
 		if len(cfg.ServerSNMPTargets) > 0 {
-			if plain, err := json.Marshal(cfg.ServerSNMPTargets); err == nil {
-				if sealed, err := agentcrypto.SealLocalData(sessKey, cfg.AgentUUID, "server_snmp", plain); err == nil {
-					toDisk.ServerSNMPSealedB64 = sealed
-					toDisk.ServerSNMPTargets = nil
-				}
+			plain, err := json.Marshal(cfg.ServerSNMPTargets)
+			if err != nil {
+				return fmt.Errorf("falha ao serializar alvos SNMP do servidor: %w", err)
 			}
+			sealed, err := localDataSealer(sessKey, cfg.AgentUUID, "server_snmp", plain)
+			if err != nil {
+				return fmt.Errorf("falha ao cifrar alvos SNMP do servidor: %w", err)
+			}
+			toDisk.ServerSNMPSealedB64 = sealed
+			toDisk.ServerSNMPTargets = nil
 		} else {
 			toDisk.ServerSNMPSealedB64 = ""
 			toDisk.ServerSNMPTargets = nil
 		}
 		if len(cfg.LocalSNMPTargets) > 0 {
-			if plain, err := json.Marshal(cfg.LocalSNMPTargets); err == nil {
-				if sealed, err := agentcrypto.SealLocalData(sessKey, cfg.AgentUUID, "local_snmp", plain); err == nil {
-					toDisk.LocalSNMPSealedB64 = sealed
-					toDisk.LocalSNMPTargets = nil
-				}
+			plain, err := json.Marshal(cfg.LocalSNMPTargets)
+			if err != nil {
+				return fmt.Errorf("falha ao serializar alvos SNMP locais: %w", err)
 			}
+			sealed, err := localDataSealer(sessKey, cfg.AgentUUID, "local_snmp", plain)
+			if err != nil {
+				return fmt.Errorf("falha ao cifrar alvos SNMP locais: %w", err)
+			}
+			toDisk.LocalSNMPSealedB64 = sealed
+			toDisk.LocalSNMPTargets = nil
 		} else {
 			toDisk.LocalSNMPSealedB64 = ""
 			toDisk.LocalSNMPTargets = nil
 		}
+		if len(cfg.ServerRESTAPIChecks) > 0 {
+			plain, err := json.Marshal(cfg.ServerRESTAPIChecks)
+			if err != nil {
+				return err
+			}
+			sealed, err := localDataSealer(sessKey, cfg.AgentUUID, "server_rest_api_checks", plain)
+			if err != nil {
+				return err
+			}
+			toDisk.ServerRESTSealedB64 = sealed
+		} else {
+			toDisk.ServerRESTSealedB64 = ""
+		}
+	} else if len(cfg.ServerRESTAPIChecks) > 0 {
+		return errors.New("não é possível persistir credenciais de checks remotos sem a chave de sessão do agente")
 	}
 	data, err := json.MarshalIndent(&toDisk, "", "  ")
 	if err != nil {
 		return err
 	}
 	data = append(data, '\n')
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+	f, err := os.CreateTemp(dir, ".config-*.tmp")
+	if err != nil {
+		return fmt.Errorf("falha ao criar arquivo temporário em %s: %w", dir, err)
+	}
+	tmp := f.Name()
+	defer os.Remove(tmp)
+	if err := secureConfigPath(tmp, false); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("falha ao proteger arquivo temporário de configuração %s: %w", tmp, err)
+	}
+	if err := f.Chmod(0o600); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("falha ao restringir permissões do arquivo temporário %s: %w", tmp, err)
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
 		return fmt.Errorf("falha ao gravar arquivo temporário %s: %w", tmp, err)
 	}
-	if runtime.GOOS != "windows" {
-		_ = os.Chmod(tmp, 0o600)
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("falha ao sincronizar arquivo temporário %s: %w", tmp, err)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("falha ao fechar arquivo temporário %s: %w", tmp, err)
 	}
 	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
 		return fmt.Errorf("falha ao mover configuração para %s: %w", path, err)
-	}
-	if runtime.GOOS != "windows" {
-		_ = os.Chmod(path, 0o600)
 	}
 	return nil
 }

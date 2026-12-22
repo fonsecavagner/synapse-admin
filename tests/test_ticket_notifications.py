@@ -1,3 +1,6 @@
+# Copyright (C) 2026 Vagner Fonseca / Synapse Admin Project.
+# SPDX-License-Identifier: AGPL-3.0-only; see LICENSE for the full text.
+
 import json
 import sys
 import unittest
@@ -51,6 +54,7 @@ class TicketNotificationTests(unittest.TestCase):
         text = format_ticket_notification(42, "Falha\nurgente", "Novo", "opening", "Origem: e-mail")
         self.assertIn("Chamado: #42", text)
         self.assertIn("Assunto: Falha urgente", text)
+        self.assertRegex(text, r"Data e hora do sistema: \d{2}/\d{2}/\d{4} \d{2}:\d{2}:\d{2}")
         self.assertNotIn("<script", text)
         self.assertLessEqual(len(text), 4096)
 

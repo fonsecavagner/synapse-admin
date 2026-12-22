@@ -1,4 +1,7 @@
 #!/bin/sh
+# Copyright (C) 2026 Vagner Fonseca / Synapse Admin Project.
+# SPDX-License-Identifier: AGPL-3.0-only; see LICENSE for the full text.
+
 # Synapse Builtin Check: LVM Volume Groups
 command -v vgs >/dev/null 2>&1 || exit 0
 OUT=$(vgs --noheadings --units b --nosuffix -o vg_name,vg_size,vg_free 2>/dev/null) || exit 0

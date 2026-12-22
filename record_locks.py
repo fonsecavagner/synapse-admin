@@ -1,16 +1,18 @@
-"""Persisted per-record edit leases backed by SQLite."""
+# Copyright (C) 2026 Vagner Fonseca / Synapse Admin Project.
+# SPDX-License-Identifier: AGPL-3.0-only; see LICENSE for the full text.
+
+"""Persisted per-record edit leases backed by PostgreSQL."""
 from __future__ import annotations
 
-import sqlite3
 import time
 from typing import Any
 
+from database import connect
 
 _ALLOWED_ENTITY_TYPES = frozenset({
     "client", "machine", "access", "machine_activity", "ticket",
     "financial_invoice", "financial_entry",
 })
-
 MIN_EDIT_LOCK_TIMEOUT_MINUTES = 1
 MAX_EDIT_LOCK_TIMEOUT_MINUTES = 15
 DEFAULT_EDIT_LOCK_TIMEOUT_MINUTES = 15
@@ -47,7 +49,7 @@ def _validate_key(entity_type: str, record_id: Any) -> None:
         raise ValueError("record_id must not be empty")
 
 
-def ensure_lock_schema(conn: sqlite3.Connection) -> None:
+def ensure_lock_schema(conn) -> None:
     """Create lock storage idempotently; caller owns the connection/transaction."""
     conn.execute(
         """CREATE TABLE IF NOT EXISTS record_edit_locks (
@@ -55,9 +57,9 @@ def ensure_lock_schema(conn: sqlite3.Connection) -> None:
             record_id TEXT NOT NULL,
             owner_session_hash TEXT NOT NULL,
             owner_user_id TEXT,
-            acquired_at REAL NOT NULL,
-            renewed_at REAL NOT NULL,
-            expires_at REAL NOT NULL,
+            acquired_at DOUBLE PRECISION NOT NULL,
+            renewed_at DOUBLE PRECISION NOT NULL,
+            expires_at DOUBLE PRECISION NOT NULL,
             PRIMARY KEY (entity_type, record_id)
         )"""
     )
@@ -67,13 +69,11 @@ def ensure_lock_schema(conn: sqlite3.Connection) -> None:
     )
 
 
-def _connect(db_path: str) -> sqlite3.Connection:
-    conn = sqlite3.connect(db_path, timeout=30, isolation_level=None)
-    conn.row_factory = sqlite3.Row
-    return conn
+def _connect(db_path: str):
+    return connect(db_path, schema="app")
 
 
-def _lock_dict(row: sqlite3.Row | None) -> dict[str, Any] | None:
+def _lock_dict(row: Any | None) -> dict[str, Any] | None:
     if row is None:
         return None
     return {
@@ -81,6 +81,18 @@ def _lock_dict(row: sqlite3.Row | None) -> dict[str, Any] | None:
         "owner_user_id": row["owner_user_id"], "acquired_at": row["acquired_at"],
         "renewed_at": row["renewed_at"], "expires_at": row["expires_at"],
     }
+
+
+def _lock_key(conn, entity_type: str, record_id: str) -> None:
+    """Serialize operations for a key, including first-time creation of its row."""
+    conn.execute(
+        "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+        (f"record-edit-lock:{entity_type}:{record_id}",),
+    )
+
+
+def _in_transaction(conn) -> bool:
+    return conn.info.transaction_status.name != "IDLE"
 
 
 def acquire_record_lock(db_path: str, entity_type: str, record_id: Any,
@@ -96,39 +108,35 @@ def acquire_record_lock(db_path: str, entity_type: str, record_id: Any,
     expires = now + float(lease_seconds)
     conn = _connect(db_path)
     try:
-        conn.execute("BEGIN IMMEDIATE")
         ensure_lock_schema(conn)
-        # Expiration cleanup is intentionally confined to acquisition.
-        conn.execute("DELETE FROM record_edit_locks WHERE expires_at <= ?", (now,))
+        _lock_key(conn, entity_type, str(record_id))
+        conn.execute("DELETE FROM record_edit_locks WHERE expires_at <= %s", (now,))
         row = conn.execute(
-            "SELECT * FROM record_edit_locks WHERE entity_type=? AND record_id=?",
+            "SELECT * FROM record_edit_locks WHERE entity_type=%s AND record_id=%s",
             (entity_type, str(record_id)),
         ).fetchone()
         if row is not None and row["owner_session_hash"] != session_hash:
-            result = {"acquired": False, "owner_user_id": row["owner_user_id"],
-                      "expires_at": row["expires_at"]}
+            result = {"acquired": False, "owner_user_id": row["owner_user_id"], "expires_at": row["expires_at"]}
             conn.commit()
             return result
+        normalized_user_id = None if user_id is None else str(user_id)
         if row is None:
             conn.execute(
                 "INSERT INTO record_edit_locks "
                 "(entity_type,record_id,owner_session_hash,owner_user_id,acquired_at,renewed_at,expires_at) "
-                "VALUES (?,?,?,?,?,?,?)",
-                (entity_type, str(record_id), session_hash,
-                 None if user_id is None else str(user_id), now, now, expires),
+                "VALUES (%s,%s,%s,%s,%s,%s,%s)",
+                (entity_type, str(record_id), session_hash, normalized_user_id, now, now, expires),
             )
         else:
             conn.execute(
-                "UPDATE record_edit_locks SET owner_user_id=?, renewed_at=?, expires_at=? "
-                "WHERE entity_type=? AND record_id=?",
-                (None if user_id is None else str(user_id), now, expires,
-                 entity_type, str(record_id)),
+                "UPDATE record_edit_locks SET owner_user_id=%s, renewed_at=%s, expires_at=%s "
+                "WHERE entity_type=%s AND record_id=%s",
+                (normalized_user_id, now, expires, entity_type, str(record_id)),
             )
         conn.commit()
-        return {"acquired": True, "owner_user_id": None if user_id is None else str(user_id),
-                "expires_at": expires}
+        return {"acquired": True, "owner_user_id": normalized_user_id, "expires_at": expires}
     except Exception:
-        if conn.in_transaction:
+        if _in_transaction(conn):
             conn.rollback()
         raise
     finally:
@@ -146,24 +154,24 @@ def renew_record_lock(db_path: str, entity_type: str, record_id: Any,
     expires = now + float(lease_seconds)
     conn = _connect(db_path)
     try:
-        conn.execute("BEGIN IMMEDIATE")
         ensure_lock_schema(conn)
+        _lock_key(conn, entity_type, str(record_id))
         row = conn.execute(
             "SELECT owner_session_hash, owner_user_id FROM record_edit_locks "
-            "WHERE entity_type=? AND record_id=? AND expires_at>?",
+            "WHERE entity_type=%s AND record_id=%s AND expires_at>%s",
             (entity_type, str(record_id), now),
         ).fetchone()
         if row is None or row["owner_session_hash"] != session_hash:
             conn.commit()
             return {"renewed": False}
         conn.execute(
-            "UPDATE record_edit_locks SET renewed_at=?, expires_at=? WHERE entity_type=? AND record_id=?",
+            "UPDATE record_edit_locks SET renewed_at=%s, expires_at=%s WHERE entity_type=%s AND record_id=%s",
             (now, expires, entity_type, str(record_id)),
         )
         conn.commit()
         return {"renewed": True, "owner_user_id": row["owner_user_id"], "expires_at": expires}
     except Exception:
-        if conn.in_transaction:
+        if _in_transaction(conn):
             conn.rollback()
         raise
     finally:
@@ -179,13 +187,20 @@ def check_record_lock(db_path: str, entity_type: str, record_id: Any,
     try:
         ensure_lock_schema(conn)
         row = conn.execute(
-            "SELECT * FROM record_edit_locks WHERE entity_type=? AND record_id=? AND expires_at>?",
+            "SELECT * FROM record_edit_locks WHERE entity_type=%s AND record_id=%s AND expires_at>%s",
             (entity_type, str(record_id), now),
         ).fetchone()
         if row is None:
-            return {"locked": False, "owned": False}
-        return {"locked": True, "owned": row["owner_session_hash"] == session_hash,
-                "owner_user_id": row["owner_user_id"], "expires_at": row["expires_at"]}
+            result = {"locked": False, "owned": False}
+        else:
+            result = {"locked": True, "owned": row["owner_session_hash"] == session_hash,
+                      "owner_user_id": row["owner_user_id"], "expires_at": row["expires_at"]}
+        conn.commit()
+        return result
+    except Exception:
+        if _in_transaction(conn):
+            conn.rollback()
+        raise
     finally:
         conn.close()
 
@@ -196,16 +211,16 @@ def release_record_lock(db_path: str, entity_type: str, record_id: Any,
     _validate_key(entity_type, record_id)
     conn = _connect(db_path)
     try:
-        conn.execute("BEGIN IMMEDIATE")
         ensure_lock_schema(conn)
+        _lock_key(conn, entity_type, str(record_id))
         cur = conn.execute(
-            "DELETE FROM record_edit_locks WHERE entity_type=? AND record_id=? AND owner_session_hash=?",
+            "DELETE FROM record_edit_locks WHERE entity_type=%s AND record_id=%s AND owner_session_hash=%s",
             (entity_type, str(record_id), session_hash),
         )
         conn.commit()
         return {"released": cur.rowcount > 0}
     except Exception:
-        if conn.in_transaction:
+        if _in_transaction(conn):
             conn.rollback()
         raise
     finally:
@@ -219,10 +234,16 @@ def get_record_lock(db_path: str, entity_type: str, record_id: Any) -> dict[str,
     try:
         ensure_lock_schema(conn)
         row = conn.execute(
-            "SELECT * FROM record_edit_locks WHERE entity_type=? AND record_id=?",
+            "SELECT * FROM record_edit_locks WHERE entity_type=%s AND record_id=%s",
             (entity_type, str(record_id)),
         ).fetchone()
-        return _lock_dict(row)
+        result = _lock_dict(row)
+        conn.commit()
+        return result
+    except Exception:
+        if _in_transaction(conn):
+            conn.rollback()
+        raise
     finally:
         conn.close()
 
@@ -231,15 +252,12 @@ def release_session_locks(db_path: str, session_hash: str) -> dict[str, int]:
     """Release every lock owned by the given session hash."""
     conn = _connect(db_path)
     try:
-        conn.execute("BEGIN IMMEDIATE")
         ensure_lock_schema(conn)
-        cur = conn.execute(
-            "DELETE FROM record_edit_locks WHERE owner_session_hash=?", (session_hash,)
-        )
+        cur = conn.execute("DELETE FROM record_edit_locks WHERE owner_session_hash=%s", (session_hash,))
         conn.commit()
         return {"released": cur.rowcount}
     except Exception:
-        if conn.in_transaction:
+        if _in_transaction(conn):
             conn.rollback()
         raise
     finally:
@@ -247,17 +265,16 @@ def release_session_locks(db_path: str, session_hash: str) -> dict[str, int]:
 
 
 def purge_expired_locks(db_path: str, now_epoch: float | None = None) -> dict[str, int]:
-    """Remove expired edit locks from SQLite."""
+    """Remove expired edit locks from PostgreSQL."""
     now = time.time() if now_epoch is None else float(now_epoch)
     conn = _connect(db_path)
     try:
-        conn.execute("BEGIN IMMEDIATE")
         ensure_lock_schema(conn)
-        cur = conn.execute("DELETE FROM record_edit_locks WHERE expires_at <= ?", (now,))
+        cur = conn.execute("DELETE FROM record_edit_locks WHERE expires_at <= %s", (now,))
         conn.commit()
         return {"purged": cur.rowcount}
     except Exception:
-        if conn.in_transaction:
+        if _in_transaction(conn):
             conn.rollback()
         raise
     finally:

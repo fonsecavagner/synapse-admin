@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Vagner Fonseca / Synapse Admin Project.
+// SPDX-License-Identifier: AGPL-3.0-only; see LICENSE for the full text.
+
 package collector
 
 import (
@@ -14,20 +17,23 @@ import (
 )
 
 const (
-	oidSysDescr     = ".1.3.6.1.2.1.1.1.0"
-	oidSysUpTime    = ".1.3.6.1.2.1.1.3.0"
-	oidSysName      = ".1.3.6.1.2.1.1.5.0"
-	oidIfDescr      = ".1.3.6.1.2.1.2.2.1.2"
-	oidIfSpeed      = ".1.3.6.1.2.1.2.2.1.5"
-	oidIfOperStatus = ".1.3.6.1.2.1.2.2.1.8"
-	oidIfInOctets   = ".1.3.6.1.2.1.2.2.1.10"
-	oidIfOutOctets  = ".1.3.6.1.2.1.2.2.1.16"
-	oidHrProcLoad   = ".1.3.6.1.2.1.25.3.3.1.2"
-	oidHrStorType   = ".1.3.6.1.2.1.25.2.3.1.2"
-	oidHrStorSize   = ".1.3.6.1.2.1.25.2.3.1.5"
-	oidHrStorUsed   = ".1.3.6.1.2.1.25.2.3.1.6"
-	oidHrStorRAM    = ".1.3.6.1.2.1.25.2.1.2"
-	maxWalkEntries  = 64
+	oidSysDescr      = ".1.3.6.1.2.1.1.1.0"
+	oidSysUpTime     = ".1.3.6.1.2.1.1.3.0"
+	oidSysName       = ".1.3.6.1.2.1.1.5.0"
+	oidIfDescr       = ".1.3.6.1.2.1.2.2.1.2"
+	oidIfSpeed       = ".1.3.6.1.2.1.2.2.1.5"
+	oidIfOperStatus  = ".1.3.6.1.2.1.2.2.1.8"
+	oidIfInOctets    = ".1.3.6.1.2.1.2.2.1.10"
+	oidIfOutOctets   = ".1.3.6.1.2.1.2.2.1.16"
+	oidIfHCInOctets  = ".1.3.6.1.2.1.31.1.1.1.6"
+	oidIfHCOutOctets = ".1.3.6.1.2.1.31.1.1.1.10"
+	oidIfHighSpeed   = ".1.3.6.1.2.1.31.1.1.1.15"
+	oidHrProcLoad    = ".1.3.6.1.2.1.25.3.3.1.2"
+	oidHrStorType    = ".1.3.6.1.2.1.25.2.3.1.2"
+	oidHrStorSize    = ".1.3.6.1.2.1.25.2.3.1.5"
+	oidHrStorUsed    = ".1.3.6.1.2.1.25.2.3.1.6"
+	oidHrStorRAM     = ".1.3.6.1.2.1.25.2.1.2"
+	maxWalkEntries   = 64
 )
 
 // CollectSNMP polls all configured SNMP v1/v2c/v3 targets, including equipment-specific MIB OIDs pushed by the server.
@@ -281,7 +287,7 @@ func pollSNMPInterfaces(client *gosnmp.GoSNMP) []SNMPInterface {
 		if it, ok := byIdx[idx]; ok {
 			return it
 		}
-		it := &SNMPInterface{Index: idx, OperStatus: "unknown"}
+		it := &SNMPInterface{Index: idx, OperStatus: "unknown", InCounterBits: 32, OutCounterBits: 32}
 		byIdx[idx] = it
 		return it
 	}
@@ -328,6 +334,17 @@ func pollSNMPInterfaces(client *gosnmp.GoSNMP) []SNMPInterface {
 		}
 		return nil
 	})
+	// ifHighSpeed is expressed in Mbps and avoids ifSpeed's 32-bit b/s limit.
+	_ = walkLimited(client, oidIfHighSpeed, func(pdu gosnmp.SnmpPDU) error {
+		if idx, ok := parseIdx(pdu.Name, oidIfHighSpeed); ok {
+			if it, exists := byIdx[idx]; exists {
+				if highSpeed := gosnmp.ToBigInt(pdu.Value).Uint64(); highSpeed > 0 {
+					it.SpeedMbps = highSpeed
+				}
+			}
+		}
+		return nil
+	})
 	_ = walkLimited(client, oidIfInOctets, func(pdu gosnmp.SnmpPDU) error {
 		if idx, ok := parseIdx(pdu.Name, oidIfInOctets); ok {
 			if it, exists := byIdx[idx]; exists {
@@ -340,6 +357,25 @@ func pollSNMPInterfaces(client *gosnmp.GoSNMP) []SNMPInterface {
 		if idx, ok := parseIdx(pdu.Name, oidIfOutOctets); ok {
 			if it, exists := byIdx[idx]; exists {
 				it.OutOctets = gosnmp.ToBigInt(pdu.Value).Uint64()
+			}
+		}
+		return nil
+	})
+	// Prefer IF-MIB high-capacity counters; classic Counter32 remains the fallback.
+	_ = walkLimited(client, oidIfHCInOctets, func(pdu gosnmp.SnmpPDU) error {
+		if idx, ok := parseIdx(pdu.Name, oidIfHCInOctets); ok {
+			if it, exists := byIdx[idx]; exists {
+				it.InOctets = gosnmp.ToBigInt(pdu.Value).Uint64()
+				it.InCounterBits = 64
+			}
+		}
+		return nil
+	})
+	_ = walkLimited(client, oidIfHCOutOctets, func(pdu gosnmp.SnmpPDU) error {
+		if idx, ok := parseIdx(pdu.Name, oidIfHCOutOctets); ok {
+			if it, exists := byIdx[idx]; exists {
+				it.OutOctets = gosnmp.ToBigInt(pdu.Value).Uint64()
+				it.OutCounterBits = 64
 			}
 		}
 		return nil
@@ -426,8 +462,11 @@ func pduString(pdu gosnmp.SnmpPDU) string {
 }
 
 func pduValue(pdu gosnmp.SnmpPDU) any {
+	if pdu.Type == gosnmp.Counter64 {
+		return gosnmp.ToBigInt(pdu.Value).Uint64()
+	}
 	switch pdu.Type {
-	case gosnmp.Integer, gosnmp.Counter32, gosnmp.Gauge32, gosnmp.TimeTicks, gosnmp.Counter64, gosnmp.Uinteger32:
+	case gosnmp.Integer, gosnmp.Counter32, gosnmp.Gauge32, gosnmp.TimeTicks, gosnmp.Uinteger32:
 		return gosnmp.ToBigInt(pdu.Value).Int64()
 	default:
 		return pduString(pdu)

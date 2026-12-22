@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 Vagner Fonseca / Synapse Admin Project.
+# SPDX-License-Identifier: AGPL-3.0-only; see LICENSE for the full text.
+
 # Synapse Builtin Check: Apache HTTPd server-status (Multiplataforma)
 import sys, urllib.request
 for url in ("http://127.0.0.1/server-status?auto", "http://127.0.0.1:8080/server-status?auto"):

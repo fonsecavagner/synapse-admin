@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 Vagner Fonseca / Synapse Admin Project.
+# SPDX-License-Identifier: AGPL-3.0-only; see LICENSE for the full text.
+
 # Synapse Builtin Check: Listening TCP Sockets Quick Summary (Multiplataforma)
 import os, sys
 if not os.path.isfile("/proc/net/tcp"):

@@ -1,4 +1,7 @@
 #!/bin/sh
+# Copyright (C) 2026 Vagner Fonseca / Synapse Admin Project.
+# SPDX-License-Identifier: AGPL-3.0-only; see LICENSE for the full text.
+
 # Synapse Builtin Check: BSD / macOS Updates
 if command -v pkg >/dev/null 2>&1; then
   OUT=$(pkg upgrade -n 2>/dev/null)

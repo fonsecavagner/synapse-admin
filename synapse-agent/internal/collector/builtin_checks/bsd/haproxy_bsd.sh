@@ -1,4 +1,7 @@
 #!/bin/sh
+# Copyright (C) 2026 Vagner Fonseca / Synapse Admin Project.
+# SPDX-License-Identifier: AGPL-3.0-only; see LICENSE for the full text.
+
 # Synapse Builtin Check: HAProxy Status (BSD/macOS)
 SOCK=""
 for p in /var/run/haproxy.sock /tmp/haproxy.sock /var/run/haproxy/admin.sock; do

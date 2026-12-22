@@ -1,15 +1,19 @@
-"""Encrypted periodic SQLite backups for Synapse Admin; independent of app.py."""
+# Copyright (C) 2026 Vagner Fonseca / Synapse Admin Project.
+# SPDX-License-Identifier: AGPL-3.0-only; see LICENSE for the full text.
+
+"""Encrypted scheduled database backups for Synapse Admin; independent of app.py."""
 from __future__ import annotations
-import argparse, base64, datetime as dt, hashlib, json, logging, os, secrets, sqlite3, sys, time
+import argparse, base64, datetime as dt, hashlib, json, logging, math, os, secrets, sys, time
+from database import connect as database_connect, default_database_target, Error
 import hmac
 from pathlib import Path
 from cryptography.fernet import Fernet, InvalidToken
+from postgres_backup import create_encrypted_postgres_backup
 try:
     from dotenv import load_dotenv
 except ImportError:
     load_dotenv = None
 
-MAGIC = b"CLIENTESDB-ENC-v1\n"
 ITERATIONS = 600_000
 PREFIX = "synapse_auto_backup_"
 REQUIRED_TABLES = {"users", "audit_logs", "clients", "machines", "accesses"}
@@ -24,6 +28,7 @@ DEFAULT_AUTO_BACKUP_CONFIG = {
     "max_copies": 12,
     "retention_years": 5,
     "storage_limit_mb": 1024,
+    "encryption_password": "",
 }
 
 class WorkerError(RuntimeError): pass
@@ -59,17 +64,27 @@ def validate_config(config):
     dest = config.get("destination")
     if not isinstance(dest, str) or not os.path.isabs(dest): raise ValueError("destination must be absolute")
     if type(config.get("max_copies")) is not int or not 1 <= config["max_copies"] <= 100: raise ValueError("invalid max_copies")
-    if type(config.get("retention_years")) not in (int, float) or not 0 <= config["retention_years"] <= 5: raise ValueError("invalid retention_years")
-    if type(config.get("storage_limit_mb")) not in (int, float) or config["storage_limit_mb"] <= 0: raise ValueError("invalid storage_limit_mb")
+    retention = config.get("retention_years")
+    if type(retention) not in (int, float) or not math.isfinite(retention) or not 0 <= retention <= 5: raise ValueError("invalid retention_years")
+    storage_limit = config.get("storage_limit_mb")
+    if type(storage_limit) not in (int, float) or not math.isfinite(storage_limit) or storage_limit <= 0: raise ValueError("invalid storage_limit_mb")
+    configured_password = config.get("encryption_password", "")
+    if not isinstance(configured_password, str): raise ValueError("invalid encryption_password")
+    if configured_password and len(configured_password) < 12: raise ValueError("encryption_password must contain at least 12 characters")
     return config
 
 def derive_backup_password(app_key, dedicated_key=None):
-    """Derive a reproducible backup password independent from SQLite settings."""
+    """Derive a reproducible backup password independent from database settings."""
     source = dedicated_key or app_key
     if not source: raise WorkerError("missing backup key")
     if isinstance(source, str): source = source.encode("utf-8")
     # HMAC output encoded as URL-safe text yields a strong, portable password.
     return base64.urlsafe_b64encode(hmac.new(source, b"synapse-auto-backup-v1", hashlib.sha256).digest()).decode("ascii")
+
+def select_backup_password(config, app_key, dedicated_key=None):
+    """Use the configured secret for new files; retain derivation for legacy configs."""
+    configured = config.get("encryption_password") if isinstance(config, dict) else None
+    return configured or derive_backup_password(app_key, dedicated_key)
 
 def password_key(password, salt):
     raw = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, ITERATIONS, dklen=32)
@@ -124,8 +139,8 @@ class FileLock:
             finally: self.file.close()
 
 def load_config(db_path, app_key):
-    with sqlite3.connect(f"file:{Path(db_path).resolve().as_posix()}?mode=ro", uri=True, timeout=10) as conn:
-        row = conn.execute("SELECT value_encrypted FROM integration_settings WHERE setting_key=?", ("automatic_backup",)).fetchone()
+    with database_connect(db_path, schema="app") as conn:
+        row = conn.execute("SELECT value_encrypted FROM integration_settings WHERE setting_key=%s", ("automatic_backup",)).fetchone()
     if not row: raise WorkerError("automatic backup config missing")
     return validate_config(decrypt_json_setting(row[0], app_key))
 
@@ -133,18 +148,18 @@ def save_state(db_path, app_key, state):
     """Store only timestamp and status metadata in the encrypted integration_settings value."""
     payload = {"last_run": state["last_run"], "status": "success"}
     encrypted = _fernet(app_key).encrypt(json.dumps(payload, separators=(",", ":")).encode())
-    with sqlite3.connect(db_path, timeout=15) as conn:
-        conn.execute("INSERT INTO integration_settings(setting_key,value_encrypted,updated_at,updated_by) VALUES(?,?,?,?) ON CONFLICT(setting_key) DO UPDATE SET value_encrypted=excluded.value_encrypted,updated_at=excluded.updated_at,updated_by=excluded.updated_by", ("automatic_backup_state", encrypted, dt.datetime.now().isoformat(timespec="seconds"), "system"))
+    with database_connect(db_path, schema="app") as conn:
+        conn.execute("INSERT INTO integration_settings(setting_key,value_encrypted,updated_at,updated_by) VALUES(%s,%s,%s,%s) ON CONFLICT(setting_key) DO UPDATE SET value_encrypted=excluded.value_encrypted,updated_at=excluded.updated_at,updated_by=excluded.updated_by", ("automatic_backup_state", encrypted, dt.datetime.now().isoformat(timespec="seconds"), "system"))
 
 def load_state(db_path, app_key):
     try:
-        with sqlite3.connect(f"file:{Path(db_path).resolve().as_posix()}?mode=ro", uri=True, timeout=10) as conn:
-            row = conn.execute("SELECT value_encrypted FROM integration_settings WHERE setting_key=?", ("automatic_backup_state",)).fetchone()
+        with database_connect(db_path, schema="app") as conn:
+            row = conn.execute("SELECT value_encrypted FROM integration_settings WHERE setting_key=%s", ("automatic_backup_state",)).fetchone()
         if not row: return {}
         state = decrypt_json_setting(row[0], app_key)
         if state.get("status") != "success" or not isinstance(state.get("last_run"), str): return {}
         return state
-    except sqlite3.Error:
+    except Error:
         return {}
 
 def _safe_backups(destination):
@@ -198,21 +213,21 @@ def purge_expired_audit_logs(db_path, now=None, actor="backup-worker"):
     now = now or dt.datetime.now(dt.timezone.utc)
     cutoff_iso = _five_years_ago_iso(now)
     stamp_iso = (now if now.tzinfo is not None else now.replace(tzinfo=dt.timezone.utc)).isoformat(timespec="seconds")
-    conn = sqlite3.connect(db_path, timeout=30, isolation_level=None)
+    conn = database_connect(db_path, schema="app")
     try:
-        conn.execute("BEGIN IMMEDIATE")
-        columns = {row[1] for row in conn.execute("PRAGMA table_info(audit_logs)")}
+        conn.execute("BEGIN")
+        columns = {row[0] for row in conn.execute("SELECT column_name FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='audit_logs'")}
         if not {"action", "details", "created_at"}.issubset(columns):
             conn.commit()
             return 0
         count = int(conn.execute(
-            "SELECT COUNT(*) FROM audit_logs WHERE created_at <> '' AND created_at < ?",
+            "SELECT COUNT(*) FROM audit_logs WHERE created_at <> '' AND created_at < %s",
             (cutoff_iso,),
         ).fetchone()[0])
         if count <= 0:
             conn.commit()
             return 0
-        conn.execute("DELETE FROM audit_logs WHERE created_at <> '' AND created_at < ?", (cutoff_iso,))
+        conn.execute("DELETE FROM audit_logs WHERE created_at <> '' AND created_at < %s", (cutoff_iso,))
         details = json.dumps(
             {"purged_count": count, "cutoff": cutoff_iso, "retention_years": AUDIT_RETENTION_YEARS},
             separators=(",", ":"),
@@ -229,7 +244,7 @@ def purge_expired_audit_logs(db_path, now=None, actor="backup-worker"):
         }
         selected = [(k, v) for k, v in values.items() if k in columns]
         cols_sql = ",".join(k for k, _ in selected)
-        placeholders = ",".join("?" for _ in selected)
+        placeholders = ",".join("%s" for _ in selected)
         conn.execute(f"INSERT INTO audit_logs({cols_sql}) VALUES({placeholders})", [v for _, v in selected])
         conn.commit()
         return count
@@ -252,10 +267,10 @@ def record_storage_quota_alert(db_path, destination, storage_limit_mb, now=None)
     used_mb = round(used_bytes / (1024.0 * 1024.0), 2)
     percent = round((used_bytes / limit_bytes) * 100.0, 1) if limit_bytes > 0 else 100.0
     dedupe_key = f"backup-storage-quota:{stamp_iso[:10]}"
-    conn = sqlite3.connect(db_path, timeout=30, isolation_level=None)
+    conn = database_connect(db_path, schema="app")
     try:
-        conn.execute("BEGIN IMMEDIATE")
-        tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        conn.execute("BEGIN")
+        tables = {row[0] for row in conn.execute("SELECT table_name FROM information_schema.tables WHERE table_schema=current_schema() AND table_type='BASE TABLE'")}
         if {"users", "user_notifications"}.issubset(tables):
             title = "Espaço da pasta de backups acima de 90%"
             body = (
@@ -264,12 +279,12 @@ def record_storage_quota_alert(db_path, destination, storage_limit_mb, now=None)
                 "Nenhum dado de negócio nem auditoria recente foi removido; revise a pasta ou amplie o limite."
             )
             conn.execute(
-                "INSERT OR IGNORE INTO user_notifications(user_id,dedupe_key,title,body,target_page,created_at,last_reminded_on) "
-                "SELECT id,?,?,?,?,?,? FROM users WHERE active=1 AND role='admin'",
+                "INSERT INTO user_notifications(user_id,dedupe_key,title,body,target_page,created_at,last_reminded_on) "
+                "SELECT id,%s,%s,%s,%s,%s,%s FROM users WHERE active=1 AND role='admin'",
                 (dedupe_key, title, body, "Backup e restauração", stamp_iso, stamp_iso[:10]),
             )
         if "audit_logs" in tables:
-            columns = {row[1] for row in conn.execute("PRAGMA table_info(audit_logs)")}
+            columns = {row[0] for row in conn.execute("SELECT column_name FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='audit_logs'")}
             if {"action", "details", "created_at"}.issubset(columns):
                 details = json.dumps(
                     {"used_mb": used_mb, "limit_mb": float(storage_limit_mb), "percent": percent},
@@ -287,7 +302,7 @@ def record_storage_quota_alert(db_path, destination, storage_limit_mb, now=None)
                 }
                 selected = [(k, v) for k, v in values.items() if k in columns]
                 cols_sql = ",".join(k for k, _ in selected)
-                placeholders = ",".join("?" for _ in selected)
+                placeholders = ",".join("%s" for _ in selected)
                 conn.execute(f"INSERT INTO audit_logs({cols_sql}) VALUES({placeholders})", [v for _, v in selected])
         conn.commit()
     except Exception:
@@ -299,37 +314,21 @@ def record_storage_quota_alert(db_path, destination, storage_limit_mb, now=None)
     return True
 
 def create_backup(db_path, config, password, now=None):
-    """Serialize SQLite and atomically create a manual-restore-compatible .enc file."""
+    """Create an encrypted PostgreSQL custom archive."""
     validate_config(config)
     destination = Path(config["destination"])
     destination.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(f"file:{Path(db_path).resolve().as_posix()}?mode=ro", uri=True, timeout=30) as conn:
-        data = conn.serialize()
-    memory = sqlite3.connect(":memory:")
     try:
-        memory.deserialize(data)
-        tables = {r[0] for r in memory.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        if not REQUIRED_TABLES.issubset(tables): raise WorkerError("database schema incomplete")
-        if memory.execute("PRAGMA quick_check").fetchone()[0] != "ok": raise WorkerError("database integrity check failed")
-    finally: memory.close()
-    salt = secrets.token_bytes(16)
-    payload = MAGIC + salt + _fernet(password_key(password, salt)).encrypt(data)
-    stamp = (now or dt.datetime.now()).strftime("%Y%m%d_%H%M%S_%f")
-    final = destination / f"{PREFIX}{stamp}.enc"
-    temporary = destination / f".{PREFIX}{stamp}.{secrets.token_hex(6)}.tmp"
-    try:
-        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "wb") as stream:
-            stream.write(payload); stream.flush(); os.fsync(stream.fileno())
-        os.chmod(temporary, 0o600)
-        os.replace(temporary, final)
-        try:
-            dfd = os.open(destination, os.O_RDONLY); os.fsync(dfd); os.close(dfd)
-        except OSError: pass
-    finally:
-        try: temporary.unlink()
-        except FileNotFoundError: pass
-    return final
+        target = str(db_path or default_database_target())
+        stamp = (now or dt.datetime.now()).strftime("%Y%m%d_%H%M%S_%f")
+        final = destination / f"{PREFIX}{stamp}.enc"
+        if destination.is_symlink():
+            raise WorkerError("backup destination cannot be a symlink")
+        if os.name == "posix":
+            os.chmod(destination, 0o700)
+        return create_encrypted_postgres_backup(final, password, target)
+    except Exception as exc:
+        raise WorkerError(f"PostgreSQL backup failed: {type(exc).__name__}: {exc}") from exc
 
 def run_once(db_path, app_key, logger=None, now=None, dedicated_key=None):
     logger = logger or JsonLogger()
@@ -337,7 +336,9 @@ def run_once(db_path, app_key, logger=None, now=None, dedicated_key=None):
     if not config["enabled"]: return False
     now = now or dt.datetime.now()
     state = {}
-    password = derive_backup_password(app_key, dedicated_key)
+    # New archives use the configured secret. Existing archives are immutable and
+    # remain decryptable with the password used when each file was created.
+    password = select_backup_password(config, app_key, dedicated_key)
     path = create_backup(db_path, config, password, now)
     try:
         cleanup_backups(config["destination"], config["retention_years"], config["max_copies"], config["storage_limit_mb"], now.timestamp())
@@ -360,7 +361,7 @@ def main(argv=None):
         load_dotenv(Path(__file__).resolve().parent / ".env", override=False)
     parser = argparse.ArgumentParser()
     parser.add_argument("--once", action="store_true")
-    parser.add_argument("--database", default=os.environ.get("DATABASE_PATH", str(Path(__file__).resolve().parent / "dados_clientes.sqlite3")))
+    parser.add_argument("--database", default=os.environ.get("DATABASE_URL", default_database_target()))
     args = parser.parse_args(argv)
     db_path = args.database
     app_key = os.environ.get("APP_ENCRYPTION_KEY", "")
@@ -369,7 +370,8 @@ def main(argv=None):
         print(json.dumps({"event":"backup_error","type":"ConfigurationError"}), file=sys.stderr); return 2
     logger = JsonLogger()
     try:
-        with FileLock(str(Path(db_path).resolve().with_suffix(".backup-worker.lock"))):
+        lock_path = Path(os.environ.get("SYNAPSE_BACKUP_LOCK", Path(__file__).resolve().parent / ".synapse-backup-worker.lock"))
+        with FileLock(str(lock_path)):
             if args.once:
                 run_once(db_path, app_key, logger, dedicated_key=dedicated_key); return 0
             while True:
@@ -379,6 +381,9 @@ def main(argv=None):
                     try: last_run = dt.datetime.fromisoformat(saved["last_run"])
                     except (KeyError, ValueError, TypeError): last_run = None
                     if due_now(config, last_run=last_run): run_once(db_path, app_key, logger, dedicated_key=dedicated_key)
+                except WorkerError as exc:
+                    if str(exc) != "automatic backup config missing":
+                        logger.emit("backup_error", type=type(exc).__name__)
                 except Exception as exc: logger.emit("backup_error", type=type(exc).__name__)
                 time.sleep(30)
     except Exception as exc:

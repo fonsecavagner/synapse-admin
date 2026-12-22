@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Vagner Fonseca / Synapse Admin Project.
+// SPDX-License-Identifier: AGPL-3.0-only; see LICENSE for the full text.
+
 package collector
 
 import (
@@ -5,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -92,7 +96,7 @@ func TestSyncAndCollectRemotePluginsSecurity(t *testing.T) {
 		t.Fatalf("arquivo adulterado não deveria ser gravado em disco")
 	}
 
-	// 3. Must execute valid plugin and return parsed perfdata
+	// 3. Must execute valid plugin locally without requiring a sandbox and return parsed perfdata
 	cfgValid := &config.Config{
 		AllowRemotePlugins: true,
 		ServerPlugins: []config.RemotePluginSpec{{
@@ -108,8 +112,14 @@ func TestSyncAndCollectRemotePluginsSecurity(t *testing.T) {
 		}},
 	}
 	resValid := SyncAndCollectRemotePlugins(context.Background(), cfgValid, tmp)
-	if len(resValid) != 1 || resValid[0].Name != "Synapse Demo Plugin" || resValid[0].Status != "OK" {
-		t.Fatalf("resultado válido inesperado: %+v", resValid)
+	if len(resValid) != 1 {
+		t.Fatalf("quantidade de resultados inesperada: %+v", resValid)
+	}
+	if resValid[0].Status != "OK" {
+		t.Fatalf("plugin autorizado deveria executar sem depender de sandbox: %+v", resValid[0])
+	}
+	if resValid[0].Name != "Synapse Demo Plugin" {
+		t.Fatalf("nome do resultado válido inesperado: %+v", resValid[0])
 	}
 	if len(resValid[0].Metrics) != 1 || resValid[0].Metrics[0].Name != "temp_c" || resValid[0].Metrics[0].Value != 42.5 {
 		t.Fatalf("perfdata do plugin remoto inesperado: %+v", resValid[0].Metrics)
@@ -127,6 +137,83 @@ func TestLimitedOutputBoundsMemoryAndMarksTruncation(t *testing.T) {
 	}
 	if !strings.Contains(text, "saída truncada") {
 		t.Fatalf("truncated output marker missing: %q", text[len(text)-80:])
+	}
+}
+
+func TestPluginCountLimitBoundsWorkPerCycle(t *testing.T) {
+	for _, tc := range []struct {
+		count    int
+		included int
+		omitted  int
+	}{
+		{count: 0, included: 0, omitted: 0},
+		{count: maxPluginsPerCycle, included: maxPluginsPerCycle, omitted: 0},
+		{count: maxPluginsPerCycle + 7, included: maxPluginsPerCycle, omitted: 7},
+	} {
+		included, omitted := pluginCountLimit(tc.count)
+		if included != tc.included || omitted != tc.omitted {
+			t.Fatalf("pluginCountLimit(%d) = (%d, %d), esperado (%d, %d)", tc.count, included, omitted, tc.included, tc.omitted)
+		}
+	}
+}
+
+func TestCollectLocalPluginsReportsSkippedWorkWhenCycleIsCancelled(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("script shell de teste apenas Unix")
+	}
+	dir := t.TempDir()
+	plugin := filepath.Join(dir, "slow.sh")
+	if err := os.WriteFile(plugin, []byte("#!/bin/sh\necho '0 slow OK'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	results := CollectLocalPlugins(ctx, dir)
+	if len(results) != 1 || results[0].Status != "WARN" || !strings.Contains(results[0].Summary, "1 plugin(s) não executados") {
+		t.Fatalf("ciclo cancelado deve reportar check pendente: %+v", results)
+	}
+}
+
+func TestPluginResultCacheDropsSupersededVersions(t *testing.T) {
+	pluginCacheMu.Lock()
+	pluginCache = map[string]cachedPluginOutput{
+		"remote:p1:old":  {},
+		"remote:p1:new":  {},
+		"remote:p2:gone": {},
+	}
+	pluginCacheMu.Unlock()
+	t.Cleanup(func() { prunePluginResultCache(nil) })
+
+	prunePluginResultCache(map[string]struct{}{"remote:p1:new": {}})
+
+	pluginCacheMu.Lock()
+	defer pluginCacheMu.Unlock()
+	if len(pluginCache) != 1 {
+		t.Fatalf("cache deveria manter somente a revisão ativa, len=%d", len(pluginCache))
+	}
+	if _, ok := pluginCache["remote:p1:new"]; !ok {
+		t.Fatal("resultado do plugin atualmente atribuído foi removido")
+	}
+}
+
+func TestPluginResultCacheHasHardEntryLimit(t *testing.T) {
+	active := make(map[string]struct{}, maxPluginCacheEntries+44)
+	pluginCacheMu.Lock()
+	pluginCache = make(map[string]cachedPluginOutput, maxPluginCacheEntries+44)
+	for i := 0; i < maxPluginCacheEntries+44; i++ {
+		key := fmt.Sprintf("remote:p%d:hash", i)
+		active[key] = struct{}{}
+		pluginCache[key] = cachedPluginOutput{}
+	}
+	pluginCacheMu.Unlock()
+	t.Cleanup(func() { prunePluginResultCache(nil) })
+
+	prunePluginResultCache(active)
+
+	pluginCacheMu.Lock()
+	defer pluginCacheMu.Unlock()
+	if len(pluginCache) != maxPluginCacheEntries {
+		t.Fatalf("cache excedeu teto de %d entradas: len=%d", maxPluginCacheEntries, len(pluginCache))
 	}
 }
 
@@ -148,5 +235,106 @@ func TestWriteManagedPluginRejectsSymlinkDestination(t *testing.T) {
 	got, err := os.ReadFile(outside)
 	if err != nil || string(got) != "original" {
 		t.Fatalf("outside file changed: content=%q err=%v", got, err)
+	}
+}
+
+func TestReconcileRemotePluginFilesPrunesEmptyPolicy(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "managed_plugins")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	stale := filepath.Join(dir, "revoked.sh")
+	if err := os.WriteFile(stale, []byte("stale"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	ReconcileRemotePluginFiles(&config.Config{AllowRemotePlugins: true}, dir)
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Fatalf("empty authenticated policy must remove stale plugin, stat err=%v", err)
+	}
+}
+
+func TestReconcileRemotePluginFilesPrunesDisabledAndLocallyBlockedPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		cfg  *config.Config
+	}{
+		{name: "server disabled", cfg: &config.Config{AllowRemotePlugins: false}},
+		{name: "local emergency block", cfg: &config.Config{AllowRemotePlugins: true, BlockRemotePlugins: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "managed_plugins")
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			stale := filepath.Join(dir, "old.sh")
+			if err := os.WriteFile(stale, []byte("old"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+
+			ReconcileRemotePluginFiles(tc.cfg, dir)
+			if _, err := os.Stat(stale); !os.IsNotExist(err) {
+				t.Fatalf("revoked file remains after %s: %v", tc.name, err)
+			}
+		})
+	}
+}
+
+func TestReconcileRemotePluginFilesWritesAssignedPolicyWithoutExecuting(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "managed_plugins")
+	script := "#!/bin/sh\ntouch " + filepath.Join(t.TempDir(), "must-not-exist") + "\n"
+	sum := sha256.Sum256([]byte(script))
+	cfg := &config.Config{
+		AllowRemotePlugins: true,
+		ServerPlugins: []config.RemotePluginSpec{{
+			ID:          "assigned-1",
+			Name:        "assigned",
+			Filename:    "assigned.sh",
+			TargetOS:    runtime.GOOS,
+			Interpreter: "sh",
+			ContentB64:  base64.StdEncoding.EncodeToString([]byte(script)),
+			SHA256:      hex.EncodeToString(sum[:]),
+		}},
+	}
+
+	results := ReconcileRemotePluginFiles(cfg, dir)
+	if len(results) != 0 {
+		t.Fatalf("file-only reconciliation should not run or warn for a valid policy: %+v", results)
+	}
+	got, err := os.ReadFile(filepath.Join(dir, "assigned.sh"))
+	if err != nil || string(got) != script {
+		t.Fatalf("authenticated assigned plugin not installed: content=%q err=%v", got, err)
+	}
+	if _, err := os.Stat(strings.TrimSpace(strings.TrimPrefix(script, "#!/bin/sh\ntouch "))); err == nil {
+		t.Fatal("file-only reconciliation executed the script")
+	}
+}
+
+func TestReconcileRemotePluginFilesRemovesUnassignedAndKeepsCurrentAssignment(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "managed_plugins")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	stale := filepath.Join(dir, "unassigned.sh")
+	if err := os.WriteFile(stale, []byte("stale"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	active := "#!/bin/sh\necho active\n"
+	sum := sha256.Sum256([]byte(active))
+	cfg := &config.Config{
+		AllowRemotePlugins: true,
+		ServerPlugins: []config.RemotePluginSpec{{
+			ID: "active", Filename: "assigned.sh", TargetOS: runtime.GOOS,
+			ContentB64: base64.StdEncoding.EncodeToString([]byte(active)),
+			SHA256:     hex.EncodeToString(sum[:]),
+		}},
+	}
+
+	ReconcileRemotePluginFiles(cfg, dir)
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Fatalf("unassigned plugin was not removed: %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(dir, "assigned.sh")); err != nil || string(got) != active {
+		t.Fatalf("currently assigned plugin was not retained: content=%q err=%v", got, err)
 	}
 }

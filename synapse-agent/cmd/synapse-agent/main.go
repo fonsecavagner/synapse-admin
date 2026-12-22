@@ -1,8 +1,13 @@
+// Copyright (C) 2026 Vagner Fonseca / Synapse Admin Project.
+// SPDX-License-Identifier: AGPL-3.0-only; see LICENSE for the full text.
+
 package main
 
 import (
 	"bufio"
 	"context"
+	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -12,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"text/tabwriter"
 	"time"
 
 	"github.com/kardianos/service"
@@ -19,6 +25,7 @@ import (
 	"synapse-agent/internal/collector"
 	"synapse-agent/internal/config"
 	"synapse-agent/internal/daemon"
+	"synapse-agent/internal/localresults"
 	"synapse-agent/internal/transport"
 )
 
@@ -32,6 +39,8 @@ func main() {
 
 	var err error
 	switch sub {
+	case "__apply-agent-update":
+		err = daemon.AgentUpdateHelper(args)
 	case "enroll":
 		err = cmdEnroll(args)
 	case "run":
@@ -40,6 +49,8 @@ func main() {
 		err = cmdOnce(args)
 	case "status":
 		err = cmdStatus(args)
+	case "checks":
+		err = cmdChecks(args)
 	case "snmp":
 		err = cmdSNMP(args)
 	case "plugins":
@@ -74,21 +85,22 @@ func printUsage() {
 	fmt.Printf(`Synapse Admin Monitoring Agent v%s (%s/%s)
 
 Uso:
-  synapse-agent enroll --server URL --token TOKEN [--interval 30|60|120|180|300] [--ca-cert PEM] [--insecure] [--config PATH]
+  synapse-agent enroll --server URL --token TOKEN [--interval 60|120|180|300] [--ca-cert PEM] [--config PATH]
   synapse-agent once [--config PATH]
   synapse-agent run [--config PATH]
   synapse-agent status [--config PATH]
+  synapse-agent checks results [--config PATH] [--json]
   synapse-agent snmp list [--config PATH]
-	  synapse-agent snmp add --name NOME --host IP [--port 161] --version v1|v2c|v3 [...] [--config PATH]
-	  synapse-agent snmp remove --name NOME [--config PATH]
-	  synapse-agent plugins list [--config PATH]
-	  synapse-agent plugins mode --allow-remote=true|false [--config PATH]
-	  synapse-agent install-service [--config PATH]
+  synapse-agent snmp test --host IP [--port 161] [--version v1|v2c|v3] [credenciais] [--config PATH] (one-shot, não salva alvo)
+  synapse-agent snmp add --name NOME --host IP [--port 161] --version v1|v2c|v3 [...] [--config PATH]
+  synapse-agent snmp remove --name NOME [--config PATH]
+  synapse-agent plugins list [--config PATH]
+	synapse-agent plugins mode --allow-remote=true|false [--config PATH]
+  synapse-agent install-service [--config PATH]
   synapse-agent uninstall-service [--config PATH]
   synapse-agent start-service | stop-service [--config PATH]
 
 Intervalos aceitos na instalação:
-  30  = 30 segundos
   60  = 1 minuto (padrão)
   120 = 2 minutos
   180 = 3 minutos
@@ -100,11 +112,11 @@ func cmdEnroll(args []string) error {
 	fs := flag.NewFlagSet("enroll", flag.ExitOnError)
 	serverURL := fs.String("server", "", "URL do servidor Synapse Agent API (ex.: https://monitor.empresa.com:8766)")
 	token := fs.String("token", "", "Token único de pareamento emitido no Synapse Admin")
-	interval := fs.Int("interval", 0, "Intervalo de envio em segundos: 30, 60 (padrão), 120, 180 ou 300")
+	interval := fs.Int("interval", 0, "Intervalo de envio em segundos: 60 (padrão), 120, 180 ou 300")
 	caCert := fs.String("ca-cert", "", "Caminho opcional para certificado CA/autoassinado PEM")
-	insecure := fs.Bool("insecure", false, "Ignorar verificação TLS (apenas testes/certificado autoassinado sem CA)")
+	insecure := fs.Bool("insecure", false, "REMOVIDO: use --ca-cert com a CA confiável")
 	pluginsDir := fs.String("plugins-dir", "", "Diretório opcional de plugins locais executáveis")
-	allowRemotePlugins := fs.Bool("allow-remote-plugins", false, "Autorizar execução de plugins assinados enviados pela web do servidor (opt-in)")
+	allowRemotePlugins := fs.Bool("allow-remote-plugins", false, "Remover bloqueio local de plugins; a execução continua dependendo de atribuição administrativa no servidor")
 	cfgPath := fs.String("config", config.DefaultConfigPath(), "Caminho do arquivo config.json")
 	interactive := fs.Bool("interactive", false, "Perguntar interativamente os parâmetros ausentes")
 	_ = fs.Parse(args)
@@ -122,24 +134,21 @@ func cmdEnroll(args []string) error {
 	}
 	if *interactive && *interval == 0 {
 		fmt.Println("Escolha o intervalo de atualização:")
-		fmt.Println("  1) 30 segundos")
-		fmt.Println("  2) 1 minuto (padrão)")
-		fmt.Println("  3) 2 minutos")
-		fmt.Println("  4) 3 minutos")
-		fmt.Println("  5) 5 minutos")
-		fmt.Print("Opção [2]: ")
+		fmt.Println("  1) 1 minuto (padrão)")
+		fmt.Println("  2) 2 minutos")
+		fmt.Println("  3) 3 minutos")
+		fmt.Println("  4) 5 minutos")
+		fmt.Print("Opção [1]: ")
 		line, _ := reader.ReadString('\n')
 		choice := strings.TrimSpace(line)
 		switch choice {
-		case "1", "30":
-			*interval = 30
-		case "", "2", "60":
+		case "", "1", "60":
 			*interval = 60
-		case "3", "120":
+		case "2", "120":
 			*interval = 120
-		case "4", "180":
+		case "3", "180":
 			*interval = 180
-		case "5", "300":
+		case "4", "300":
 			*interval = 300
 		default:
 			if v, err := strconv.Atoi(choice); err == nil {
@@ -159,39 +168,40 @@ func cmdEnroll(args []string) error {
 		return err
 	}
 
-		// Preserve existing local SNMP targets when re-enrolling after key revocation/reinstall.
-		var localSNMP []config.SNMPTarget
-		var allowLocalSNMP bool
-		var prevAllowRemotePlugins bool
-		if existing, err := config.Load(*cfgPath); err == nil && existing != nil {
-			localSNMP = existing.LocalSNMPTargets
-			allowLocalSNMP = existing.AllowLocalSNMP
-			prevAllowRemotePlugins = existing.AllowRemotePlugins
-			if *pluginsDir == "" {
-				*pluginsDir = existing.PluginsDir
-			}
+	// Preserve existing local SNMP targets when re-enrolling after key revocation/reinstall.
+	var localSNMP []config.SNMPTarget
+	var allowLocalSNMP bool
+	var prevAllowRemotePlugins bool
+	var prevBlockRemotePlugins bool
+	if existing, err := config.Load(*cfgPath); err == nil && existing != nil {
+		localSNMP = existing.LocalSNMPTargets
+		allowLocalSNMP = existing.AllowLocalSNMP
+		prevAllowRemotePlugins = existing.AllowRemotePlugins
+		prevBlockRemotePlugins = existing.BlockRemotePlugins
+		if *pluginsDir == "" {
+			*pluginsDir = existing.PluginsDir
 		}
+	}
 
-		trimmedURL := strings.TrimRight(strings.TrimSpace(*serverURL), "/")
-		lowerURL := strings.ToLower(trimmedURL)
-		if strings.HasPrefix(lowerURL, "http://") && !strings.Contains(lowerURL, "127.0.0.1") && !strings.Contains(lowerURL, "localhost") {
-			fmt.Fprintf(os.Stderr, "AVISO DE SEGURANÇA: usando HTTP sem TLS fora de loopback. Em produção, prefira https:// com --ca-cert.\n")
-		}
-		if *insecure {
-			fmt.Fprintf(os.Stderr, "AVISO DE SEGURANÇA: --insecure desativa validação de certificado TLS. Prefira fornecer --ca-cert com o PEM do servidor.\n")
-		}
+	if *insecure {
+		return fmt.Errorf("--insecure foi removido: a verificação TLS é obrigatória; configure HTTPS e use --ca-cert com a CA confiável para PKI privada/autoassinada")
+	}
+	trimmedURL := strings.TrimRight(strings.TrimSpace(*serverURL), "/")
+	if !strings.HasPrefix(strings.ToLower(trimmedURL), "https://") {
+		return fmt.Errorf("--server deve usar HTTPS; HTTP não é permitido. Configure HTTPS e use --ca-cert com a CA confiável se necessário")
+	}
 
-		cfg := &config.Config{
-			ServerURL:          trimmedURL,
-			CACertPath:         strings.TrimSpace(*caCert),
-			InsecureSkipVerify: *insecure,
-			IntervalSeconds:    validInterval,
-			AllowLocalSNMP:     allowLocalSNMP,
-			LocalSNMPTargets:   localSNMP,
-			PluginsDir:         strings.TrimSpace(*pluginsDir),
-			AllowRemotePlugins: *allowRemotePlugins || prevAllowRemotePlugins,
-			ManagedPluginsDir:  collector.DefaultManagedPluginsDir(*cfgPath),
-		}
+	cfg := &config.Config{
+		ServerURL:          trimmedURL,
+		CACertPath:         strings.TrimSpace(*caCert),
+		IntervalSeconds:    validInterval,
+		AllowLocalSNMP:     allowLocalSNMP,
+		LocalSNMPTargets:   localSNMP,
+		PluginsDir:         strings.TrimSpace(*pluginsDir),
+		AllowRemotePlugins: *allowRemotePlugins || prevAllowRemotePlugins,
+		BlockRemotePlugins: prevBlockRemotePlugins && !*allowRemotePlugins,
+		ManagedPluginsDir:  collector.DefaultManagedPluginsDir(*cfgPath),
+	}
 
 	client, err := transport.NewClient(cfg)
 	if err != nil {
@@ -221,7 +231,8 @@ func cmdOnce(args []string) error {
 	cfgPath := fs.String("config", config.DefaultConfigPath(), "Caminho do arquivo config.json")
 	_ = fs.Parse(args)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	// Allow collection plus the transport's bounded 120-second ingest window.
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
 	defer cancel()
 	logger := log.New(os.Stdout, "[synapse-agent] ", log.LstdFlags)
 	col := collector.New()
@@ -283,17 +294,102 @@ func cmdStatus(args []string) error {
 	fmt.Printf("Agent UUID           : %s\n", cfg.AgentUUID)
 	fmt.Printf("Geração de chave     : v%d\n", cfg.KeyGeneration)
 	fmt.Printf("Fingerprint          : %s\n", cfg.KeyFingerprint)
-		fmt.Printf("Intervalo            : %ds\n", cfg.IntervalSeconds)
-		fmt.Printf("Última sequência     : %d\n", cfg.LastSeq)
-		snmpMode := "Centralizado pela interface web do servidor (recomendado)"
-		if cfg.AllowLocalSNMP {
-			snmpMode = "Híbrido (servidor + alvos locais habilitados)"
-		}
-		fmt.Printf("Modo SNMP            : %s\n", snmpMode)
+	fmt.Printf("Intervalo            : %ds\n", cfg.IntervalSeconds)
+	fmt.Printf("Última sequência     : %d\n", cfg.LastSeq)
+	snmpMode := "Centralizado pela interface web do servidor (recomendado)"
+	if cfg.AllowLocalSNMP {
+		snmpMode = "Híbrido (servidor + alvos locais habilitados)"
+	}
+	fmt.Printf("Modo SNMP            : %s\n", snmpMode)
 	fmt.Printf("SNMP do servidor     : %d alvo(s) (coletor_habilitado=%v, cifrado_em_disco=%v)\n", len(cfg.ServerSNMPTargets), cfg.SNMPEnabled, cfg.ServerSNMPSealedB64 != "" || len(cfg.ServerSNMPTargets) == 0)
 	fmt.Printf("SNMP local           : %d alvo(s) (ativo=%v)\n", len(cfg.LocalSNMPTargets), cfg.AllowLocalSNMP)
 	fmt.Printf("Plugins remotos      : %d sincronizado(s) (execucao_autorizada=%v)\n", len(cfg.ServerPlugins), cfg.AllowRemotePlugins)
 	return nil
+}
+
+func cmdChecks(args []string) error {
+	if len(args) < 1 || strings.ToLower(strings.TrimSpace(args[0])) != "results" {
+		return fmt.Errorf("use: synapse-agent checks results [--config PATH] [--json]")
+	}
+	fs := flag.NewFlagSet("checks results", flag.ExitOnError)
+	cfgPath := fs.String("config", config.DefaultConfigPath(), "Caminho do config.json")
+	asJSON := fs.Bool("json", false, "Exibir o relatório em JSON")
+	if err := fs.Parse(args[1:]); err != nil {
+		return err
+	}
+	report, err := localresults.Load(*cfgPath)
+	if errors.Is(err, os.ErrNotExist) {
+		fmt.Printf("Ainda não há resultados locais. Execute 'synapse-agent once --config %s' ou aguarde o próximo ciclo do serviço.\n", *cfgPath)
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(report)
+	}
+	fmt.Printf("Última coleta: %s\n", report.CollectedAt)
+	fmt.Printf("Agente: %s (%s/%s) · uptime=%d s\n", report.Telemetry.AgentVersion, report.Telemetry.OS, report.Telemetry.Arch, report.Telemetry.UptimeSeconds)
+	if len(report.Items) == 0 {
+		fmt.Println("Nenhum item de monitoramento foi retornado nesta coleta.")
+		return nil
+	}
+	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(w, "TIPO\tITEM\tORIGEM/PROTOCOLO\tESTADO\tDURAÇÃO\tVALOR/RESULTADO")
+	for _, result := range report.Items {
+		kind := result.Type
+		switch result.Type {
+		case "plugin":
+			kind = "Plugin"
+		case "snmp":
+			kind = "SNMP"
+		case "service":
+			kind = "Serviço"
+		case "disk":
+			kind = "Disco"
+		case "interface":
+			kind = "Interface"
+		case "system":
+			kind = "Sistema"
+		case "process":
+			kind = "Processo"
+		}
+		origin := result.Protocol
+		if result.Source != "" {
+			origin = result.Source
+		}
+		if result.PluginID != "" {
+			origin += " id=" + result.PluginID
+		}
+		if origin == "" {
+			origin = "-"
+		}
+		parts := make([]string, 0, len(result.Metrics)+1)
+		if result.Detail != "" {
+			parts = append(parts, result.Detail)
+		}
+		for _, metric := range result.Metrics {
+			value := fmt.Sprintf("%s=%g%s", metric.Name, metric.Value, metric.Unit)
+			if metric.Warn != nil {
+				value += fmt.Sprintf(" warn=%g", *metric.Warn)
+			}
+			if metric.Crit != nil {
+				value += fmt.Sprintf(" crit=%g", *metric.Crit)
+			}
+			parts = append(parts, value)
+		}
+		detail := "-"
+		if len(parts) > 0 {
+			detail = strconv.Quote(strings.Join(parts, "; "))
+		}
+		duration := "-"
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n",
+			kind, strconv.Quote(result.Name), strconv.Quote(origin),
+			strconv.Quote(result.Status), duration, detail)
+	}
+	return w.Flush()
 }
 
 func cmdPlugins(args []string) error {
@@ -316,23 +412,28 @@ func cmdPlugins(args []string) error {
 	case "mode":
 		fs := flag.NewFlagSet("plugins mode", flag.ExitOnError)
 		cfgPath := fs.String("config", config.DefaultConfigPath(), "Caminho do config.json")
-		allowRemote := fs.Bool("allow-remote", false, "true para autorizar execução de plugins assinados enviados pela web do servidor")
+		allowRemote := fs.Bool("allow-remote", false, "true remove o bloqueio local; false bloqueia e apaga plugins gerenciados (não atribui plugins no servidor)")
 		_ = fs.Parse(rest)
 		cfg, err := config.Load(*cfgPath)
 		if err != nil {
 			return err
 		}
-		cfg.AllowRemotePlugins = *allowRemote
+		cfg.BlockRemotePlugins = !*allowRemote
+		cfg.AllowRemotePlugins = *allowRemote && len(cfg.ServerPlugins) > 0
 		if cfg.ManagedPluginsDir == "" {
 			cfg.ManagedPluginsDir = collector.DefaultManagedPluginsDir(*cfgPath)
+		}
+		if cfg.BlockRemotePlugins {
+			cfg.ServerPlugins = nil
+			_ = collector.ReconcileRemotePluginFiles(cfg, cfg.ManagedPluginsDir)
 		}
 		if err := config.Save(*cfgPath, cfg); err != nil {
 			return err
 		}
 		if *allowRemote {
-			fmt.Printf("Plugins remotos HABILITADOS em %s (somente scripts assinados Ed25519 pelo servidor e validados por SHA-256 serão executados).\n", *cfgPath)
+			fmt.Printf("Bloqueio local removido em %s; somente plugins atribuídos e entregues pela política assinada do servidor poderão executar.\n", *cfgPath)
 		} else {
-			fmt.Printf("Plugins remotos DESABILITADOS em %s.\n", *cfgPath)
+			fmt.Printf("Bloqueio local de plugins remotos ativado em %s; arquivos gerenciados locais removidos.\n", *cfgPath)
 		}
 		return nil
 	default:
@@ -366,6 +467,69 @@ func cmdSNMP(args []string) error {
 		}
 		return nil
 
+	case "test":
+		fs := flag.NewFlagSet("snmp test", flag.ExitOnError)
+		cfgPath := fs.String("config", config.DefaultConfigPath(), "Caminho do config.json do agente pareado")
+		name := fs.String("name", "Teste temporário", "Rótulo apenas para este teste")
+		host := fs.String("host", "", "IP ou hostname do equipamento SNMP")
+		port := fs.Int("port", 161, "Porta UDP SNMP")
+		version := fs.String("version", "v2c", "Versão SNMP: v1, v2c ou v3")
+		community := fs.String("community", "", "Community SNMP (v1/v2c)")
+		v3User := fs.String("v3-user", "", "Usuário SNMPv3")
+		v3Level := fs.String("v3-level", "authPriv", "Nível SNMPv3")
+		v3AuthProto := fs.String("v3-auth-proto", "SHA256", "Protocolo auth SNMPv3")
+		v3AuthPass := fs.String("v3-auth-pass", "", "Senha auth SNMPv3")
+		v3PrivProto := fs.String("v3-priv-proto", "AES", "Protocolo privacidade SNMPv3")
+		v3PrivPass := fs.String("v3-priv-pass", "", "Senha privacidade SNMPv3")
+		_ = fs.Parse(rest)
+		cfg, err := config.Load(*cfgPath)
+		if err != nil {
+			return err
+		}
+		if !cfg.IsEnrolled() {
+			return fmt.Errorf("teste SNMP autenticado exige agente pareado")
+		}
+		target, err := config.NormalizeSNMPTarget(config.SNMPTarget{
+			Name: *name, Host: *host, Port: *port, Version: *version, Community: *community,
+			V3Username: *v3User, V3SecurityLevel: *v3Level, V3AuthProtocol: *v3AuthProto,
+			V3AuthPassword: *v3AuthPass, V3PrivProtocol: *v3PrivProto, V3PrivPassword: *v3PrivPass,
+		})
+		if err != nil {
+			return err
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+		defer cancel()
+		results := collector.CollectSNMP(ctx, []config.SNMPTarget{target})
+		if len(results) != 1 {
+			return fmt.Errorf("coletor não retornou resultado de teste")
+		}
+		testID := fmt.Sprintf("snmp-test-%d", time.Now().UTC().UnixNano())
+		payload := map[string]any{
+			"snmp_test_only": true, "snmp_test_id": testID, "snmp_results": results,
+			"agent_version": config.AgentVersion, "os": runtime.GOOS, "arch": runtime.GOARCH,
+			"collected_at": time.Now().UTC().Format(time.RFC3339),
+		}
+		client, err := transport.NewClient(cfg)
+		if err != nil {
+			return err
+		}
+		if _, err := client.Ingest(ctx, cfg, payload); err != nil {
+			return fmt.Errorf("resultado SNMP obtido, mas confirmação autenticada do servidor falhou: %w", err)
+		}
+		// Save only the replay-protection sequence advanced by the signed protocol;
+		// the temporary target and its credentials are deliberately never saved.
+		if err := config.Save(*cfgPath, cfg); err != nil {
+			return fmt.Errorf("teste autenticado aceito, mas falhou ao salvar sequência anti-replay: %w", err)
+		}
+		fmt.Printf("Teste SNMP one-shot · %s (%s:%d, %s) · %s\n", target.Name, target.Host, target.Port, target.Version, results[0].Status)
+		if results[0].Error != "" {
+			fmt.Printf("Detalhe: %s\n", results[0].Error)
+		} else {
+			fmt.Printf("Conectividade: OK · sysName=%s · uptime=%ds · interfaces=%d\n", results[0].SysName, results[0].SysUptimeSeconds, len(results[0].Interfaces))
+		}
+		fmt.Println("Credenciais e alvo temporário não foram gravados; nenhuma amostra regular foi criada.")
+		return nil
+
 	case "add":
 		fs := flag.NewFlagSet("snmp add", flag.ExitOnError)
 		cfgPath := fs.String("config", config.DefaultConfigPath(), "Caminho do config.json")
@@ -378,11 +542,11 @@ func cmdSNMP(args []string) error {
 		v3Level := fs.String("v3-level", "authPriv", "Nível de segurança v3: noAuthNoPriv, authNoPriv, authPriv")
 		v3AuthProto := fs.String("v3-auth-proto", "SHA256", "Protocolo auth v3: MD5, SHA, SHA256, SHA512")
 		v3AuthPass := fs.String("v3-auth-pass", "", "Senha de autenticação SNMP v3")
-			v3PrivProto := fs.String("v3-priv-proto", "AES", "Protocolo privacidade v3: DES, AES, AES192, AES256")
-			v3PrivPass := fs.String("v3-priv-pass", "", "Senha de privacidade SNMP v3")
-			oidSpec := fs.String("oids", "", "OIDs extras opcionais no formato nome=oid,nome2=oid2")
-			enableLocal := fs.Bool("allow-local-snmp", true, "Habilitar uso de alvos SNMP locais além dos configurados na web do servidor")
-			_ = fs.Parse(rest)
+		v3PrivProto := fs.String("v3-priv-proto", "AES", "Protocolo privacidade v3: DES, AES, AES192, AES256")
+		v3PrivPass := fs.String("v3-priv-pass", "", "Senha de privacidade SNMP v3")
+		oidSpec := fs.String("oids", "", "OIDs extras opcionais no formato nome=oid,nome2=oid2")
+		enableLocal := fs.Bool("allow-local-snmp", true, "Habilitar uso de alvos SNMP locais além dos configurados na web do servidor")
+		_ = fs.Parse(rest)
 
 		extra := make(map[string]string)
 		for _, part := range strings.Split(*oidSpec, ",") {
@@ -430,18 +594,18 @@ func cmdSNMP(args []string) error {
 				break
 			}
 		}
-			if !updated {
-				cfg.LocalSNMPTargets = append(cfg.LocalSNMPTargets, target)
-			}
-			if *enableLocal {
-				cfg.AllowLocalSNMP = true
-			}
-			if err := config.Save(*cfgPath, cfg); err != nil {
-				return err
-			}
-			fmt.Printf("Alvo SNMP local '%s' (%s:%d, %s) salvo em %s.\n", target.Name, target.Host, target.Port, target.Version, *cfgPath)
-			fmt.Printf("Dica: para gestão centralizada e auditoria completa, prefira cadastrar máquinas SNMP pela interface web do Synapse Admin.\n")
-			return nil
+		if !updated {
+			cfg.LocalSNMPTargets = append(cfg.LocalSNMPTargets, target)
+		}
+		if *enableLocal {
+			cfg.AllowLocalSNMP = true
+		}
+		if err := config.Save(*cfgPath, cfg); err != nil {
+			return err
+		}
+		fmt.Printf("Alvo SNMP local '%s' (%s:%d, %s) salvo em %s.\n", target.Name, target.Host, target.Port, target.Version, *cfgPath)
+		fmt.Printf("Dica: para gestão centralizada e auditoria completa, prefira cadastrar máquinas SNMP pela interface web do Synapse Admin.\n")
+		return nil
 
 	case "remove":
 		fs := flag.NewFlagSet("snmp remove", flag.ExitOnError)

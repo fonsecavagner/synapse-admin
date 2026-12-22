@@ -1,0 +1,16 @@
+[Unit]
+Description=Synapse Monitoring Agent
+After=network-online.target
+Wants=network-online.target
+ConditionFileIsExecutable=/usr/local/bin/synapse-agent
+
+[Service]
+Type=simple
+WorkingDirectory=/etc/synapse-agent
+ExecStart=/usr/local/bin/synapse-agent run --config /etc/synapse-agent/config.json
+Restart=always
+RestartSec=120
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

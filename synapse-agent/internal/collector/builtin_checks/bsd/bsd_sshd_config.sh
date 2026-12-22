@@ -1,4 +1,7 @@
 #!/bin/sh
+# Copyright (C) 2026 Vagner Fonseca / Synapse Admin Project.
+# SPDX-License-Identifier: AGPL-3.0-only; see LICENSE for the full text.
+
 # Synapse Builtin Check: SSHD Config (BSD/macOS)
 [ -r /etc/ssh/sshd_config ] || exit 0
 ROOT_LOGIN=$(grep -iE '^[[:space:]]*PermitRootLogin[[:space:]]+' /etc/ssh/sshd_config | tail -n 1 | awk '{print tolower($2)}')

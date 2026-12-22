@@ -1,9 +1,14 @@
+# Copyright (C) 2026 Vagner Fonseca / Synapse Admin Project.
+# SPDX-License-Identifier: AGPL-3.0-only; see LICENSE for the full text.
+
 """Minimal Telegram Bot API transport for Synapse ticket notifications."""
 from __future__ import annotations
 
 import json
 import re
 import urllib.request
+
+from server_time import format_server_datetime, server_now_iso
 
 
 MAX_TELEGRAM_TEXT = 4096
@@ -64,4 +69,5 @@ def format_ticket_notification(ticket_id: int, subject: str, status: str, event:
         lines.append("O bot está conectado ao destino configurado.")
     if clean_details:
         lines.append(f"Alteração: {clean_details}")
+    lines.append(f"Data e hora do sistema: {format_server_datetime(server_now_iso())}")
     return "\n".join(lines)
