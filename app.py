@@ -8869,10 +8869,17 @@ def _render_main_page_content():
                                 st.caption("Senha: ••••••••")
                                 return
                             is_revealed = bool(st.session_state.get(reveal_key, False))
-                            if st.button("Ocultar senha" if is_revealed else "Mostrar senha", key=f"toggle_access_password_{item['id']}"):
-                                st.session_state[reveal_key] = not is_revealed
-                                if not is_revealed:
-                                    audit_event("REVEAL_ACCESS_PASSWORD", "access", item["id"], {"machine_id": item_machine_id, "service": item["service_name"]})
+                            def toggle_access_password(key=reveal_key, access_item=item, access_machine_id=item_machine_id):
+                                was_revealed = bool(st.session_state.get(key, False))
+                                st.session_state[key] = not was_revealed
+                                if not was_revealed:
+                                    audit_event("REVEAL_ACCESS_PASSWORD", "access", access_item["id"], {"machine_id": access_machine_id, "service": access_item["service_name"]})
+
+                            st.button(
+                                "Ocultar senha" if is_revealed else "Mostrar senha",
+                                key=f"toggle_access_password_{item['id']}",
+                                on_click=toggle_access_password,
+                            )
                             if st.session_state.get(reveal_key, False):
                                 with db() as conn:
                                     encrypted_row = conn.execute("SELECT a.password_encrypted,m.client_id FROM accesses a JOIN machines m ON m.id=a.machine_id WHERE a.id=%s AND a.machine_id=%s", (item["id"], item_machine_id)).fetchone()
