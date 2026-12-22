@@ -1,9 +1,14 @@
+// Copyright (C) 2026 Vagner Fonseca / Synapse Admin Project.
+// SPDX-License-Identifier: AGPL-3.0-only; see LICENSE for the full text.
+
 package collector
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"runtime"
@@ -40,32 +45,33 @@ func CollectSynapseBuiltinChecks(ctx context.Context) []PluginResult {
 		results = append(results, *res)
 	}
 
-	// 3. Cached every 5 min: Docker, OS Updates/Reboot, and Security Logs
+	// 3. Cached every 5 min: Docker, platform-local checks, OS Updates/Reboot, and Security Logs
 	synapseBuiltinMu.Lock()
 	useCache := !synapseSlowCacheAt.IsZero() && time.Since(synapseSlowCacheAt) < synapseSlowCacheInterval
 	cached := append([]PluginResult(nil), synapseSlowCachedResults...)
 	synapseBuiltinMu.Unlock()
 
+	var slow []PluginResult
 	if useCache {
-		results = append(results, cached...)
-		return results
-	}
+		slow = cached
+	} else {
+		slow = make([]PluginResult, 0, 8)
+		slow = append(slow, checkDockerContainers(ctx)...)
+		if runtime.GOOS == "linux" {
+			slow = append(slow, collectLinuxPlatformChecks(ctx)...)
+		}
+		if res := checkOSUpdatesAndReboot(ctx); res != nil {
+			slow = append(slow, *res)
+		}
+		if res := checkSecurityLogs(ctx); res != nil {
+			slow = append(slow, *res)
+		}
 
-	slow := make([]PluginResult, 0, 3)
-	if res := checkDockerContainers(ctx); res != nil {
-		slow = append(slow, *res)
+		synapseBuiltinMu.Lock()
+		synapseSlowCacheAt = time.Now()
+		synapseSlowCachedResults = append([]PluginResult(nil), slow...)
+		synapseBuiltinMu.Unlock()
 	}
-	if res := checkOSUpdatesAndReboot(ctx); res != nil {
-		slow = append(slow, *res)
-	}
-	if res := checkSecurityLogs(ctx); res != nil {
-		slow = append(slow, *res)
-	}
-
-	synapseBuiltinMu.Lock()
-	synapseSlowCacheAt = time.Now()
-	synapseSlowCachedResults = append([]PluginResult(nil), slow...)
-	synapseBuiltinMu.Unlock()
 
 	results = append(results, slow...)
 
@@ -222,19 +228,8 @@ func checkNTPSync(ctx context.Context) *PluginResult {
 	return nil
 }
 
-func checkDockerContainers(ctx context.Context) *PluginResult {
-	path, err := exec.LookPath("docker")
-	if err != nil {
-		return nil
-	}
-	cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(cctx, path, "ps", "-a", "--format", "{{.State}}|{{.Status}}").Output()
-	if err != nil {
-		return nil
-	}
-	running, stopped, unhealthy := 0, 0, 0
-	for _, raw := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+func parseDockerContainerStatusOutput(output string) (running, stopped, unhealthy int) {
+	for _, raw := range strings.Split(strings.TrimSpace(output), "\n") {
 		line := strings.TrimSpace(raw)
 		if line == "" {
 			continue
@@ -254,21 +249,98 @@ func checkDockerContainers(ctx context.Context) *PluginResult {
 			unhealthy++
 		}
 	}
+	return running, stopped, unhealthy
+}
+
+type dockerStatsRow struct {
+	CPU    string `json:"CPUPerc"`
+	Memory string `json:"MemPerc"`
+}
+
+func parseDockerStatsOutput(output string) (containers int, maxCPUPercent, maxMemoryPercent float64, err error) {
+	for _, line := range strings.Split(strings.TrimSpace(output), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		var row dockerStatsRow
+		if err = json.Unmarshal([]byte(line), &row); err != nil {
+			return 0, 0, 0, err
+		}
+		cpu, cpuErr := strconv.ParseFloat(strings.TrimSuffix(strings.TrimSpace(row.CPU), "%"), 64)
+		memory, memoryErr := strconv.ParseFloat(strings.TrimSuffix(strings.TrimSpace(row.Memory), "%"), 64)
+		if cpuErr != nil || memoryErr != nil || math.IsNaN(cpu) || math.IsInf(cpu, 0) || cpu < 0 || math.IsNaN(memory) || math.IsInf(memory, 0) || memory < 0 || memory > 100 {
+			return 0, 0, 0, fmt.Errorf("docker stats row contains invalid percentage fields")
+		}
+		containers++
+		if cpu > maxCPUPercent {
+			maxCPUPercent = cpu
+		}
+		if memory > maxMemoryPercent {
+			maxMemoryPercent = memory
+		}
+	}
+	return containers, round2(maxCPUPercent), round2(maxMemoryPercent), nil
+}
+
+func runDockerReadCommand(ctx context.Context, path string, args ...string) (string, error) {
+	cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(cctx, path, args...)
+	cmd.Stdin = nil
+	cmd.Stderr = io.Discard
+	var out cappedOutput
+	cmd.Stdout = &out
+	err := cmd.Run()
+	if out.overflow {
+		return "", errPlatformOutputTooLarge
+	}
+	if err != nil {
+		return "", err
+	}
+	return string(out.data), nil
+}
+
+func checkDockerContainers(ctx context.Context) []PluginResult {
+	path, err := exec.LookPath("docker")
+	if err != nil {
+		return nil
+	}
+	out, err := runDockerReadCommand(ctx, path, "ps", "-a", "--format", "{{.State}}|{{.Status}}")
+	if err != nil {
+		return []PluginResult{unavailablePlatformCheck("Synapse: Docker Containers", "Daemon Docker ou listagem read-only indisponível (permissão, timeout ou erro do serviço).")}
+	}
+	running, stopped, unhealthy := parseDockerContainerStatusOutput(out)
 	status := "OK"
 	if unhealthy > 0 {
 		status = "CRIT"
 	}
-	return &PluginResult{
-		Name:    "Synapse: Docker Containers",
-		Status:  status,
-		Summary: fmt.Sprintf("Rodando: %d · Parados: %d · Unhealthy: %d", running, stopped, unhealthy),
-		Source:  "builtin_synapse",
-		Metrics: []PluginMetric{
-			{Name: "docker_running", Value: float64(running), Unit: ""},
-			{Name: "docker_stopped", Value: float64(stopped), Unit: ""},
-			{Name: "docker_unhealthy", Value: float64(unhealthy), Unit: ""},
-		},
+	containerResult := PluginResult{
+		Name: "Synapse: Docker Containers", Status: status,
+		Summary: fmt.Sprintf("Rodando: %d · Parados: %d · Unhealthy: %d", running, stopped, unhealthy), Source: "builtin_synapse",
+		Metrics: []PluginMetric{{Name: "docker_running", Value: float64(running)}, {Name: "docker_stopped", Value: float64(stopped)}, {Name: "docker_unhealthy", Value: float64(unhealthy)}},
 	}
+	statsOut, statsErr := runDockerReadCommand(ctx, path, "stats", "--no-stream", "--format", "{{json .}}")
+	if statsErr != nil {
+		return []PluginResult{containerResult, unavailablePlatformCheck("Synapse: Docker Resource Metrics", "Estatísticas agregadas do Docker indisponíveis; contagem de containers foi coletada separadamente.")}
+	}
+	statsContainers, maxCPU, maxMemory, parseErr := parseDockerStatsOutput(statsOut)
+	if parseErr != nil {
+		return []PluginResult{containerResult, unavailablePlatformCheck("Synapse: Docker Resource Metrics", "Resposta de docker stats inválida; dados brutos foram descartados.")}
+	}
+	warn, crit := 80.0, 95.0
+	resourceStatus := "OK"
+	if maxMemory >= crit {
+		resourceStatus = "CRIT"
+	} else if maxMemory >= warn {
+		resourceStatus = "WARN"
+	}
+	statsResult := PluginResult{Name: "Synapse: Docker Resource Metrics", Status: resourceStatus,
+		Summary: fmt.Sprintf("Com estatísticas: %d · Maior CPU: %.1f%% · Maior memória: %.1f%%", statsContainers, maxCPU, maxMemory), Source: "builtin_synapse",
+		Metrics: []PluginMetric{{Name: "docker_stats_containers", Value: float64(statsContainers)},
+			{Name: "docker_container_cpu_max_percent", Value: maxCPU, Unit: "%"},
+			{Name: "docker_container_memory_max_percent", Value: maxMemory, Unit: "%", Warn: &warn, Crit: &crit}}}
+	return []PluginResult{containerResult, statsResult}
 }
 
 func parseAptUpgradableOutput(output string) (pending int, security int) {
@@ -537,13 +609,15 @@ func checkSecurityLogs(ctx context.Context) *PluginResult {
 		sources := make([]string, 0, 3)
 		var combined strings.Builder
 		usedJournal := false
+		readable := false
 
 		// Prefer journalctl for exact last-1h window across auth/security/kernel logs
 		if jPath, err := exec.LookPath("journalctl"); err == nil {
 			cctx, cancel := context.WithTimeout(ctx, 4*time.Second)
-			out, oerr := exec.CommandContext(cctx, jPath, "--since", "1 hour ago", "-p", "warning..emerg", "--no-pager", "-n", "400").Output()
+			out, oerr := exec.CommandContext(cctx, jPath, "--since", "1 hour ago", "-p", "0..7", "--no-pager", "-n", "400").Output()
 			cancel()
-			if oerr == nil && len(out) > 0 {
+			if oerr == nil {
+				readable = true
 				combined.Write(out)
 				combined.WriteByte('\n')
 				sources = append(sources, "journald(1h)")
@@ -554,6 +628,7 @@ func checkSecurityLogs(ctx context.Context) *PluginResult {
 		// Also inspect standard Linux security log files when readable (if journalctl didn't cover auth)
 		for _, logPath := range []string{"/var/log/auth.log", "/var/log/secure", "/var/log/fail2ban.log"} {
 			if tail, ok := readFileTail(logPath, 192*1024); ok {
+				readable = true
 				if !usedJournal || strings.HasSuffix(logPath, "fail2ban.log") {
 					combined.WriteString(tail)
 					combined.WriteByte('\n')
@@ -562,20 +637,9 @@ func checkSecurityLogs(ctx context.Context) *PluginResult {
 			}
 		}
 
-		if len(sources) == 0 {
-			return &PluginResult{
-				Name:    "Synapse: Security Logs",
-				Status:  "OK",
-				Summary: "Logs de segurança sem eventos acessíveis (execute o agente como serviço/root para leitura completa de auth.log/journald)",
-				Source:  "builtin_synapse",
-				Metrics: []PluginMetric{
-					{Name: "auth_failures_1h", Value: 0, Unit: "", Warn: &wAuth, Crit: &cAuth},
-					{Name: "sudo_failures_1h", Value: 0, Unit: "", Warn: &wSudo, Crit: &cSudo},
-					{Name: "security_errors_1h", Value: 0, Unit: "", Warn: &wErr, Crit: &cErr},
-				},
-			}
+		if !readable {
+			return securityLogsUnavailable(wAuth, cAuth, wSudo, cSudo, wErr, cErr)
 		}
-
 		authFail, sudoFail, secErr := parseSecurityLogLines(combined.String())
 		st := "OK"
 		if authFail >= int(cAuth) || sudoFail >= int(cSudo) || secErr >= int(cErr) {
@@ -603,24 +667,26 @@ func checkSecurityLogs(ctx context.Context) *PluginResult {
 		defer cancel()
 		psScript := strings.Join([]string{
 			`$since = (Get-Date).AddHours(-1)`,
-			`$auth = @(Get-WinEvent -FilterHashtable @{LogName='Security'; Id=4625,4771; StartTime=$since} -ErrorAction SilentlyContinue).Count`,
-			`$lock = @(Get-WinEvent -FilterHashtable @{LogName='Security'; Id=4740; StartTime=$since} -ErrorAction SilentlyContinue).Count`,
-			`$auditClr = @(Get-WinEvent -FilterHashtable @{LogName='Security'; Id=1102; StartTime=$since} -ErrorAction SilentlyContinue).Count`,
-			`$def = @(Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-Windows Defender/Operational'; Id=1116,1117; StartTime=$since} -ErrorAction SilentlyContinue).Count`,
-			`$secErr = $auditClr + $def`,
-			`"$auth|$lock|$secErr"`,
+			`try {`,
+			`  $auth = @(Get-WinEvent -FilterHashtable @{LogName='Security'; Id=4625,4771; StartTime=$since} -ErrorAction Stop).Count`,
+			`  $lock = @(Get-WinEvent -FilterHashtable @{LogName='Security'; Id=4740; StartTime=$since} -ErrorAction Stop).Count`,
+			`  $auditClr = @(Get-WinEvent -FilterHashtable @{LogName='Security'; Id=1102; StartTime=$since} -ErrorAction Stop).Count`,
+			`  $def = @(Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-Windows Defender/Operational'; Id=1116,1117; StartTime=$since} -ErrorAction Stop).Count`,
+			`  $secErr = $auditClr + $def`,
+			`  "OK|$auth|$lock|$secErr"`,
+			`} catch { "ERR|0|0|0" }`,
 		}, "; ")
 		out, err := exec.CommandContext(cctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", psScript).Output()
 		if err != nil {
-			return nil
+			return securityLogsUnavailable(wAuth, cAuth, wSudo, cSudo, wErr, cErr)
 		}
 		parts := strings.Split(strings.TrimSpace(string(out)), "|")
-		authFail, lockouts, secErr := 0, 0, 0
-		if len(parts) >= 3 {
-			authFail, _ = strconv.Atoi(strings.TrimSpace(parts[0]))
-			lockouts, _ = strconv.Atoi(strings.TrimSpace(parts[1]))
-			secErr, _ = strconv.Atoi(strings.TrimSpace(parts[2]))
+		if len(parts) != 4 || strings.TrimSpace(parts[0]) != "OK" {
+			return securityLogsUnavailable(wAuth, cAuth, wSudo, cSudo, wErr, cErr)
 		}
+		authFail, _ := strconv.Atoi(strings.TrimSpace(parts[1]))
+		lockouts, _ := strconv.Atoi(strings.TrimSpace(parts[2]))
+		secErr, _ := strconv.Atoi(strings.TrimSpace(parts[3]))
 		st := "OK"
 		if authFail >= int(cAuth) || lockouts >= int(cSudo) || secErr >= 1 {
 			st = "CRIT"
@@ -669,7 +735,21 @@ func checkSecurityLogs(ctx context.Context) *PluginResult {
 				}
 			}
 		}
+		return securityLogsUnavailable(wAuth, cAuth, wSudo, cSudo, wErr, cErr)
 	}
 
 	return nil
+}
+
+func securityLogsUnavailable(wAuth, cAuth, wSudo, cSudo, wErr, cErr float64) *PluginResult {
+	return &PluginResult{
+		Name: "Synapse: Security Logs", Status: "UNKNOWN",
+		Summary: "Logs de segurança indisponíveis: falha de leitura ou permissão",
+		Source:  "builtin_synapse",
+		Metrics: []PluginMetric{
+			{Name: "auth_failures_1h", Value: 0, Unit: "", Warn: &wAuth, Crit: &cAuth},
+			{Name: "sudo_failures_1h", Value: 0, Unit: "", Warn: &wSudo, Crit: &cSudo},
+			{Name: "security_errors_1h", Value: 0, Unit: "", Warn: &wErr, Crit: &cErr},
+		},
+	}
 }

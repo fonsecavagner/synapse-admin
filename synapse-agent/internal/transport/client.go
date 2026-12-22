@@ -1,17 +1,23 @@
+// Copyright (C) 2026 Vagner Fonseca / Synapse Admin Project.
+// SPDX-License-Identifier: AGPL-3.0-only; see LICENSE for the full text.
+
 package transport
 
 import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"runtime"
 	"strings"
@@ -29,32 +35,58 @@ type ServerPolicy struct {
 	Accepted      bool   `json:"accepted"`
 	OverallStatus string `json:"overall_status"`
 	ServerTime    string `json:"server_time"`
-		Config        struct {
-			IntervalSeconds    int                       `json:"interval_seconds"`
-			MonitoredServices  []string                  `json:"monitored_services"`
-			MonitoredProcesses []string                  `json:"monitored_processes"`
-			SNMPEnabled        bool                      `json:"snmp_enabled"`
-			SNMPTargets        []config.SNMPTarget       `json:"snmp_targets"`
-			RemotePlugins      []config.RemotePluginSpec `json:"remote_plugins"`
-		} `json:"config"`
-	}
+	Config        struct {
+		IntervalSeconds     int                       `json:"interval_seconds"`
+		MonitoredServices   []string                  `json:"monitored_services"`
+		MonitoredProcesses  []string                  `json:"monitored_processes"`
+		SNMPEnabled         bool                      `json:"snmp_enabled"`
+		SNMPTargets         []config.SNMPTarget       `json:"snmp_targets"`
+		RemotePlugins       []config.RemotePluginSpec `json:"remote_plugins"`
+		DisabledPluginNames []string                  `json:"disabled_plugin_names"`
+		RESTAPIChecks       []config.RESTAPICheckSpec `json:"rest_api_checks"`
+		SNMPTestRequest     *SNMPTestRequest          `json:"snmp_test_request"`
+		AgentUpdate         *AgentUpdate              `json:"agent_update"`
+	} `json:"config"`
+}
 
-// Client handles HTTPS/HTTP push communication with agent_api.py.
+// SNMPTestRequest is a one-shot diagnostic command carried by the encrypted policy.
+type SNMPTestRequest struct {
+	ID     string            `json:"id"`
+	Target config.SNMPTarget `json:"target"`
+}
+
+// AgentUpdate is a fixed release asset requested by an administrator in the web UI.
+type AgentUpdate struct {
+	Version      string `json:"version"`
+	ArtifactPath string `json:"artifact_path"`
+	SHA256       string `json:"sha256"`
+	Size         int64  `json:"size"`
+}
+
+// Client handles HTTPS push communication with agent_api.py.
 type Client struct {
 	BaseURL    string
 	HTTPClient *http.Client
 }
 
+const ingestTimeout = 120 * time.Second
+
+func clientWithTimeout(client *http.Client, timeout time.Duration) *http.Client {
+	cloned := *client
+	cloned.Timeout = timeout
+	return &cloned
+}
+
 // NewClient constructs a transport client from Config.
 func NewClient(cfg *config.Config) (*Client, error) {
+	if cfg.InsecureSkipVerify {
+		return nil, errors.New("verificação TLS ignorada não é permitida; remova insecure_skip_verify e use --ca-cert com a CA confiável")
+	}
 	base := strings.TrimRight(strings.TrimSpace(cfg.ServerURL), "/")
-	if base == "" {
-		return nil, errors.New("server_url não configurado")
+	if err := validateHTTPSURL(base); err != nil {
+		return nil, err
 	}
-	tlsCfg := &tls.Config{
-		MinVersion:         tls.VersionTLS12,
-		InsecureSkipVerify: cfg.InsecureSkipVerify,
-	}
+	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
 	if strings.TrimSpace(cfg.CACertPath) != "" {
 		pemBytes, err := os.ReadFile(cfg.CACertPath)
 		if err != nil {
@@ -74,6 +106,7 @@ func NewClient(cfg *config.Config) (*Client, error) {
 		HTTPClient: &http.Client{
 			Timeout: 20 * time.Second,
 			Transport: &http.Transport{
+				Proxy:               http.ProxyFromEnvironment,
 				TLSClientConfig:     tlsCfg,
 				MaxIdleConns:        4,
 				IdleConnTimeout:     90 * time.Second,
@@ -83,20 +116,75 @@ func NewClient(cfg *config.Config) (*Client, error) {
 	}, nil
 }
 
+func validateHTTPSURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Hostname() == "" || u.User != nil {
+		return errors.New("server_url deve ser uma URL HTTPS válida (HTTP não é permitido); use HTTPS com certificado confiável ou --ca-cert para uma CA privada")
+	}
+	return nil
+}
+
+// DownloadAgentUpdate fetches only the pinned release route for this platform and verifies its signed-policy hash.
+func (c *Client) DownloadAgentUpdate(ctx context.Context, update *AgentUpdate) ([]byte, error) {
+	if err := validateHTTPSURL(c.BaseURL); err != nil {
+		return nil, err
+	}
+	if update == nil || update.Version == "" || update.Size <= 0 || update.Size > 100*1024*1024 || len(update.SHA256) != 64 {
+		return nil, errors.New("metadados de atualização inválidos")
+	}
+	expectedPath := fmt.Sprintf("/api/agent/v1/releases/%s/%s/%s", update.Version, runtime.GOOS, runtime.GOARCH)
+	if update.ArtifactPath != expectedPath || strings.Contains(update.ArtifactPath, "..") || strings.ContainsAny(update.ArtifactPath, "?#") {
+		return nil, errors.New("caminho do artefato de atualização não permitido")
+	}
+	if _, err := hex.DecodeString(update.SHA256); err != nil {
+		return nil, errors.New("SHA-256 de atualização inválido")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.BaseURL+expectedPath, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/octet-stream")
+	req.Header.Set("User-Agent", "synapse-agent/"+config.AgentVersion)
+	client := clientWithTimeout(c.HTTPClient, 10*time.Minute)
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("falha ao baixar atualização do servidor: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("servidor rejeitou o download da atualização (HTTP %d)", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, update.Size+1))
+	if err != nil {
+		return nil, fmt.Errorf("falha ao ler binário da atualização: %w", err)
+	}
+	if int64(len(data)) != update.Size {
+		return nil, fmt.Errorf("tamanho do binário divergente: recebido %d, esperado %d", len(data), update.Size)
+	}
+	digest := sha256.Sum256(data)
+	if !strings.EqualFold(hex.EncodeToString(digest[:]), update.SHA256) {
+		return nil, errors.New("hash do binário de atualização não confere com a política assinada")
+	}
+	return data, nil
+}
+
 // Enroll performs first-connection asymmetric key negotiation and populates cfg in-memory.
 func (c *Client) Enroll(ctx context.Context, cfg *config.Config, enrollmentToken string) (*agentcrypto.EnrollResponse, error) {
+	if err := validateHTTPSURL(c.BaseURL); err != nil {
+		return nil, err
+	}
 	id, err := agentcrypto.GenerateIdentity()
 	if err != nil {
 		return nil, err
 	}
 	reqPayload := map[string]any{
-		"enrollment_token": strings.TrimSpace(enrollmentToken),
-		"agent_x25519_pub": base64.StdEncoding.EncodeToString(id.X25519Pub),
+		"enrollment_token":  strings.TrimSpace(enrollmentToken),
+		"agent_x25519_pub":  base64.StdEncoding.EncodeToString(id.X25519Pub),
 		"agent_ed25519_pub": base64.StdEncoding.EncodeToString(id.Ed25519Pub),
-		"interval_seconds": cfg.IntervalSeconds,
-		"agent_version":    config.AgentVersion,
-		"os":               runtime.GOOS,
-		"arch":             runtime.GOARCH,
+		"interval_seconds":  cfg.IntervalSeconds,
+		"agent_version":     config.AgentVersion,
+		"os":                runtime.GOOS,
+		"arch":              runtime.GOARCH,
 	}
 	bodyBytes, err := json.Marshal(reqPayload)
 	if err != nil {
@@ -149,8 +237,16 @@ func (c *Client) Enroll(ctx context.Context, cfg *config.Config, enrollmentToken
 
 // Ingest encrypts, signs, and pushes a telemetry payload to the server, returning the decrypted policy reply.
 func (c *Client) Ingest(ctx context.Context, cfg *config.Config, payload any) (*ServerPolicy, error) {
+	if err := validateHTTPSURL(c.BaseURL); err != nil {
+		return nil, err
+	}
 	if !cfg.IsEnrolled() {
 		return nil, errors.New("agente não está pareado ou está revogado")
+	}
+	// Ingest is authenticated only when the server's enrollment-pinned key is present.
+	// Never downgrade to encryption-only replies for legacy or corrupted configs.
+	if strings.TrimSpace(cfg.ServerEd25519PubB64) == "" {
+		return nil, errors.New("chave pública Ed25519 do servidor ausente; refaça o pareamento")
 	}
 	sessionKey, err := base64.StdEncoding.DecodeString(cfg.SessionKeyB64)
 	if err != nil || len(sessionKey) != 32 {
@@ -191,7 +287,7 @@ func (c *Client) Ingest(ctx context.Context, cfg *config.Config, payload any) (*
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "synapse-agent/"+config.AgentVersion)
 
-	resp, err := c.HTTPClient.Do(req)
+	resp, err := clientWithTimeout(c.HTTPClient, ingestTimeout).Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("erro ao enviar telemetria: %w", err)
 	}
@@ -213,32 +309,30 @@ func (c *Client) Ingest(ctx context.Context, cfg *config.Config, payload any) (*
 		return nil, fmt.Errorf("erro no servidor de telemetria (HTTP %d): %s", resp.StatusCode, extractErrorMessage(respBody))
 	}
 
-		var rawReply struct {
-			Status          string `json:"status"`
-			Nonce           string `json:"nonce"`
-			Ciphertext      string `json:"ciphertext"`
-			ServerSignature string `json:"server_signature"`
-		}
-		if err := json.Unmarshal(respBody, &rawReply); err != nil {
-			return nil, fmt.Errorf("resposta de ingestão inválida: %w", err)
-		}
-		if strings.TrimSpace(cfg.ServerEd25519PubB64) != "" {
-			if strings.TrimSpace(rawReply.ServerSignature) == "" {
-				return nil, errors.New("resposta do servidor sem assinatura Ed25519 obrigatória")
-			}
-			if err := agentcrypto.VerifyReplySignature(
-				cfg.ServerEd25519PubB64,
-				cfg.AgentUUID,
-				cfg.KeyGeneration,
-				nextSeq,
-				rawReply.Nonce,
-				rawReply.Ciphertext,
-				rawReply.ServerSignature,
-			); err != nil {
-				return nil, fmt.Errorf("falha na autenticidade da resposta do servidor: %w", err)
-			}
-		}
-		cfg.LastSeq = nextSeq
+	var rawReply struct {
+		Status          string `json:"status"`
+		Nonce           string `json:"nonce"`
+		Ciphertext      string `json:"ciphertext"`
+		ServerSignature string `json:"server_signature"`
+	}
+	if err := json.Unmarshal(respBody, &rawReply); err != nil {
+		return nil, fmt.Errorf("resposta de ingestão inválida: %w", err)
+	}
+	if strings.TrimSpace(rawReply.ServerSignature) == "" {
+		return nil, errors.New("resposta do servidor sem assinatura Ed25519 obrigatória")
+	}
+	if err := agentcrypto.VerifyReplySignature(
+		cfg.ServerEd25519PubB64,
+		cfg.AgentUUID,
+		cfg.KeyGeneration,
+		nextSeq,
+		rawReply.Nonce,
+		rawReply.Ciphertext,
+		rawReply.ServerSignature,
+	); err != nil {
+		return nil, fmt.Errorf("falha na autenticidade da resposta do servidor: %w", err)
+	}
+	cfg.LastSeq = nextSeq
 
 	plainReply, err := agentcrypto.OpenReply(
 		cfg.AgentUUID,

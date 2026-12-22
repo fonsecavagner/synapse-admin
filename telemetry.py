@@ -1,3 +1,6 @@
+# Copyright (C) 2026 Vagner Fonseca / Synapse Admin Project.
+# SPDX-License-Identifier: AGPL-3.0-only; see LICENSE for the full text.
+
 """Asymmetric per-agent key negotiation, revocation, telemetry storage, and health evaluation."""
 from __future__ import annotations
 
@@ -5,15 +8,16 @@ import ast
 import base64
 import hashlib
 import hmac
-import io
 import json
+import logging
+import math
 import os
 import re
 import secrets
 import shutil
-import sqlite3
+from database import connect, default_database_target
 import subprocess
-import tarfile
+import threading
 import time
 import uuid
 from contextlib import contextmanager
@@ -29,6 +33,10 @@ from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
+from agent_release import find_agent_release_asset, load_agent_release
+from monitoring_check_templates import normalize_rest_api_checks
+
+
 DEFAULT_THRESHOLDS = {
     "cpu_warn": 80.0,
     "cpu_crit": 95.0,
@@ -39,9 +47,8 @@ DEFAULT_THRESHOLDS = {
     "tcp_warn": 5000,
     "tcp_crit": 15000,
 }
-AGENT_INTERVAL_OPTIONS = (30, 60, 120, 180, 300)
+AGENT_INTERVAL_OPTIONS = (60, 120, 180, 300)
 AGENT_INTERVAL_LABELS = {
-    30: "30 segundos",
     60: "1 minuto (padrão)",
     120: "2 minutos",
     180: "3 minutos",
@@ -50,7 +57,13 @@ AGENT_INTERVAL_LABELS = {
 DEFAULT_INTERVAL_SECONDS = 60
 DEFAULT_OFFLINE_AFTER_SECONDS = 300
 DEFAULT_RETENTION_DAYS = 30
+TELEMETRY_RETENTION_OPTIONS = (30, 60, 120, 365, 730)
+DEFAULT_SECURITY_EVENT_RETENTION_DAYS = 90
 MAX_CLOCK_SKEW_SECONDS = 300
+_TELEMETRY_SCHEMA_LOCK = threading.Lock()
+_TELEMETRY_SCHEMA_READY: set[str] = set()
+_MONITORING_SCHEMA_CACHE_LOCK = threading.Lock()
+_MONITORING_SCHEMA_READY: set[tuple[str, int, str, str]] = set()
 MAX_DASHBOARD_BG_BYTES = 4 * 1024 * 1024
 ALLOWED_BG_MIMES = {"image/png", "image/jpeg", "image/webp"}
 SNMP_VERSIONS = ("v1", "v2c", "v3")
@@ -69,8 +82,13 @@ CUSTOM_CHART_STYLES = {
     "gauge": "Gauge (Velocímetro)",
     "line": "Linear (Histórico)",
     "bar": "Barras",
+    "bar_gauge": "Bar gauge (Indicadores comparáveis)",
     "traffic_light": "Semáforo (Status)",
     "kpi": "Indicador Numérico (KPI)",
+    "stat": "Stat (Valor principal)",
+    "pie": "Pizza / Distribuição",
+    "histogram": "Histograma (Distribuição temporal)",
+    "heatmap": "Heatmap (Intensidade ao longo do tempo)",
 }
 SYSTEM_METRIC_CATALOG = {
     "cpu_percent": {"label": "CPU (%)", "unit": "%", "max": 100.0},
@@ -78,8 +96,8 @@ SYSTEM_METRIC_CATALOG = {
     "ram_percent": {"label": "Memória RAM (%)", "unit": "%", "max": 100.0},
     "swap_percent": {"label": "Swap (%)", "unit": "%", "max": 100.0},
     "disk_max_percent": {"label": "Maior uso de Disco (%)", "unit": "%", "max": 100.0},
-    "net_rx_bps": {"label": "Rede RX (KB/s)", "unit": "KB/s", "max": 0.0, "scale": 1.0 / 1024.0},
-    "net_tx_bps": {"label": "Rede TX (KB/s)", "unit": "KB/s", "max": 0.0, "scale": 1.0 / 1024.0},
+    "net_rx_bps": {"label": "Rede RX (KB/s)", "unit": "KB/s", "max": 0.0, "scale": 1.0 / 1000.0},
+    "net_tx_bps": {"label": "Rede TX (KB/s)", "unit": "KB/s", "max": 0.0, "scale": 1.0 / 1000.0},
     "tcp_established": {"label": "TCP ESTABLISHED", "unit": "conexões", "max": 0.0},
     "tcp_listen": {"label": "TCP LISTEN", "unit": "portas", "max": 0.0},
     "tcp_time_wait": {"label": "TCP TIME_WAIT", "unit": "conexões", "max": 0.0},
@@ -93,6 +111,25 @@ SYSTEM_METRIC_CATALOG = {
 
 def utc_now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def validate_snmp_test_payload(payload: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """Validate a single diagnostic result; web-originated tests carry no measurements."""
+    allowed = {"snmp_test_only", "snmp_test_id", "snmp_test_success", "snmp_results", "agent_version", "os", "arch", "collected_at"}
+    results = payload.get("snmp_results")
+    test_id = str(payload.get("snmp_test_id") or "").strip()
+    if payload.get("snmp_test_only") is not True or set(payload) - allowed or not test_id or len(test_id) > 100:
+        raise ValueError("invalid_snmp_test_payload")
+    if isinstance(payload.get("snmp_test_success"), bool) and results is None:
+        return test_id, {"status": "OK" if payload["snmp_test_success"] else "CRIT"}
+    if not isinstance(results, list) or len(results) != 1 or not isinstance(results[0], dict):
+        raise ValueError("invalid_snmp_test_result")
+    tested = results[0]
+    if not str(tested.get("name") or "").strip() or not str(tested.get("host") or "").strip():
+        raise ValueError("invalid_snmp_test_target")
+    if str(tested.get("status") or "").upper() not in ("OK", "WARN", "CRIT"):
+        raise ValueError("invalid_snmp_test_status")
+    return test_id, tested
 
 
 def parse_iso_utc(value: str | None) -> datetime | None:
@@ -144,72 +181,126 @@ def derive_session_key(
     return hkdf.derive(shared_secret)
 
 
-def normalize_thresholds(raw: dict[str, Any] | str | None) -> dict[str, float]:
-    data: dict[str, Any] = {}
+def validate_performance_thresholds(raw: dict[str, Any] | str | None, *, fallback: dict[str, Any] | None = None) -> dict[str, float]:
+    """Validate server-side thresholds atomically; invalid values preserve prior/default."""
+    data = raw
     if isinstance(raw, str):
-        try:
-            parsed = json.loads(raw or "{}")
-            if isinstance(parsed, dict):
-                data = parsed
-        except json.JSONDecodeError:
-            data = {}
-    elif isinstance(raw, dict):
-        data = raw
-    result = dict(DEFAULT_THRESHOLDS)
-    for key, default_val in DEFAULT_THRESHOLDS.items():
-        val = data.get(key, default_val)
-        try:
+        try: data = json.loads(raw or "{}")
+        except (TypeError, ValueError): data = None
+    base = dict(DEFAULT_THRESHOLDS if fallback is None else fallback)
+    if not isinstance(data, dict):
+        logging.error("Thresholds inválidos; mantendo configuração anterior/default.")
+        return {k: float(v) for k, v in base.items()}
+    result = dict(base)
+    try:
+        if set(data) - set(DEFAULT_THRESHOLDS): raise ValueError("campo não permitido")
+        for key, val in data.items():
+            if isinstance(val, bool): raise ValueError("boolean não é número")
             num = float(val)
-        except (TypeError, ValueError):
-            num = float(default_val)
-        if key.startswith(("cpu_", "ram_", "disk_")):
-            num = max(1.0, min(100.0, num))
-        else:
-            num = max(1.0, min(1_000_000.0, num))
-        result[key] = num
-    for metric in ("cpu", "ram", "disk", "tcp"):
-        if result[f"{metric}_crit"] < result[f"{metric}_warn"]:
-            result[f"{metric}_crit"] = result[f"{metric}_warn"]
+            if not math.isfinite(num): raise ValueError("valor não finito")
+            lo, hi = ((1.0, 100.0) if key.startswith(("cpu_", "ram_", "disk_")) else (1.0, 1_000_000.0))
+            if not lo <= num <= hi: raise ValueError("valor fora dos limites")
+            result[key] = num
+        for metric in ("cpu", "ram", "disk", "tcp"):
+            if result[f"{metric}_warn"] >= result[f"{metric}_crit"]: raise ValueError(f"ordem inválida para {metric}")
+    except (TypeError, ValueError, OverflowError) as exc:
+        logging.error("Thresholds inválidos (%s); mantendo configuração anterior/default.", exc)
+        return {k: float(v) for k, v in base.items()}
     return result
 
 
-def resolve_telemetry_db_path(main_db_path: str | Path) -> Path:
-    configured = os.getenv("TELEMETRY_DB_PATH", "").strip()
-    if configured:
-        return Path(configured)
-    main = Path(main_db_path)
-    return main.with_name(f"{main.stem}_telemetry.sqlite3")
+def normalize_thresholds(raw: dict[str, Any] | str | None) -> dict[str, float]:
+    return validate_performance_thresholds(raw)
 
 
 @contextmanager
 def open_telemetry_db(main_db_path: str | Path):
-    path = resolve_telemetry_db_path(main_db_path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(path, timeout=15)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode = WAL")
-    conn.execute("PRAGMA synchronous = NORMAL")
-    conn.execute("PRAGMA busy_timeout = 10000")
+    target = str(main_db_path or default_database_target()).strip()
+    conn = connect(target, timeout=15, schema="telemetry")
     try:
-        if os.name == "posix":
-            for candidate in (path, Path(str(path) + "-wal"), Path(str(path) + "-shm")):
-                try:
-                    os.chmod(candidate, 0o600)
-                except OSError:
-                    pass
-        ensure_telemetry_schema(conn)
+        with _TELEMETRY_SCHEMA_LOCK:
+            if target not in _TELEMETRY_SCHEMA_READY:
+                ensure_telemetry_schema(conn)
+                conn.commit()
+                _TELEMETRY_SCHEMA_READY.add(target)
         yield conn
         conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
     finally:
         conn.close()
 
 
-def ensure_monitoring_schema(conn: sqlite3.Connection) -> None:
-    """Create additive monitoring & asymmetric key registry tables in main SQLite."""
+def execute_ddl_script(conn: Any, script: str) -> None:
+    """Execute a static semicolon-delimited PostgreSQL DDL script."""
+    for statement in script.split(";"):
+        statement = statement.strip()
+        if statement:
+            conn.execute(statement)
+
+
+def _load_monitoring_service_statuses(conn: Any, machine_id: int) -> dict[str, str]:
+    """Fetch the previous states in one round-trip before processing a sample."""
+    rows = conn.execute(
+        "SELECT service_name, status FROM monitoring_service_latest WHERE machine_id=%s",
+        (machine_id,),
+    ).fetchall()
+    return {str(row["service_name"]): str(row["status"]) for row in rows}
+
+
+def _prune_monitoring_service_statuses(
+    conn: Any, machine_id: int, service_states: dict[str, str], *, current_is_newer: bool
+) -> None:
+    """Remove missing services only when this sample is the newest for its host."""
+    if not current_is_newer:
+        return
+    if not service_states:
+        conn.execute("DELETE FROM monitoring_service_latest WHERE machine_id=%s", (machine_id,))
+        return
+    names = list(service_states)
+    placeholders = ",".join("%s" for _ in names)
+    conn.execute(
+        f"DELETE FROM monitoring_service_latest WHERE machine_id=%s AND service_name NOT IN ({placeholders})",
+        [machine_id, *names],
+    )
+
+
+def _monitoring_schema_cache_key(conn) -> tuple[str, int, str, str] | None:
+    info = getattr(conn, "info", None)
+    if info is None:
+        return None
+    try:
+        return (str(info.host or ""), int(info.port or 0), str(info.dbname or ""), str(info.user or ""))
+    except (AttributeError, TypeError, ValueError):
+        return None
+
+
+def mark_monitoring_schema_ready(conn) -> None:
+    """Cache schema readiness only after the caller has committed initialization."""
+    key = _monitoring_schema_cache_key(conn)
+    if key is not None:
+        with _MONITORING_SCHEMA_CACHE_LOCK:
+            _MONITORING_SCHEMA_READY.add(key)
+
+
+def clear_monitoring_schema_cache() -> None:
+    """Invalidate readiness after an explicit schema reset/reinitialization."""
+    with _MONITORING_SCHEMA_CACHE_LOCK:
+        _MONITORING_SCHEMA_READY.clear()
+
+
+def ensure_monitoring_schema(conn: Any) -> None:
+    """Create the complete current monitoring and key-registry schema."""
+    key = _monitoring_schema_cache_key(conn)
+    if key is not None:
+        with _MONITORING_SCHEMA_CACHE_LOCK:
+            if key in _MONITORING_SCHEMA_READY:
+                return
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS agent_registrations (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            id BIGSERIAL PRIMARY KEY,
             machine_id INTEGER NOT NULL UNIQUE,
             client_id INTEGER NOT NULL,
             agent_uuid TEXT NOT NULL UNIQUE,
@@ -218,13 +309,13 @@ def ensure_monitoring_schema(conn: sqlite3.Connection) -> None:
             key_generation INTEGER NOT NULL DEFAULT 1,
             enrollment_token_hash TEXT NOT NULL DEFAULT '',
             enrollment_expires_at TEXT NOT NULL DEFAULT '',
-            server_x25519_priv_encrypted BLOB,
+            server_x25519_priv_encrypted BYTEA,
             server_x25519_pub_b64 TEXT NOT NULL DEFAULT '',
-            server_ed25519_priv_encrypted BLOB,
+            server_ed25519_priv_encrypted BYTEA,
             server_ed25519_pub_b64 TEXT NOT NULL DEFAULT '',
             agent_x25519_pub_b64 TEXT NOT NULL DEFAULT '',
             agent_ed25519_pub_b64 TEXT NOT NULL DEFAULT '',
-            session_key_encrypted BLOB,
+            session_key_encrypted BYTEA,
             key_fingerprint TEXT NOT NULL DEFAULT '',
             last_seq INTEGER NOT NULL DEFAULT 0,
             last_seen_at TEXT NOT NULL DEFAULT '',
@@ -234,26 +325,44 @@ def ensure_monitoring_schema(conn: sqlite3.Connection) -> None:
             interval_seconds INTEGER NOT NULL DEFAULT 60,
             offline_after_seconds INTEGER NOT NULL DEFAULT 300,
             thresholds_json TEXT NOT NULL DEFAULT '{}',
+            monitoring_rules_json TEXT NOT NULL DEFAULT '{}',
             monitored_services_json TEXT NOT NULL DEFAULT '[]',
             monitored_processes_json TEXT NOT NULL DEFAULT '[]',
             snmp_enabled INTEGER NOT NULL DEFAULT 0 CHECK(snmp_enabled IN (0,1)),
-            snmp_targets_encrypted BLOB,
+            snmp_targets_encrypted BYTEA,
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL,
             revoked_at TEXT NOT NULL DEFAULT '',
             revoked_by TEXT NOT NULL DEFAULT '',
             revoke_reason TEXT NOT NULL DEFAULT '',
-            FOREIGN KEY (machine_id) REFERENCES machines(id) ON DELETE CASCADE,
-            FOREIGN KEY (client_id) REFERENCES clients(id) ON DELETE CASCADE
+            update_requested_version TEXT NOT NULL DEFAULT '',
+            update_requested_at TEXT NOT NULL DEFAULT '',
+            update_requested_by TEXT NOT NULL DEFAULT '',
+            FOREIGN KEY (machine_id) REFERENCES app.machines(id) ON DELETE CASCADE,
+            FOREIGN KEY (client_id) REFERENCES app.clients(id) ON DELETE CASCADE
         )
         """
     )
     conn.execute("CREATE INDEX IF NOT EXISTS idx_agent_reg_client ON agent_registrations(client_id)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_agent_reg_status ON agent_registrations(status)")
     conn.execute(
+        """CREATE TABLE IF NOT EXISTS snmp_test_requests (
+            id TEXT PRIMARY KEY,
+            machine_id INTEGER NOT NULL REFERENCES app.machines(id) ON DELETE CASCADE,
+            requested_by TEXT NOT NULL DEFAULT '',
+            target_encrypted BYTEA NOT NULL,
+            status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','sent','succeeded','failed','expired')),
+            result_success BOOLEAN,
+            requested_at TEXT NOT NULL,
+            expires_at TEXT NOT NULL,
+            completed_at TEXT NOT NULL DEFAULT ''
+        )"""
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_snmp_test_requests_machine_status ON snmp_test_requests(machine_id,status,requested_at DESC)")
+    conn.execute(
         """
         CREATE TABLE IF NOT EXISTS monitoring_dashboards (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            id BIGSERIAL PRIMARY KEY,
             client_id INTEGER NOT NULL,
             name TEXT NOT NULL,
             page_order INTEGER NOT NULL DEFAULT 0,
@@ -261,23 +370,46 @@ def ensure_monitoring_schema(conn: sqlite3.Connection) -> None:
             layout_json TEXT NOT NULL DEFAULT '[]',
             rotation_enabled INTEGER NOT NULL DEFAULT 1 CHECK(rotation_enabled IN (0,1)),
             rotation_seconds INTEGER NOT NULL DEFAULT 30,
+            fullscreen_aspect_ratio TEXT NOT NULL DEFAULT '16:9',
             background_image_b64 TEXT NOT NULL DEFAULT '',
             background_image_mime TEXT NOT NULL DEFAULT '',
             markers_json TEXT NOT NULL DEFAULT '[]',
             created_by TEXT NOT NULL DEFAULT '',
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL,
-            FOREIGN KEY (client_id) REFERENCES clients(id) ON DELETE CASCADE
+            FOREIGN KEY (client_id) REFERENCES app.clients(id) ON DELETE CASCADE
         )
         """
     )
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_mon_dashboards_client ON monitoring_dashboards(client_id, page_order, id)"
     )
+    # Persist only SHA-256 session-token hashes; dashboard deletion cascades.
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS app.client_dashboard_edit_locks (
+            dashboard_id BIGINT PRIMARY KEY REFERENCES app.monitoring_dashboards(id) ON DELETE CASCADE,
+            token_hash TEXT NOT NULL,
+            owner TEXT NOT NULL,
+            expires_at DOUBLE PRECISION NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS app.client_dashboard_drafts (
+            dashboard_id BIGINT PRIMARY KEY REFERENCES app.monitoring_dashboards(id) ON DELETE CASCADE,
+            token_hash TEXT NOT NULL,
+            payload JSONB NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """
+    )
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS snmp_mib_profiles (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            id BIGSERIAL PRIMARY KEY,
             name TEXT NOT NULL UNIQUE,
             vendor TEXT NOT NULL DEFAULT '',
             description TEXT NOT NULL DEFAULT '',
@@ -295,14 +427,12 @@ def ensure_monitoring_schema(conn: sqlite3.Connection) -> None:
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS agent_plugins (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            id BIGSERIAL PRIMARY KEY,
             plugin_uid TEXT NOT NULL UNIQUE,
             name TEXT NOT NULL UNIQUE,
             description TEXT NOT NULL DEFAULT '',
             source_type TEXT NOT NULL DEFAULT 'custom_script'
-                CHECK(source_type IN ('builtin_synapse','mkp_import','custom_script')),
-            mkp_package_name TEXT NOT NULL DEFAULT '',
-            mkp_version TEXT NOT NULL DEFAULT '',
+                CHECK(source_type IN ('builtin_synapse','custom_script')),
             target_os TEXT NOT NULL DEFAULT 'linux'
                 CHECK(target_os IN ('any','linux','windows','darwin')),
             filename TEXT NOT NULL,
@@ -327,114 +457,224 @@ def ensure_monitoring_schema(conn: sqlite3.Connection) -> None:
             assigned_by TEXT NOT NULL DEFAULT '',
             assigned_at TEXT NOT NULL,
             PRIMARY KEY (machine_id, plugin_id),
-            FOREIGN KEY (machine_id) REFERENCES machines(id) ON DELETE CASCADE,
+            FOREIGN KEY (machine_id) REFERENCES app.machines(id) ON DELETE CASCADE,
             FOREIGN KEY (plugin_id) REFERENCES agent_plugins(id) ON DELETE CASCADE
         )
         """
     )
     conn.execute("CREATE INDEX IF NOT EXISTS idx_map_plugin ON machine_agent_plugins(plugin_id)")
 
-    # Safe migration for existing DBs created before source_type='builtin_synapse'
-    ap_ddl_row = conn.execute(
-        "SELECT sql FROM sqlite_master WHERE type='table' AND name='agent_plugins'"
-    ).fetchone()
-    ap_ddl = str(ap_ddl_row[0] if ap_ddl_row else "")
-    if ap_ddl and "builtin_synapse" not in ap_ddl:
-        fk_state = conn.execute("PRAGMA foreign_keys").fetchone()
-        fk_was_on = bool(fk_state and int(fk_state[0]) == 1)
-        if fk_was_on:
-            conn.execute("PRAGMA foreign_keys = OFF")
-        try:
-            conn.execute(
-                """
-                CREATE TABLE agent_plugins_v2 (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    plugin_uid TEXT NOT NULL UNIQUE,
-                    name TEXT NOT NULL UNIQUE,
-                    description TEXT NOT NULL DEFAULT '',
-                    source_type TEXT NOT NULL DEFAULT 'custom_script'
-                        CHECK(source_type IN ('builtin_synapse','mkp_import','custom_script')),
-                    mkp_package_name TEXT NOT NULL DEFAULT '',
-                    mkp_version TEXT NOT NULL DEFAULT '',
-                    target_os TEXT NOT NULL DEFAULT 'linux'
-                        CHECK(target_os IN ('any','linux','windows','darwin')),
-                    filename TEXT NOT NULL,
-                    interpreter TEXT NOT NULL DEFAULT 'auto',
-                    script_content TEXT NOT NULL,
-                    sha256 TEXT NOT NULL,
-                    interval_seconds INTEGER NOT NULL DEFAULT 60,
-                    timeout_seconds INTEGER NOT NULL DEFAULT 10,
-                    enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1)),
-                    created_by TEXT NOT NULL DEFAULT '',
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                )
-                """
-            )
-            conn.execute(
-                """
-                INSERT INTO agent_plugins_v2 (
-                    id, plugin_uid, name, description, source_type, mkp_package_name, mkp_version,
-                    target_os, filename, interpreter, script_content, sha256,
-                    interval_seconds, timeout_seconds, enabled, created_by, created_at, updated_at
-                )
-                SELECT
-                    id, plugin_uid, name, description,
-                    CASE
-                        WHEN source_type IN ('builtin_synapse','mkp_import','custom_script') THEN source_type
-                        WHEN source_type LIKE 'builtin_%' THEN 'builtin_synapse'
-                        ELSE 'custom_script'
-                    END,
-                    mkp_package_name, mkp_version,
-                    target_os, filename, interpreter, script_content, sha256,
-                    interval_seconds, timeout_seconds, enabled, created_by, created_at, updated_at
-                FROM agent_plugins
-                """
-            )
-            conn.execute("DROP TABLE agent_plugins")
-            conn.execute("ALTER TABLE agent_plugins_v2 RENAME TO agent_plugins")
-            conn.execute("CREATE INDEX IF NOT EXISTS idx_agent_plugins_os ON agent_plugins(target_os, enabled)")
-        finally:
-            if fk_was_on:
-                conn.execute("PRAGMA foreign_keys = ON")
-
-    # Additive columns on agent_registrations and machines (preserving existing operational data)
-    ar_cols = {r[1] for r in conn.execute("PRAGMA table_info(agent_registrations)").fetchall()}
-    if "monitoring_rules_json" not in ar_cols:
-        conn.execute("ALTER TABLE agent_registrations ADD COLUMN monitoring_rules_json TEXT NOT NULL DEFAULT '{}'")
-
-    m_cols = {r[1] for r in conn.execute("PRAGMA table_info(machines)").fetchall()}
-    if m_cols:
-        if "monitoring_mode" not in m_cols:
-            conn.execute("ALTER TABLE machines ADD COLUMN monitoring_mode TEXT NOT NULL DEFAULT 'none'")
-        if "snmp_collector_machine_id" not in m_cols:
-            conn.execute("ALTER TABLE machines ADD COLUMN snmp_collector_machine_id INTEGER")
-        if "snmp_config_encrypted" not in m_cols:
-            conn.execute("ALTER TABLE machines ADD COLUMN snmp_config_encrypted BLOB")
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS agent_plugin_scan_rules (
+            rule_key TEXT PRIMARY KEY,
+            pattern TEXT NOT NULL,
+            sample_code TEXT NOT NULL DEFAULT '',
+            description TEXT NOT NULL DEFAULT '',
+            source_name TEXT NOT NULL DEFAULT '',
+            source_url TEXT NOT NULL DEFAULT '',
+            source_license TEXT NOT NULL DEFAULT '',
+            severity TEXT NOT NULL DEFAULT 'high',
+            enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1)),
+            updated_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS agent_plugin_scan_events (
+            id BIGSERIAL PRIMARY KEY,
+            plugin_id BIGINT,
+            plugin_name TEXT NOT NULL DEFAULT '',
+            script_sha256 TEXT NOT NULL,
+            phase TEXT NOT NULL,
+            result TEXT NOT NULL CHECK(result IN ('blocked','error','clean')),
+            rule_key TEXT NOT NULL DEFAULT '',
+            description TEXT NOT NULL DEFAULT '',
+            source_url TEXT NOT NULL DEFAULT '',
+            engine TEXT NOT NULL DEFAULT '',
+            actor_username TEXT NOT NULL DEFAULT '',
+            first_seen_at TEXT NOT NULL,
+            last_seen_at TEXT NOT NULL,
+            occurrences INTEGER NOT NULL DEFAULT 1,
+            UNIQUE(script_sha256, phase, result, rule_key)
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_agent_plugin_scan_events_recent ON agent_plugin_scan_events(result,last_seen_at DESC)")
+    from plugin_security import BUILTIN_SCRIPT_SCAN_RULES
+    for rule in BUILTIN_SCRIPT_SCAN_RULES:
         conn.execute(
-            "UPDATE machines SET monitoring_mode='agent' WHERE monitoring_mode='none' AND id IN (SELECT machine_id FROM agent_registrations)"
+            """INSERT INTO agent_plugin_scan_rules
+                   (rule_key,pattern,sample_code,description,source_name,source_url,source_license,severity,enabled,updated_at)
+               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,1,%s)
+               ON CONFLICT(rule_key) DO UPDATE SET
+                   pattern=excluded.pattern,sample_code=excluded.sample_code,
+                   description=excluded.description,source_name=excluded.source_name,
+                   source_url=excluded.source_url,source_license=excluded.source_license,
+                   severity=excluded.severity,enabled=1,updated_at=excluded.updated_at""",
+            (
+                rule["rule_key"], rule["pattern"], rule.get("sample_code", ""),
+                rule["description"], rule["source_name"], rule["source_url"],
+                rule["source_license"], rule["severity"], utc_now_iso(),
+            ),
         )
 
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS discovered_entities (
+            id BIGSERIAL PRIMARY KEY, client_id INTEGER NOT NULL, machine_id INTEGER NOT NULL,
+            kind TEXT NOT NULL, identity TEXT NOT NULL, payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+            status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','approved','orphaned','retained')),
+            first_seen_at TEXT NOT NULL, last_seen_at TEXT NOT NULL,
+            approved_at TEXT NOT NULL DEFAULT '', rejected_at TEXT NOT NULL DEFAULT '',
+            orphaned_at TEXT NOT NULL DEFAULT '', retained_at TEXT NOT NULL DEFAULT '',
+            UNIQUE(client_id,machine_id,kind,identity),
+            FOREIGN KEY (machine_id) REFERENCES app.machines(id) ON DELETE CASCADE,
+            FOREIGN KEY (client_id) REFERENCES app.clients(id) ON DELETE CASCADE
+        )
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_discovered_entities_state ON discovered_entities(client_id,status,last_seen_at)")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_machines_snmp_collector_active "
+        "ON app.machines (snmp_collector_machine_id) "
+        "WHERE monitoring_mode='snmp' AND snmp_collector_machine_id IS NOT NULL"
+    )
 
-def ensure_telemetry_schema(tconn: sqlite3.Connection) -> None:
-    """Create separate telemetry SQLite tables for time-series, latest snapshot, hardware inventory and SNMP."""
-    tconn.executescript(
+_MAX_DASHBOARD_DRAFT_BYTES = 6 * 1_048_576
+
+
+def _dashboard_edit_inputs(dashboard_id: Any, token: Any) -> tuple[int, str, str]:
+    """Validate identifiers and return id, token, and its SHA-256 digest."""
+    try:
+        did = int(dashboard_id)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("dashboard_id inválido.") from exc
+    if did <= 0 or isinstance(dashboard_id, bool):
+        raise ValueError("dashboard_id inválido.")
+    if not isinstance(token, str) or not token or len(token) > 4096 or token.strip() != token:
+        raise ValueError("token inválido.")
+    return did, token, hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def acquire_client_dashboard_edit_lock(
+    conn: Any, dashboard_id: Any, token: str, owner: str, lease_seconds: int = 600
+) -> bool:
+    """Acquire or renew a lease; an unexpired lease held by another token wins."""
+    did, _, token_hash = _dashboard_edit_inputs(dashboard_id, token)
+    if not isinstance(owner, str) or not owner.strip() or len(owner) > 200:
+        raise ValueError("owner inválido.")
+    if isinstance(lease_seconds, bool) or not isinstance(lease_seconds, (int, float)) or not 1 <= lease_seconds <= 86400:
+        raise ValueError("lease_seconds deve estar entre 1 e 86400.")
+    now = time.time()
+    updated = datetime.now(timezone.utc).isoformat()
+    cur = conn.execute(
+        """INSERT INTO app.client_dashboard_edit_locks
+           (dashboard_id, token_hash, owner, expires_at, updated_at) VALUES (%s,%s,%s,%s,%s)
+           ON CONFLICT (dashboard_id) DO UPDATE SET token_hash=excluded.token_hash,
+             owner=excluded.owner, expires_at=excluded.expires_at, updated_at=excluded.updated_at
+           WHERE app.client_dashboard_edit_locks.token_hash=excluded.token_hash
+              OR app.client_dashboard_edit_locks.expires_at <= %s""",
+        (did, token_hash, owner.strip(), now + float(lease_seconds), updated, now),
+    )
+    return cur.rowcount > 0
+
+
+def get_client_dashboard_edit_lock(conn: Any, dashboard_id: Any) -> dict[str, Any] | None:
+    """Return lock metadata without exposing the token hash."""
+    try:
+        did = int(dashboard_id)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("dashboard_id inválido.") from exc
+    if did <= 0 or isinstance(dashboard_id, bool):
+        raise ValueError("dashboard_id inválido.")
+    row = conn.execute(
+        "SELECT dashboard_id, owner, expires_at, updated_at FROM app.client_dashboard_edit_locks WHERE dashboard_id=%s",
+        (did,),
+    ).fetchone()
+    return dict(row) if row else None
+
+
+def save_client_dashboard_draft(
+    conn: Any, dashboard_id: Any, token: str, payload: Any, lease_seconds: int = 600
+) -> None:
+    """Save a JSON draft only when the caller owns a live lock; extend that lease."""
+    did, _, token_hash = _dashboard_edit_inputs(dashboard_id, token)
+    if isinstance(lease_seconds, bool) or not isinstance(lease_seconds, (int, float)) or not 1 <= lease_seconds <= 86400:
+        raise ValueError("lease_seconds deve estar entre 1 e 86400.")
+    try:
+        serialized = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("payload deve ser JSON válido.") from exc
+    if len(serialized.encode("utf-8")) > _MAX_DASHBOARD_DRAFT_BYTES:
+        raise ValueError("payload excede 6 MiB.")
+    now = time.time()
+    updated = datetime.now(timezone.utc).isoformat()
+    cur = conn.execute(
+        """UPDATE app.client_dashboard_edit_locks SET expires_at=%s, updated_at=%s
+           WHERE dashboard_id=%s AND token_hash=%s AND expires_at>%s""",
+        (now + float(lease_seconds), updated, did, token_hash, now),
+    )
+    if cur.rowcount == 0:
+        raise ValueError("Lock ausente, expirado ou pertencente a outra sessão.")
+    conn.execute(
+        """INSERT INTO app.client_dashboard_drafts (dashboard_id, token_hash, payload, updated_at)
+           VALUES (%s,%s,%s::jsonb,%s) ON CONFLICT (dashboard_id) DO UPDATE SET
+           token_hash=excluded.token_hash, payload=excluded.payload, updated_at=excluded.updated_at""",
+        (did, token_hash, serialized, updated),
+    )
+
+
+def load_client_dashboard_draft(conn: Any, dashboard_id: Any, token: str) -> Any | None:
+    """Return a saved draft only to the session-token owner."""
+    did, _, token_hash = _dashboard_edit_inputs(dashboard_id, token)
+    row = conn.execute(
+        "SELECT payload FROM app.client_dashboard_drafts WHERE dashboard_id=%s AND token_hash=%s",
+        (did, token_hash),
+    ).fetchone()
+    if not row:
+        return None
+    value = row["payload"]
+    return json.loads(value) if isinstance(value, str) else value
+
+
+def release_client_dashboard_edit_lock(
+    conn: Any, dashboard_id: Any, token: str, discard_draft: bool = True
+) -> bool:
+    """Release only this token's lock, optionally deleting its draft too."""
+    did, _, token_hash = _dashboard_edit_inputs(dashboard_id, token)
+    cur = conn.execute(
+        "DELETE FROM app.client_dashboard_edit_locks WHERE dashboard_id=%s AND token_hash=%s",
+        (did, token_hash),
+    )
+    if cur.rowcount == 0:
+        return False
+    if discard_draft:
+        conn.execute(
+            "DELETE FROM app.client_dashboard_drafts WHERE dashboard_id=%s AND token_hash=%s",
+            (did, token_hash),
+        )
+    return True
+
+
+def ensure_telemetry_schema(tconn: Any) -> None:
+    """Create telemetry tables for time-series, snapshots, inventory and SNMP."""
+    execute_ddl_script(tconn,
         """
         CREATE TABLE IF NOT EXISTS telemetry_samples (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            id BIGSERIAL PRIMARY KEY,
             machine_id INTEGER NOT NULL,
             client_id INTEGER NOT NULL,
             collected_at TEXT NOT NULL,
             overall_status TEXT NOT NULL DEFAULT 'OK',
-            cpu_percent REAL NOT NULL DEFAULT 0,
-            cpu_load_1m REAL NOT NULL DEFAULT 0,
-            ram_percent REAL NOT NULL DEFAULT 0,
+            cpu_percent DOUBLE PRECISION NOT NULL DEFAULT 0,
+            cpu_load_1m DOUBLE PRECISION NOT NULL DEFAULT 0,
+            ram_percent DOUBLE PRECISION NOT NULL DEFAULT 0,
             ram_used_bytes INTEGER NOT NULL DEFAULT 0,
             ram_total_bytes INTEGER NOT NULL DEFAULT 0,
-            swap_percent REAL NOT NULL DEFAULT 0,
-            disk_max_percent REAL NOT NULL DEFAULT 0,
-            net_rx_bps REAL NOT NULL DEFAULT 0,
-            net_tx_bps REAL NOT NULL DEFAULT 0,
+            swap_percent DOUBLE PRECISION NOT NULL DEFAULT 0,
+            disk_max_percent DOUBLE PRECISION NOT NULL DEFAULT 0,
+            net_rx_bps DOUBLE PRECISION NOT NULL DEFAULT 0,
+            net_tx_bps DOUBLE PRECISION NOT NULL DEFAULT 0,
             tcp_established INTEGER NOT NULL DEFAULT 0,
             tcp_listen INTEGER NOT NULL DEFAULT 0,
             tcp_time_wait INTEGER NOT NULL DEFAULT 0,
@@ -443,7 +683,8 @@ def ensure_telemetry_schema(tconn: sqlite3.Connection) -> None:
             process_count INTEGER NOT NULL DEFAULT 0,
             services_failed INTEGER NOT NULL DEFAULT 0,
             uptime_seconds INTEGER NOT NULL DEFAULT 0,
-            alerts_json TEXT NOT NULL DEFAULT '[]'
+            alerts_json TEXT NOT NULL DEFAULT '[]',
+            network_interfaces_json TEXT NOT NULL DEFAULT '[]'
         );
         CREATE INDEX IF NOT EXISTS idx_telemetry_samples_machine_time
             ON telemetry_samples(machine_id, collected_at DESC);
@@ -457,15 +698,15 @@ def ensure_telemetry_schema(tconn: sqlite3.Connection) -> None:
             collected_at TEXT NOT NULL,
             received_at TEXT NOT NULL,
             overall_status TEXT NOT NULL DEFAULT 'OK',
-            cpu_percent REAL NOT NULL DEFAULT 0,
-            cpu_load_1m REAL NOT NULL DEFAULT 0,
-            ram_percent REAL NOT NULL DEFAULT 0,
+            cpu_percent DOUBLE PRECISION NOT NULL DEFAULT 0,
+            cpu_load_1m DOUBLE PRECISION NOT NULL DEFAULT 0,
+            ram_percent DOUBLE PRECISION NOT NULL DEFAULT 0,
             ram_used_bytes INTEGER NOT NULL DEFAULT 0,
             ram_total_bytes INTEGER NOT NULL DEFAULT 0,
-            swap_percent REAL NOT NULL DEFAULT 0,
-            disk_max_percent REAL NOT NULL DEFAULT 0,
-            net_rx_bps REAL NOT NULL DEFAULT 0,
-            net_tx_bps REAL NOT NULL DEFAULT 0,
+            swap_percent DOUBLE PRECISION NOT NULL DEFAULT 0,
+            disk_max_percent DOUBLE PRECISION NOT NULL DEFAULT 0,
+            net_rx_bps DOUBLE PRECISION NOT NULL DEFAULT 0,
+            net_tx_bps DOUBLE PRECISION NOT NULL DEFAULT 0,
             tcp_established INTEGER NOT NULL DEFAULT 0,
             tcp_listen INTEGER NOT NULL DEFAULT 0,
             tcp_time_wait INTEGER NOT NULL DEFAULT 0,
@@ -478,6 +719,18 @@ def ensure_telemetry_schema(tconn: sqlite3.Connection) -> None:
             payload_json TEXT NOT NULL DEFAULT '{}'
         );
         CREATE INDEX IF NOT EXISTS idx_telemetry_latest_client ON telemetry_latest(client_id);
+
+        CREATE TABLE IF NOT EXISTS agent_ingest_receipts (
+            agent_uuid TEXT NOT NULL,
+            sample_id TEXT NOT NULL,
+            payload_sha256 TEXT NOT NULL,
+            overall_status TEXT NOT NULL DEFAULT 'OK',
+            collected_at TEXT NOT NULL,
+            received_at TEXT NOT NULL,
+            PRIMARY KEY(agent_uuid, sample_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_agent_ingest_receipts_received
+            ON agent_ingest_receipts(received_at);
 
         CREATE TABLE IF NOT EXISTS hardware_inventory (
             machine_id INTEGER PRIMARY KEY,
@@ -504,9 +757,10 @@ def ensure_telemetry_schema(tconn: sqlite3.Connection) -> None:
         CREATE INDEX IF NOT EXISTS idx_hw_inventory_client ON hardware_inventory(client_id);
 
         CREATE TABLE IF NOT EXISTS snmp_latest (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            id BIGSERIAL PRIMARY KEY,
             collector_machine_id INTEGER NOT NULL,
             client_id INTEGER NOT NULL,
+            target_machine_id INTEGER,
             target_name TEXT NOT NULL,
             target_host TEXT NOT NULL,
             status TEXT NOT NULL DEFAULT 'OK',
@@ -514,8 +768,8 @@ def ensure_telemetry_schema(tconn: sqlite3.Connection) -> None:
             sys_name TEXT NOT NULL DEFAULT '',
             sys_descr TEXT NOT NULL DEFAULT '',
             sys_uptime_seconds INTEGER NOT NULL DEFAULT 0,
-            cpu_percent REAL,
-            ram_percent REAL,
+            cpu_percent DOUBLE PRECISION,
+            ram_percent DOUBLE PRECISION,
             interfaces_up INTEGER NOT NULL DEFAULT 0,
             interfaces_down INTEGER NOT NULL DEFAULT 0,
             interfaces_json TEXT NOT NULL DEFAULT '[]',
@@ -526,23 +780,50 @@ def ensure_telemetry_schema(tconn: sqlite3.Connection) -> None:
         CREATE INDEX IF NOT EXISTS idx_snmp_latest_client ON snmp_latest(client_id);
 
         CREATE TABLE IF NOT EXISTS snmp_samples (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            id BIGSERIAL PRIMARY KEY,
             collector_machine_id INTEGER NOT NULL,
             client_id INTEGER NOT NULL,
+            target_machine_id INTEGER,
             target_name TEXT NOT NULL,
             status TEXT NOT NULL DEFAULT 'OK',
             sys_uptime_seconds INTEGER NOT NULL DEFAULT 0,
-            cpu_percent REAL,
-            ram_percent REAL,
+            cpu_percent DOUBLE PRECISION,
+            ram_percent DOUBLE PRECISION,
             interfaces_up INTEGER NOT NULL DEFAULT 0,
             interfaces_down INTEGER NOT NULL DEFAULT 0,
+            interfaces_json TEXT NOT NULL DEFAULT '[]',
             collected_at TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_snmp_samples_target_time
             ON snmp_samples(collector_machine_id, target_name, collected_at DESC);
 
+        CREATE TABLE IF NOT EXISTS snmp_dashboard_preferences (
+            client_id INTEGER NOT NULL,
+            collector_machine_id INTEGER NOT NULL,
+            target_name TEXT NOT NULL,
+            device_type TEXT NOT NULL DEFAULT 'other',
+            visible_fields_json TEXT NOT NULL DEFAULT '[]',
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY(collector_machine_id, target_name)
+        );
+
+        CREATE TABLE IF NOT EXISTS monitoring_client_dashboard_preferences (
+            client_id INTEGER PRIMARY KEY,
+            layout_json TEXT NOT NULL DEFAULT '[]',
+            time_window_hours INTEGER NOT NULL DEFAULT 24,
+            refresh_seconds INTEGER NOT NULL DEFAULT 60,
+            updated_by TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS monitoring_client_dashboard_fullscreen_preferences (
+            client_id INTEGER PRIMARY KEY,
+            aspect_ratio TEXT NOT NULL DEFAULT '16:9',
+            updated_by TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL
+        );
+
         CREATE TABLE IF NOT EXISTS telemetry_events (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            id BIGSERIAL PRIMARY KEY,
             machine_id INTEGER NOT NULL,
             client_id INTEGER NOT NULL,
             previous_status TEXT NOT NULL DEFAULT '',
@@ -552,15 +833,478 @@ def ensure_telemetry_schema(tconn: sqlite3.Connection) -> None:
         );
         CREATE INDEX IF NOT EXISTS idx_telemetry_events_machine_time
             ON telemetry_events(machine_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_telemetry_events_client_time
+            ON telemetry_events(client_id, created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS monitoring_service_count_samples (
+            machine_id INTEGER NOT NULL,
+            client_id INTEGER NOT NULL,
+            collected_at TEXT NOT NULL,
+            ok_count INTEGER NOT NULL DEFAULT 0,
+            warn_count INTEGER NOT NULL DEFAULT 0,
+            crit_count INTEGER NOT NULL DEFAULT 0,
+            unknown_count INTEGER NOT NULL DEFAULT 0,
+            total_count INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY(machine_id, collected_at)
+        );
+        CREATE INDEX IF NOT EXISTS idx_service_count_samples_client_time
+            ON monitoring_service_count_samples(client_id, collected_at DESC);
+
+        CREATE TABLE IF NOT EXISTS security_alert_events (
+            id BIGSERIAL PRIMARY KEY,
+            machine_id INTEGER NOT NULL,
+            client_id INTEGER NOT NULL,
+            event_fingerprint TEXT NOT NULL,
+            status TEXT NOT NULL,
+            summary TEXT NOT NULL DEFAULT '',
+            metrics_json TEXT NOT NULL DEFAULT '[]',
+            created_at TEXT NOT NULL,
+            acknowledgement TEXT NOT NULL DEFAULT '',
+            acknowledged_by TEXT NOT NULL DEFAULT '',
+            acknowledged_at TEXT NOT NULL DEFAULT ''
+        );
+        CREATE INDEX IF NOT EXISTS idx_security_alert_events_machine_time
+            ON security_alert_events(machine_id, created_at DESC);
         """
     )
-    sl_cols = {r[1] for r in tconn.execute("PRAGMA table_info(snmp_latest)").fetchall()}
-    if "target_machine_id" not in sl_cols:
-        tconn.execute("ALTER TABLE snmp_latest ADD COLUMN target_machine_id INTEGER")
-    ss_cols = {r[1] for r in tconn.execute("PRAGMA table_info(snmp_samples)").fetchall()}
-    if "target_machine_id" not in ss_cols:
-        tconn.execute("ALTER TABLE snmp_samples ADD COLUMN target_machine_id INTEGER")
     tconn.execute("CREATE INDEX IF NOT EXISTS idx_snmp_latest_target_machine ON snmp_latest(target_machine_id)")
+    tconn.execute("""
+        CREATE TABLE IF NOT EXISTS machine_dashboard_preferences (
+            machine_id INTEGER PRIMARY KEY,
+            visible_fields_json TEXT NOT NULL DEFAULT '[]',
+            updated_at TEXT NOT NULL
+        )
+    """)
+
+
+def telemetry_retention_days(value: int | str | None, *, default: int) -> int:
+    """Return a bounded retention period; zero explicitly disables pruning."""
+    try:
+        days = int(default if value is None else value)
+    except (TypeError, ValueError):
+        days = int(default)
+    return max(0, min(3650, days))
+
+
+def configured_telemetry_retention_days(value: int | str | None, *, default: int = DEFAULT_RETENTION_DAYS) -> int:
+    """Restrict the system-wide telemetry history policy to supported durations."""
+    try:
+        selected = int(default if value is None else value)
+    except (TypeError, ValueError):
+        selected = int(default)
+    if selected not in TELEMETRY_RETENTION_OPTIONS:
+        return default if default in TELEMETRY_RETENTION_OPTIONS else DEFAULT_RETENTION_DAYS
+    return selected
+
+
+def _latest_payload_for_storage(payload: dict[str, Any]) -> dict[str, Any]:
+    """Drop fields already normalized elsewhere or carrying needless raw detail."""
+    stored = dict(payload)
+    # Hardware is persisted in hardware_inventory; interfaces are retained in
+    # telemetry_samples.network_interfaces_json for historical monitoring views.
+    stored.pop("hardware", None)
+    network = stored.get("network")
+    if isinstance(network, dict) and "interfaces" in network:
+        network = dict(network)
+        network.pop("interfaces", None)
+        stored["network"] = network
+    return stored
+
+
+def security_alert_fingerprint(status: str, summary: str, metrics: list[dict[str, Any]] | None = None) -> str:
+    """Stable fingerprint for an aggregate security alert snapshot (no raw log data is stored)."""
+    normalized = {
+        "status": str(status or "UNKNOWN").upper(),
+        "summary": str(summary or "").strip()[:500],
+        "metrics": sorted(
+            [
+                {"name": str(m.get("name") or "")[:120], "value": str(m.get("value") or ""), "unit": str(m.get("unit") or "")[:40]}
+                for m in (metrics or []) if isinstance(m, dict)
+            ],
+            key=lambda m: (m["name"].casefold(), m["value"], m["unit"]),
+        ),
+    }
+    return hashlib.sha256(json.dumps(normalized, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def _apply_resolved_security_status(
+    current_security: dict[str, Any],
+    previous_security: dict[str, Any] | None,
+    *,
+    has_resolved_event: bool,
+) -> bool:
+    """Keep a resolved security item OK until a monitored count increases again."""
+    if not has_resolved_event or previous_security is None:
+        return False
+    if str(current_security.get("status") or "OK").upper() not in ("WARN", "CRIT"):
+        return False
+    old_metrics = {
+        str(metric.get("name") or "").casefold(): metric.get("value")
+        for metric in (previous_security.get("metrics") or []) if isinstance(metric, dict)
+    }
+    for metric in (current_security.get("metrics") or []):
+        if not isinstance(metric, dict):
+            continue
+        try:
+            current_value = float(metric.get("value") or 0)
+            old_value = float(old_metrics.get(str(metric.get("name") or "").casefold()) or 0)
+        except (TypeError, ValueError):
+            continue
+        if current_value > old_value:
+            return False
+    current_security["status"] = "OK"
+    current_security["summary"] = "Evento de segurança resolvido. Sem novas ocorrências desde a resolução."
+    return True
+
+
+def list_security_alert_events(telemetry_conn: Any, machine_id: int, limit: int = 50) -> list[dict[str, Any]]:
+    ensure_telemetry_schema(telemetry_conn)
+    rows = telemetry_conn.execute(
+        "SELECT * FROM security_alert_events WHERE machine_id=%s ORDER BY id DESC LIMIT %s",
+        (int(machine_id), max(1, min(200, int(limit)))),
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def acknowledge_security_alert_event(
+    telemetry_conn: Any, event_id: int, *, acknowledgement: str, actor_username: str
+) -> bool:
+    """Acknowledge exactly one security event; later events remain independently alertable."""
+    value = str(acknowledgement or "").strip().lower()
+    if value not in {"confirmed", "acknowledged", "resolved"}:
+        raise ValueError("Ação inválida para reconhecimento do evento de segurança.")
+    ensure_telemetry_schema(telemetry_conn)
+    cur = telemetry_conn.execute(
+        "UPDATE security_alert_events SET acknowledgement=%s, acknowledged_by=%s, acknowledged_at=%s, status=CASE WHEN %s='resolved' THEN 'OK' ELSE status END WHERE id=%s",
+        (value, str(actor_username or "")[:100], utc_now_iso(), value, int(event_id)),
+    )
+    if cur.rowcount > 0 and value == "resolved":
+        event = telemetry_conn.execute("SELECT machine_id FROM security_alert_events WHERE id=%s", (int(event_id),)).fetchone()
+        if event:
+            mid = int(event["machine_id"])
+            row = telemetry_conn.execute("SELECT payload_json FROM telemetry_latest WHERE machine_id=%s", (mid,)).fetchone()
+            if row:
+                try:
+                    payload = json.loads(row["payload_json"] or "{}")
+                except (TypeError, json.JSONDecodeError):
+                    payload = {}
+                plugins = payload.get("local_plugins") if isinstance(payload, dict) else None
+                if isinstance(plugins, list):
+                    for plugin in plugins:
+                        if isinstance(plugin, dict) and str(plugin.get("name") or "").casefold() == "synapse: security logs":
+                            plugin["status"] = "OK"
+                            plugin["summary"] = f"Evento de segurança resolvido por {actor_username or 'usuário'}. Novas ocorrências serão registradas separadamente."
+                    telemetry_conn.execute("UPDATE telemetry_latest SET payload_json=%s WHERE machine_id=%s", (json.dumps(payload, ensure_ascii=False, separators=(",", ":")), mid))
+            telemetry_conn.execute("UPDATE monitoring_service_latest SET status='OK',updated_at=%s WHERE machine_id=%s AND lower(service_name)=lower(%s)", (utc_now_iso(), mid, "Synapse: Security Logs"))
+    return cur.rowcount > 0
+
+
+MACHINE_DASHBOARD_FIELDS = (
+    "status", "cpu", "ram", "disk", "uptime", "load", "network", "tcp",
+    "services", "processes", "swap",
+)
+MACHINE_DASHBOARD_DEFAULT_FIELDS = ("status", "cpu", "ram", "disk", "uptime", "network", "tcp")
+
+
+def get_machine_dashboard_preferences(telemetry_conn: Any, machine_id: int) -> list[str] | None:
+    row = telemetry_conn.execute(
+        "SELECT visible_fields_json FROM machine_dashboard_preferences WHERE machine_id=%s",
+        (int(machine_id),),
+    ).fetchone()
+    if not row:
+        return None
+    try:
+        fields = json.loads(row["visible_fields_json"] or "[]")
+    except (TypeError, ValueError, KeyError):
+        fields = []
+    return [field for field in fields if field in MACHINE_DASHBOARD_FIELDS] if isinstance(fields, list) else []
+
+
+def save_machine_dashboard_preferences(
+    telemetry_conn: Any, machine_id: int, visible_fields: list[str]
+) -> None:
+    safe_fields = list(dict.fromkeys(field for field in visible_fields if field in MACHINE_DASHBOARD_FIELDS))
+    telemetry_conn.execute(
+        """INSERT INTO machine_dashboard_preferences(machine_id, visible_fields_json, updated_at)
+        VALUES(%s,%s,%s) ON CONFLICT(machine_id) DO UPDATE SET
+        visible_fields_json=excluded.visible_fields_json, updated_at=excluded.updated_at""",
+        (int(machine_id), json.dumps(safe_fields, separators=(",", ":")), datetime.now(timezone.utc).isoformat()),
+    )
+
+
+SNMP_DEVICE_TYPES = ("machine", "switch", "wifi_router", "router", "printer", "other")
+SNMP_DASHBOARD_FIELDS = (
+    "status", "sys_name", "sys_descr", "sys_uptime", "cpu_percent", "ram_percent",
+    "interfaces_summary", "interfaces_table", "extra_oids",
+)
+SNMP_DEVICE_DASHBOARD_PRESETS = {
+    "machine": ("status", "cpu_percent", "ram_percent", "sys_uptime", "interfaces_summary", "interfaces_table"),
+    "switch": ("status", "sys_name", "sys_uptime", "cpu_percent", "interfaces_summary", "interfaces_table"),
+    "wifi_router": ("status", "sys_name", "sys_uptime", "cpu_percent", "ram_percent", "interfaces_summary", "interfaces_table", "extra_oids"),
+    "router": ("status", "sys_name", "sys_uptime", "cpu_percent", "ram_percent", "interfaces_summary", "interfaces_table"),
+    "printer": ("status", "sys_name", "sys_descr", "sys_uptime", "extra_oids"),
+    "other": ("status", "sys_name", "sys_uptime", "interfaces_summary", "interfaces_table", "extra_oids"),
+}
+
+
+def get_snmp_dashboard_preferences(
+    telemetry_conn: Any, client_id: int, collector_machine_id: int, target_name: str
+) -> dict[str, Any] | None:
+    row = telemetry_conn.execute(
+        "SELECT device_type, visible_fields_json FROM snmp_dashboard_preferences WHERE client_id=%s AND collector_machine_id=%s AND target_name=%s",
+        (int(client_id), int(collector_machine_id), str(target_name)[:100]),
+    ).fetchone()
+    if not row:
+        return None
+    try:
+        fields = json.loads(row["visible_fields_json"] or "[]")
+    except (TypeError, ValueError, KeyError):
+        fields = []
+    return {
+        "device_type": row["device_type"] if row["device_type"] in SNMP_DEVICE_TYPES else "other",
+        "visible_fields": [field for field in fields if field in SNMP_DASHBOARD_FIELDS] if isinstance(fields, list) else [],
+    }
+
+
+def save_snmp_dashboard_preferences(
+    telemetry_conn: Any,
+    client_id: int,
+    collector_machine_id: int,
+    target_name: str,
+    device_type: str,
+    visible_fields: list[str],
+) -> None:
+    safe_type = device_type if device_type in SNMP_DEVICE_TYPES else "other"
+    safe_fields = [field for field in visible_fields if field in SNMP_DASHBOARD_FIELDS]
+    telemetry_conn.execute(
+        """
+        INSERT INTO snmp_dashboard_preferences(client_id, collector_machine_id, target_name, device_type, visible_fields_json, updated_at)
+        VALUES(%s,%s,%s,%s,%s,%s)
+        ON CONFLICT(collector_machine_id, target_name) DO UPDATE SET
+            client_id=excluded.client_id,
+            device_type=excluded.device_type,
+            visible_fields_json=excluded.visible_fields_json,
+            updated_at=excluded.updated_at
+        """,
+        (int(client_id), int(collector_machine_id), str(target_name)[:100], safe_type,
+         json.dumps(safe_fields, separators=(",", ":")), datetime.now(timezone.utc).isoformat()),
+    )
+
+
+def normalize_snmp_monitoring_policy(raw: dict[str, Any] | str | None) -> dict[str, Any]:
+    """Validate per-target SNMP item enablement and numeric thresholds."""
+    data: Any = raw
+    if isinstance(raw, str):
+        try:
+            data = json.loads(raw or "{}")
+        except (TypeError, ValueError):
+            data = {}
+    if not isinstance(data, dict):
+        data = {}
+    raw_items = data.get("items") if isinstance(data.get("items"), dict) else {}
+    items: dict[str, dict[str, Any]] = {}
+    for raw_key, raw_value in list(raw_items.items())[:512]:
+        key = str(raw_key or "").strip()[:300]
+        if not key or not isinstance(raw_value, dict):
+            continue
+        entry: dict[str, Any] = {"enabled": bool(raw_value.get("enabled", True))}
+        try:
+            warn = float(raw_value["warn"]) if raw_value.get("warn") is not None else None
+            crit = float(raw_value["crit"]) if raw_value.get("crit") is not None else None
+            if warn is not None and (not math.isfinite(warn) or warn < 0 or warn > 1e15):
+                warn = None
+            if crit is not None and (not math.isfinite(crit) or crit < 0 or crit > 1e15):
+                crit = None
+            if warn is not None and crit is not None and warn >= crit:
+                warn = crit = None
+            if warn is not None:
+                entry["warn"] = warn
+            if crit is not None:
+                entry["crit"] = crit
+        except (TypeError, ValueError, OverflowError):
+            pass
+        items[key] = entry
+    return {"items": items}
+
+
+def snmp_enabled_monitoring_items(result: dict[str, Any], raw_policy: dict[str, Any] | str | None) -> list[dict[str, str]]:
+    """List countable SNMP item states, excluding every administratively disabled item."""
+    rules = normalize_snmp_monitoring_policy(raw_policy)["items"]
+    rank = {"OK": 0, "WARN": 1, "CRIT": 2}
+    output: list[dict[str, str]] = []
+
+    def add(key: str, label: str, raw_state: Any, cause: str = "") -> None:
+        if rules.get(key, {}).get("enabled", True) is False:
+            return
+        state = str(raw_state or "UNKNOWN").strip().upper()
+        if state in {"UP", "ONLINE", "RUNNING", "ACTIVE", "1"}:
+            state = "OK"
+        elif state in {"DOWN", "FAILED", "ERROR", "2", "0"}:
+            state = "CRIT"
+        elif state not in ("OK", "WARN", "CRIT"):
+            state = "UNKNOWN"
+        output.append({"key": key, "label": label, "status": state, "cause": str(cause or "")[:500]})
+
+    target_name = str(result.get("name") or result.get("target_name") or "Alvo SNMP")
+    add("snmp_metric:status", f"Estado do alvo SNMP · {target_name}", result.get("status"), result.get("error") or result.get("error_message") or "")
+
+    def numeric_item(key: str, label: str, value: Any, cause_prefix: str, fallback_key: str | None = None) -> None:
+        own_rule = rules.get(key, {})
+        parent_rule = rules.get(fallback_key, {}) if fallback_key else {}
+        if value is None or own_rule.get("enabled", True) is False or parent_rule.get("enabled", True) is False:
+            return
+        try:
+            number = float(value)
+            if not math.isfinite(number):
+                return
+        except (TypeError, ValueError, OverflowError):
+            return
+        rule = {**parent_rule, **own_rule}
+        status = "CRIT" if rule.get("crit") is not None and number >= float(rule["crit"]) else (
+            "WARN" if rule.get("warn") is not None and number >= float(rule["warn"]) else "OK"
+        )
+        add(key, label, status, f"{cause_prefix}: {number:g}.")
+
+    numeric_item("snmp_metric:cpu_percent", "CPU SNMP", result.get("cpu_percent"), "CPU SNMP")
+    numeric_item("snmp_metric:ram_percent", "RAM SNMP", result.get("ram_percent"), "RAM SNMP")
+    numeric_item("snmp_metric:sys_uptime_seconds", "Uptime SNMP", result.get("sys_uptime_seconds"), "Uptime em segundos")
+
+    interfaces = result.get("interfaces") if isinstance(result.get("interfaces"), list) else []
+    enabled_down = 0
+    enabled_interface_count = 0
+    for iface in interfaces[:256]:
+        if not isinstance(iface, dict):
+            continue
+        name = str(iface.get("name") or iface.get("if_name") or iface.get("if_descr") or f"if{iface.get('index') or ''}").strip()
+        if not name:
+            continue
+        status_key = f"snmp_interface:{name}|status"
+        oper = str(iface.get("status") or iface.get("oper_status") or iface.get("admin_status") or "UNKNOWN").strip()
+        if rules.get(status_key, {}).get("enabled", True):
+            enabled_interface_count += 1
+            if oper.casefold() not in ("up", "1", "running", "ok", "active"):
+                enabled_down += 1
+            add(status_key, f"Interface · {name}", oper, f"Estado operacional: {oper}")
+        for suffix, value_key, octets_key in (("in_mb", "in_mb", "in_octets"), ("out_mb", "out_mb", "out_octets")):
+            value = iface.get(value_key)
+            if value is None and iface.get(octets_key) is not None:
+                try:
+                    value = float(iface[octets_key]) / (1024 * 1024)
+                except (TypeError, ValueError, OverflowError):
+                    value = None
+            numeric_item(f"snmp_interface:{name}|{suffix}", f"Interface · {name} · {'RX' if suffix == 'in_mb' else 'TX'}", value, suffix.upper())
+
+    for key, label, raw_count in (
+        ("snmp_metric:interfaces_up", "Interfaces SNMP UP", result.get("interfaces_up")),
+        ("snmp_metric:interfaces_down", "Interfaces SNMP DOWN", result.get("interfaces_down")),
+    ):
+        if raw_count is None:
+            continue
+        if key.endswith("interfaces_up") and interfaces:
+            count = enabled_interface_count
+        elif key.endswith("interfaces_down") and interfaces:
+            count = enabled_down
+        else:
+            try:
+                count = max(0, int(raw_count or 0))
+            except (TypeError, ValueError, OverflowError):
+                continue
+        rule = rules.get(key, {})
+        status = "CRIT" if rule.get("crit") is not None and count >= float(rule["crit"]) else (
+            "WARN" if rule.get("warn") is not None and count >= float(rule["warn"]) else "OK"
+        )
+        add(key, label, status, f"Contagem: {count}.")
+
+    extras = result.get("extra_oids") if isinstance(result.get("extra_oids"), dict) else {}
+    for label, raw in list(extras.items())[:512]:
+        values = raw.get("values") if isinstance(raw, dict) and isinstance(raw.get("values"), dict) else None
+        if values is not None:
+            for suffix, value in list(values.items())[:64]:
+                numeric_item(f"snmp_oid:{label}::{suffix}", f"SNMP OID · {label} · {suffix}", value, "Valor", fallback_key=f"snmp_oid:{label}")
+        else:
+            value = raw.get("value") if isinstance(raw, dict) else raw
+            numeric_item(f"snmp_oid:{label}", f"SNMP OID · {label}", value, "Valor")
+    return output
+
+
+def evaluate_snmp_target_policy(result: dict[str, Any], raw_policy: dict[str, Any] | str | None) -> dict[str, Any]:
+    """Apply server-side item enablement/thresholds without trusting agent policy fields."""
+    target = dict(result)
+    policy = normalize_snmp_monitoring_policy(raw_policy)
+    item_rules = policy["items"]
+    severity = {"OK": 0, "WARN": 1, "CRIT": 2}
+    base_status = str(target.get("status") or "OK").upper()
+    if base_status not in severity:
+        base_status = "WARN"
+    state = base_status if item_rules.get("snmp_metric:status", {}).get("enabled", True) else "OK"
+    messages = [str(target.get("error") or "")[:300]] if state != "OK" and target.get("error") else []
+
+    def check_numeric(key: str, value: Any, label: str, fallback_key: str | None = None) -> None:
+        nonlocal state
+        fallback_rule = item_rules.get(fallback_key, {}) if fallback_key else {}
+        if fallback_rule.get("enabled") is False:
+            return
+        rule = dict(fallback_rule)
+        rule.update(item_rules.get(key, {}))
+        if not rule.get("enabled", True) or value is None:
+            return
+        try:
+            number = float(value)
+        except (TypeError, ValueError, OverflowError):
+            return
+        if not math.isfinite(number):
+            return
+        level = "CRIT" if rule.get("crit") is not None and number >= float(rule["crit"]) else (
+            "WARN" if rule.get("warn") is not None and number >= float(rule["warn"]) else "OK"
+        )
+        if severity[level] > severity[state]:
+            state = level
+        if level != "OK":
+            limit = rule.get("crit") if level == "CRIT" else rule.get("warn")
+            messages.append(f"{label}: {number:g} (limiar {limit:g})")
+
+    check_numeric("snmp_metric:cpu_percent", target.get("cpu_percent"), "CPU SNMP")
+    check_numeric("snmp_metric:ram_percent", target.get("ram_percent"), "RAM SNMP")
+    interfaces = target.get("interfaces") if isinstance(target.get("interfaces"), list) else []
+    enabled_interface_count = 0
+    enabled_interfaces_down = 0
+    for iface in interfaces[:256]:
+        if not isinstance(iface, dict):
+            continue
+        if_name = str(iface.get("name") or f"if{iface.get('index') or ''}").strip()
+        if not if_name:
+            continue
+        key = f"snmp_interface:{if_name}|status"
+        if item_rules.get(key, {}).get("enabled", True):
+            enabled_interface_count += 1
+            oper = str(iface.get("oper_status") or "unknown").casefold()
+            if oper not in ("up", "1", "running"):
+                enabled_interfaces_down += 1
+                if severity["CRIT"] > severity[state]:
+                    state = "CRIT"
+                messages.append(f"Interface {if_name}: {oper or 'indisponível'}")
+        check_numeric(f"snmp_interface:{if_name}|in_mb", iface.get("in_mb"), f"Interface {if_name} RX")
+        check_numeric(f"snmp_interface:{if_name}|out_mb", iface.get("out_mb"), f"Interface {if_name} TX")
+    # Do not let an aggregate include interfaces that the administrator has
+    # explicitly disabled. The aggregate rule remains independently switchable.
+    down_value = enabled_interfaces_down if interfaces else target.get("interfaces_down")
+    up_value = enabled_interface_count if interfaces else target.get("interfaces_up")
+    check_numeric("snmp_metric:interfaces_up", up_value, "Interfaces SNMP UP")
+    check_numeric("snmp_metric:interfaces_down", down_value, "Interfaces SNMP DOWN")
+    extras = target.get("extra_oids") if isinstance(target.get("extra_oids"), dict) else {}
+    for label, raw in list(extras.items())[:512]:
+        if isinstance(raw, dict) and isinstance(raw.get("values"), dict):
+            for suffix, value in list(raw["values"].items())[:64]:
+                check_numeric(
+                    f"snmp_oid:{label}::{suffix}", value,
+                    f"SNMP {label}[{suffix}]", fallback_key=f"snmp_oid:{label}",
+                )
+        else:
+            value = raw.get("value") if isinstance(raw, dict) else raw
+            check_numeric(f"snmp_oid:{label}", value, f"SNMP {label}")
+    target["status"] = state
+    target["error"] = "; ".join(dict.fromkeys(message for message in messages if message))[:400]
+    return target
 
 
 def encrypt_snmp_targets(fernet: Fernet, targets: list[dict[str, Any]]) -> bytes:
@@ -589,7 +1333,9 @@ def encrypt_snmp_targets(fernet: Fernet, targets: list[dict[str, Any]]) -> bytes
             "host": host,
             "port": max(1, min(65535, int(item.get("port") or 161))),
             "version": version,
-            "community": str(item.get("community", "") or "").strip()[:128] if version in ("v1", "v2c") else "",
+            # Preserve this optional value encrypted for administrative editing.
+            # SNMPv3 does not consume it; it is stripped before the agent policy is sent.
+            "community": str(item.get("community", "") or "").strip()[:128],
             "v3_username": str(item.get("v3_username", "") or "").strip()[:128] if version == "v3" else "",
             "v3_security_level": sec_level if version == "v3" else "",
             "v3_auth_protocol": auth_proto if version == "v3" and sec_level != "noAuthNoPriv" else "",
@@ -599,6 +1345,7 @@ def encrypt_snmp_targets(fernet: Fernet, targets: list[dict[str, Any]]) -> bytes
             "extra_oids": item.get("extra_oids") if isinstance(item.get("extra_oids"), dict) else {},
             "mib_profile_ids": sorted({int(pid) for pid in (item.get("mib_profile_ids") or []) if str(pid).isdigit()}),
             "target_machine_id": int(item["target_machine_id"]) if item.get("target_machine_id") not in (None, "", 0) else None,
+            "monitoring_policy": normalize_snmp_monitoring_policy(item.get("monitoring_policy")),
         }
         cleaned.append(entry)
     return fernet.encrypt(json.dumps(cleaned, separators=(",", ":")).encode("utf-8"))
@@ -612,6 +1359,21 @@ def decrypt_snmp_targets(fernet: Fernet, blob: bytes | None) -> list[dict[str, A
         return data if isinstance(data, list) else []
     except Exception:
         return []
+
+
+def sanitize_snmp_targets_for_agent(targets: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Avoid transmitting the administrative community field on SNMPv3 targets."""
+    sanitized: list[dict[str, Any]] = []
+    for target in targets:
+        if not isinstance(target, dict):
+            continue
+        item = dict(target)
+        # This policy is server-side only; the agent always returns raw SNMP observations.
+        item.pop("monitoring_policy", None)
+        if str(item.get("version") or "").strip().lower() == "v3":
+            item["community"] = ""
+        sanitized.append(item)
+    return sanitized
 
 
 def normalize_monitoring_rules(raw: dict[str, Any] | str | None) -> dict[str, Any]:
@@ -709,6 +1471,46 @@ def normalize_monitoring_rules(raw: dict[str, Any] | str | None) -> dict[str, An
         "snmp_target_name": str(raw_tl.get("snmp_target_name", "") or "").strip()[:100],
         "label": str(raw_tl.get("label", "") or "").strip()[:160],
     }
+    traffic_light_items: list[dict[str, str]] = []
+    seen_tl_items: set[tuple[str, str, str]] = set()
+    for raw_item in (data.get("traffic_light_items") or [])[:3]:
+        if not isinstance(raw_item, dict):
+            continue
+        item_kind = str(raw_item.get("source_kind", "") or "").strip()
+        if item_kind not in ("system_metric", "disk", "service", "process", "net_interface", "local_plugin", "local_plugin_metric", "snmp_metric", "snmp_interface", "snmp_oid"):
+            continue
+        item = {
+            "source_kind": item_kind,
+            "source_key": str(raw_item.get("source_key", "") or "").strip()[:160],
+            "snmp_target_name": str(raw_item.get("snmp_target_name", "") or "").strip()[:100],
+            "label": str(raw_item.get("label", "") or "").strip()[:160],
+        }
+        identity = (item["source_kind"], item["source_key"], item["snmp_target_name"])
+        if identity in seen_tl_items or not item["source_key"]:
+            continue
+        seen_tl_items.add(identity)
+        traffic_light_items.append(item)
+
+    raw_rest = data.get("rest_api_checks") if isinstance(data.get("rest_api_checks"), list) else []
+    rest_enabled = {
+        str(item.get("name") or "").casefold(): bool(item.get("enabled", True))
+        for item in raw_rest if isinstance(item, dict)
+    }
+    rest_api_checks: list[dict[str, Any]] = []
+    for api_check in normalize_rest_api_checks(data.get("rest_api_checks")):
+        api_check["enabled"] = rest_enabled.get(str(api_check.get("name") or "").casefold(), True)
+        rest_api_checks.append(api_check)
+
+    disabled_plugin_names: list[str] = []
+    seen_disabled_plugins: set[str] = set()
+    raw_disabled_plugins = data.get("disabled_plugin_names")
+    if isinstance(raw_disabled_plugins, list):
+        for raw_name in raw_disabled_plugins[:128]:
+            name = " ".join(str(raw_name or "").split())[:120]
+            key = name.casefold()
+            if name and key not in seen_disabled_plugins:
+                disabled_plugin_names.append(name)
+                seen_disabled_plugins.add(key)
 
     return {
         "metrics": metrics,
@@ -717,6 +1519,9 @@ def normalize_monitoring_rules(raw: dict[str, Any] | str | None) -> dict[str, An
         "process_rules": process_rules,
         "critical_disk_mount": critical_disk_mount,
         "traffic_light_item": traffic_light_item,
+        "traffic_light_items": traffic_light_items,
+        "rest_api_checks": rest_api_checks,
+        "disabled_plugin_names": disabled_plugin_names,
     }
 
 
@@ -771,7 +1576,8 @@ def resolve_critical_disk(
                 payload = {}
         elif isinstance(latest.get("disks"), list):
             payload = latest
-    disks = [d for d in (payload.get("disks") or []) if isinstance(d, dict)]
+    disabled = {str(r.get("mountpoint") or "").casefold() for r in rules["disk_rules"] if not r.get("enabled", True)}
+    disks = [d for d in (payload.get("disks") or []) if isinstance(d, dict) and str(d.get("mountpoint") or d.get("device") or "").casefold() not in disabled]
 
     chosen: dict[str, Any] | None = None
     is_configured = False
@@ -799,7 +1605,7 @@ def resolve_critical_disk(
         chosen = max(disks, key=lambda d: float(d.get("percent") or 0.0))
 
     if chosen is not None:
-        mp = str(chosen.get("mountpoint") or chosen.get("device") or "?").strip()
+        mp = str(chosen.get("mountpoint") or chosen.get("device") or "%s").strip()
         dev = str(chosen.get("device") or "").strip()
         pct = round(float(chosen.get("percent") or 0.0), 1)
         used_b = int(chosen.get("used_bytes") or 0)
@@ -828,16 +1634,17 @@ def resolve_critical_disk(
 
 
 def update_machine_monitoring_preferences(
-    conn: sqlite3.Connection,
+    conn: Any,
     machine_id: int,
     *,
     critical_disk_mount: str | None = None,
     traffic_light_item: dict[str, Any] | None = None,
+    traffic_light_items: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Update per-machine UI/monitoring preferences inside monitoring_rules_json without touching keys."""
     ensure_monitoring_schema(conn)
     row = conn.execute(
-        "SELECT monitoring_rules_json FROM agent_registrations WHERE machine_id=?",
+        "SELECT monitoring_rules_json FROM agent_registrations WHERE machine_id=%s",
         (int(machine_id),),
     ).fetchone()
     if not row:
@@ -847,16 +1654,18 @@ def update_machine_monitoring_preferences(
         rules["critical_disk_mount"] = str(critical_disk_mount).strip()[:160]
     if traffic_light_item is not None:
         rules["traffic_light_item"] = traffic_light_item
+    if traffic_light_items is not None:
+        rules["traffic_light_items"] = traffic_light_items[:3]
     rules = normalize_monitoring_rules(rules)
     conn.execute(
-        "UPDATE agent_registrations SET monitoring_rules_json=?, updated_at=? WHERE machine_id=?",
+        "UPDATE agent_registrations SET monitoring_rules_json=%s, updated_at=%s WHERE machine_id=%s",
         (json.dumps(rules, separators=(",", ":")), utc_now_iso(), int(machine_id)),
     )
     return rules
 
 
 def provision_agent_registration(
-    conn: sqlite3.Connection,
+    conn: Any,
     machine_id: int,
     *,
     interval_seconds: int = DEFAULT_INTERVAL_SECONDS,
@@ -872,13 +1681,13 @@ def provision_agent_registration(
     """Create an agent registration for a machine and return a one-time enrollment token."""
     ensure_monitoring_schema(conn)
     machine = conn.execute(
-        "SELECT id, client_id, name FROM machines WHERE id=?",
+        "SELECT id, client_id, name FROM app.machines WHERE id=%s",
         (int(machine_id),),
     ).fetchone()
     if not machine:
         raise ValueError("Máquina não encontrada.")
     existing = conn.execute(
-        "SELECT * FROM agent_registrations WHERE machine_id=?",
+        "SELECT * FROM agent_registrations WHERE machine_id=%s",
         (int(machine_id),),
     ).fetchone()
     if existing:
@@ -890,8 +1699,8 @@ def provision_agent_registration(
         datetime.now(timezone.utc) + timedelta(hours=max(1, min(168, int(token_ttl_hours))))
     ).strftime("%Y-%m-%dT%H:%M:%SZ")
     agent_uuid = str(uuid.uuid4())
-    interval_clean = max(15, min(3600, int(interval_seconds)))
-    offline_clean = max(interval_clean * 2, min(86400, int(offline_after_seconds)))
+    interval_clean = max(60, min(3600, int(interval_seconds)))
+    offline_clean = max(60, min(86400, int(offline_after_seconds)))
     thresholds_clean = normalize_thresholds(thresholds)
     services_clean = sorted({str(s).strip() for s in (monitored_services or []) if str(s).strip()})
     processes_clean = sorted({str(p).strip() for p in (monitored_processes or []) if str(p).strip()})
@@ -905,7 +1714,7 @@ def provision_agent_registration(
             interval_seconds, offline_after_seconds, thresholds_json,
             monitored_services_json, monitored_processes_json,
             snmp_enabled, snmp_targets_encrypted, created_at, updated_at
-        ) VALUES (?,?,?,'pending_enrollment',1,?,?,?,?,?,?,?,?,?,?,?)
+        ) VALUES (%s,%s,%s,'pending_enrollment',1,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
         """,
         (
             int(machine["id"]),
@@ -924,7 +1733,7 @@ def provision_agent_registration(
             stamp,
         ),
     )
-    conn.execute("UPDATE machines SET monitoring_mode='agent', snmp_collector_machine_id=NULL WHERE id=?", (int(machine["id"]),))
+    conn.execute("UPDATE app.machines SET monitoring_mode='agent', snmp_collector_machine_id=NULL, snmp_config_encrypted=NULL WHERE id=%s", (int(machine["id"]),))
     return {
         "machine_id": int(machine["id"]),
         "client_id": int(machine["client_id"]),
@@ -936,7 +1745,7 @@ def provision_agent_registration(
 
 
 def update_agent_policy(
-    conn: sqlite3.Connection,
+    conn: Any,
     machine_id: int,
     *,
     interval_seconds: int,
@@ -951,17 +1760,17 @@ def update_agent_policy(
 ) -> None:
     """Update monitoring thresholds, services, processes and SNMP targets without changing keys."""
     ensure_monitoring_schema(conn)
-    interval_clean = max(15, min(3600, int(interval_seconds)))
-    offline_clean = max(interval_clean * 2, min(86400, int(offline_after_seconds)))
+    interval_clean = max(60, min(3600, int(interval_seconds)))
+    offline_clean = max(60, min(86400, int(offline_after_seconds)))
     thresholds_clean = normalize_thresholds(thresholds)
     services_clean = sorted({str(s).strip() for s in monitored_services if str(s).strip()})
     processes_clean = sorted({str(p).strip() for p in monitored_processes if str(p).strip()})
     snmp_blob = encrypt_snmp_targets(fernet, snmp_targets) if snmp_targets else None
     if monitoring_rules is not None:
-        # Preserve per-machine UI preferences (critical_disk_mount, traffic_light_item)
+        # Preserve per-machine UI preferences (critical_disk_mount and traffic lights)
         # unless explicitly passed in monitoring_rules.
         existing_row = conn.execute(
-            "SELECT monitoring_rules_json FROM agent_registrations WHERE machine_id=?",
+            "SELECT monitoring_rules_json FROM agent_registrations WHERE machine_id=%s",
             (int(machine_id),),
         ).fetchone()
         existing_rules = normalize_monitoring_rules(existing_row["monitoring_rules_json"] if existing_row else "{}")
@@ -970,6 +1779,8 @@ def update_agent_policy(
             merged_input["critical_disk_mount"] = existing_rules["critical_disk_mount"]
         if "traffic_light_item" not in merged_input and existing_rules.get("traffic_light_item"):
             merged_input["traffic_light_item"] = existing_rules["traffic_light_item"]
+        if "traffic_light_items" not in merged_input and existing_rules.get("traffic_light_items"):
+            merged_input["traffic_light_items"] = existing_rules["traffic_light_items"]
         rules_norm = normalize_monitoring_rules(merged_input)
         for sr in rules_norm["service_rules"]:
             if sr["enabled"] and sr["name"] not in services_clean:
@@ -982,10 +1793,10 @@ def update_agent_policy(
         cur = conn.execute(
             """
             UPDATE agent_registrations
-            SET interval_seconds=?, offline_after_seconds=?, thresholds_json=?,
-                monitored_services_json=?, monitored_processes_json=?,
-                snmp_enabled=?, snmp_targets_encrypted=?, monitoring_rules_json=?, updated_at=?
-            WHERE machine_id=?
+            SET interval_seconds=%s, offline_after_seconds=%s, thresholds_json=%s,
+                monitored_services_json=%s, monitored_processes_json=%s,
+                snmp_enabled=%s, snmp_targets_encrypted=%s, monitoring_rules_json=%s, updated_at=%s
+            WHERE machine_id=%s
             """,
             (
                 interval_clean,
@@ -1004,10 +1815,10 @@ def update_agent_policy(
         cur = conn.execute(
             """
             UPDATE agent_registrations
-            SET interval_seconds=?, offline_after_seconds=?, thresholds_json=?,
-                monitored_services_json=?, monitored_processes_json=?,
-                snmp_enabled=?, snmp_targets_encrypted=?, updated_at=?
-            WHERE machine_id=?
+            SET interval_seconds=%s, offline_after_seconds=%s, thresholds_json=%s,
+                monitored_services_json=%s, monitored_processes_json=%s,
+                snmp_enabled=%s, snmp_targets_encrypted=%s, updated_at=%s
+            WHERE machine_id=%s
             """,
             (
                 interval_clean,
@@ -1023,36 +1834,241 @@ def update_agent_policy(
         )
     if cur.rowcount == 0:
         raise ValueError("Registro de agente não encontrado para esta máquina.")
+    if not snmp_enabled:
+        _unmonitor_snmp_dependents(conn, int(machine_id))
+
+
+def _unmonitor_snmp_dependents(conn: Any, collector_machine_id: int) -> int:
+    """Clear active SNMP configuration without deleting machines or telemetry history."""
+    cur = conn.execute(
+        "UPDATE app.machines SET monitoring_mode='none', snmp_collector_machine_id=NULL, "
+        "snmp_config_encrypted=NULL WHERE monitoring_mode='snmp' AND snmp_collector_machine_id=%s",
+        (int(collector_machine_id),),
+    )
+    return int(cur.rowcount or 0)
+
+
+def deactivate_orphan_snmp_targets(
+    conn: Any, *, allowed_client_ids: list[int] | None = None
+) -> int:
+    """Deactivate SNMP configurations with no valid same-client enabled collector.
+
+    This only clears monitoring fields on machine inventory rows. It does not
+    delete machines, collectors, or any telemetry/history records.
+    """
+    ensure_monitoring_schema(conn)
+    query = """
+        UPDATE app.machines
+        SET monitoring_mode='none', snmp_collector_machine_id=NULL, snmp_config_encrypted=NULL
+        WHERE monitoring_mode='snmp' AND (
+            snmp_collector_machine_id IS NULL OR snmp_config_encrypted IS NULL OR NOT EXISTS (
+                SELECT 1 FROM agent_registrations cr
+                WHERE cr.machine_id=app.machines.snmp_collector_machine_id
+                  AND cr.client_id=app.machines.client_id
+                  AND cr.snmp_enabled=1
+                  AND cr.status IN ('active','pending_enrollment')
+            )
+        )
+    """
+    params: list[int] = []
+    if allowed_client_ids is not None:
+        ids = sorted({int(cid) for cid in allowed_client_ids})
+        if not ids:
+            return 0
+        query += " AND client_id IN (" + ",".join("%s" for _ in ids) + ")"
+        params.extend(ids)
+    return int(conn.execute(query, params).rowcount or 0)
+
+
+def list_machines_requiring_agent_pairing(
+    conn: Any,
+    *,
+    allowed_client_ids: list[int] | None = None,
+) -> list[dict[str, Any]]:
+    """List unmonitored inventory plus flagged-but-broken agent/SNMP configurations."""
+    ensure_monitoring_schema(conn)
+    # Expirations use normalized UTC ISO-8601 strings (YYYY-MM-DDTHH:MM:SSZ),
+    # whose lexical ordering matches chronological ordering in PostgreSQL and
+    # PostgreSQL. This avoids database-specific date functions.
+    now_iso = utc_now_iso()
+    query = """
+        SELECT m.id, m.name, m.client_machine_number, m.client_id,
+               COALESCE(NULLIF(c.company,''), c.name) AS client_label,
+               COALESCE(m.monitoring_mode,'none') AS monitoring_mode,
+               ar.id AS agent_registration_id, ar.status AS agent_status,
+               ar.enrollment_expires_at, m.ip_address,
+               m.snmp_collector_machine_id, m.snmp_config_encrypted,
+               CASE
+                 WHEN COALESCE(m.monitoring_mode,'none')='agent' AND ar.id IS NULL THEN 'Agente sem registro'
+                 WHEN COALESCE(m.monitoring_mode,'none')='agent' AND ar.status='revoked' THEN 'Agente revogado'
+                 WHEN COALESCE(m.monitoring_mode,'none')='agent' AND ar.status='pending_enrollment'
+                      AND (ar.enrollment_expires_at='' OR ar.enrollment_expires_at < %s) THEN 'Convite expirado'
+                 WHEN COALESCE(m.monitoring_mode,'none')='snmp' THEN 'Configuração SNMP incompleta ou coletor inativo'
+                 ELSE 'Não monitorada'
+               END AS repair_reason
+        FROM app.machines m
+        JOIN app.clients c ON c.id = m.client_id
+        LEFT JOIN agent_registrations ar ON ar.machine_id = m.id
+        WHERE (
+          (COALESCE(m.monitoring_mode,'none')='none' AND ar.id IS NULL)
+          OR (COALESCE(m.monitoring_mode,'none')='agent' AND (
+                ar.id IS NULL OR ar.status='revoked'
+                OR (ar.status='pending_enrollment' AND (ar.enrollment_expires_at='' OR ar.enrollment_expires_at < %s))
+          ))
+          OR (COALESCE(m.monitoring_mode,'none')='snmp' AND (
+                m.snmp_collector_machine_id IS NULL OR m.snmp_config_encrypted IS NULL
+                OR NOT EXISTS (
+                    SELECT 1 FROM agent_registrations cr
+                    WHERE cr.machine_id=m.snmp_collector_machine_id AND cr.client_id=m.client_id
+                      AND cr.status IN ('active','pending_enrollment') AND cr.snmp_enabled=1
+                )
+          ))
+        )
+    """
+    params: list[Any] = [now_iso, now_iso]
+    if allowed_client_ids is not None:
+        client_ids = sorted({int(client_id) for client_id in allowed_client_ids})
+        if not client_ids:
+            return []
+        placeholders = ",".join("%s" for _ in client_ids)
+        query += f" AND m.client_id IN ({placeholders})"
+        params.extend(client_ids)
+    query += " ORDER BY client_label , m.name "
+    return [dict(row) for row in conn.execute(query, params).fetchall()]
+
+
+def scan_machines_with_monitoring_flags(
+    conn: Any, *, allowed_client_ids: list[int] | None = None
+) -> list[dict[str, Any]]:
+    """Find only explicitly flagged agent/SNMP machines lacking a functional monitoring path."""
+    candidates = list_machines_requiring_agent_pairing(conn, allowed_client_ids=allowed_client_ids)
+    return [row for row in candidates if row.get("monitoring_mode") in ("agent", "snmp")]
+
+
+def list_monitored_machines(
+    conn: Any,
+    *,
+    allowed_client_ids: list[int] | None = None,
+) -> list[dict[str, Any]]:
+    """List enrolled agent hosts and explicitly configured SNMP targets without deleting inventory rows."""
+    ensure_monitoring_schema(conn)
+    query = """
+        SELECT m.id AS machine_id, m.client_id, m.name AS machine_name,
+               m.client_machine_number, m.monitoring_mode,
+               COALESCE(m.monitoring_panels_visible, 1) AS monitoring_panels_visible,
+               m.snmp_collector_machine_id, COALESCE(NULLIF(c.company,''), c.name) AS client_label,
+               ar.status AS agent_status, ar.agent_version, ar.agent_os, ar.agent_arch,
+               ar.last_seen_at, ar.update_requested_version
+        FROM app.machines m
+        JOIN app.clients c ON c.id=m.client_id
+        LEFT JOIN agent_registrations ar ON ar.machine_id=m.id
+        WHERE m.monitoring_mode IN ('agent','snmp')
+    """
+    params: list[Any] = []
+    if allowed_client_ids is not None:
+        ids = sorted({int(client_id) for client_id in allowed_client_ids})
+        if not ids:
+            return []
+        query += " AND m.client_id IN (" + ",".join("%s" for _ in ids) + ")"
+        params.extend(ids)
+    query += " ORDER BY client_label , m.name "
+    return [dict(row) for row in conn.execute(query, params).fetchall()]
+
+
+def set_machine_monitoring_panels_visible(
+    conn: Any,
+    machine_id: int,
+    *,
+    visible: bool,
+) -> dict[str, Any]:
+    """Hide/show a monitored machine in monitoring panels without changing its collection configuration."""
+    ensure_monitoring_schema(conn)
+    cur = conn.execute(
+        "UPDATE app.machines SET monitoring_panels_visible=%s WHERE id=%s",
+        (int(bool(visible)), int(machine_id)),
+    )
+    if cur.rowcount != 1:
+        raise ValueError("Máquina não encontrada.")
+    return {"machine_id": int(machine_id), "monitoring_panels_visible": bool(visible)}
+
+
+def _agent_version_tuple(value: str) -> tuple[int, int, int] | None:
+    match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:[-+][A-Za-z0-9.-]+)?", str(value or "").strip())
+    return tuple(int(part) for part in match.groups()) if match else None
+
+
+def request_agent_update(
+    conn: Any,
+    machine_id: int,
+    *,
+    target_version: str,
+    actor_username: str,
+    now_dt: datetime | None = None,
+) -> dict[str, Any]:
+    """Queue a fixed signed release for an active agent that has checked in recently."""
+    ensure_monitoring_schema(conn)
+    target_version = str(target_version or "").strip()
+    target_tuple = _agent_version_tuple(target_version)
+    if target_tuple is None:
+        raise ValueError("Versão de atualização inválida.")
+    row = conn.execute(
+        "SELECT status, agent_version, last_seen_at, offline_after_seconds FROM agent_registrations WHERE machine_id=%s",
+        (int(machine_id),),
+    ).fetchone()
+    if not row or row["status"] != "active":
+        raise ValueError("Somente um agente ativo pode receber atualização.")
+    last_seen = parse_iso_utc(row["last_seen_at"])
+    ref = now_dt or datetime.now(timezone.utc)
+    if not last_seen or (ref - last_seen).total_seconds() > max(60, int(row["offline_after_seconds"] or DEFAULT_OFFLINE_AFTER_SECONDS)):
+        raise ValueError("O agente não está conectado recentemente; atualizações só podem ser solicitadas a agentes conectados.")
+    current_tuple = _agent_version_tuple(row["agent_version"])
+    if current_tuple is None:
+        raise ValueError("A versão atual do agente não é conhecida; atualize localmente antes de usar a atualização pelo painel.")
+    if target_tuple <= current_tuple:
+        raise ValueError("A versão disponível não é mais nova que a instalada.")
+    stamp = utc_now_iso()
+    conn.execute(
+        "UPDATE agent_registrations SET update_requested_version=%s, update_requested_at=%s, update_requested_by=%s, updated_at=%s WHERE machine_id=%s",
+        (target_version, stamp, str(actor_username or "admin")[:100], stamp, int(machine_id)),
+    )
+    return {"machine_id": int(machine_id), "current_version": str(row["agent_version"]), "target_version": target_version, "requested_at": stamp}
+
+
+def cancel_agent_update_request(conn: Any, machine_id: int) -> bool:
+    ensure_monitoring_schema(conn)
+    cur = conn.execute(
+        "UPDATE agent_registrations SET update_requested_version='', update_requested_at='', update_requested_by='', updated_at=%s WHERE machine_id=%s AND update_requested_version<>''",
+        (utc_now_iso(), int(machine_id)),
+    )
+    return cur.rowcount > 0
 
 
 def list_snmp_collector_agents(
-    conn: sqlite3.Connection,
+    conn: Any,
     *,
     client_id: int | None = None,
     exclude_machine_id: int | None = None,
 ) -> list[dict[str, Any]]:
     """List machines with an agent enabled as SNMP collector, including linked SNMP machine counts."""
     ensure_monitoring_schema(conn)
-    m_cols = {r[1] for r in conn.execute("PRAGMA table_info(machines)").fetchall()}
-    ip_expr = "m.ip_address" if "ip_address" in m_cols else "'' AS ip_address"
     query = f"""
         SELECT ar.machine_id, ar.client_id, ar.status, ar.agent_uuid, ar.last_seen_at,
-               m.name AS machine_name, m.client_machine_number, {ip_expr},
+               m.name AS machine_name, m.client_machine_number, m.ip_address,
                COALESCE(NULLIF(c.company,''), c.name) AS client_label,
-               (SELECT COUNT(*) FROM machines sm WHERE sm.monitoring_mode='snmp' AND sm.snmp_collector_machine_id=ar.machine_id) AS snmp_machines_count
+               (SELECT COUNT(*) FROM app.machines sm WHERE sm.monitoring_mode='snmp' AND sm.snmp_collector_machine_id=ar.machine_id) AS snmp_machines_count
         FROM agent_registrations ar
-        JOIN machines m ON m.id = ar.machine_id
-        JOIN clients c ON c.id = ar.client_id
+        JOIN app.machines m ON m.id = ar.machine_id
+        JOIN app.clients c ON c.id = ar.client_id
         WHERE ar.snmp_enabled = 1 AND ar.status <> 'revoked'
     """
     params: list[Any] = []
     if client_id is not None:
-        query += " AND ar.client_id = ?"
+        query += " AND ar.client_id = %s"
         params.append(int(client_id))
     if exclude_machine_id is not None:
-        query += " AND ar.machine_id <> ?"
+        query += " AND ar.machine_id <> %s"
         params.append(int(exclude_machine_id))
-    query += " ORDER BY client_label COLLATE NOCASE, m.name COLLATE NOCASE"
+    query += " ORDER BY client_label , m.name "
     return [dict(r) for r in conn.execute(query, params).fetchall()]
 
 
@@ -1062,7 +2078,7 @@ def decrypt_machine_snmp_config(fernet: Fernet, blob: bytes | None) -> dict[str,
 
 
 def configure_machine_monitoring(
-    conn: sqlite3.Connection,
+    conn: Any,
     machine_id: int,
     *,
     monitoring_mode: str,
@@ -1078,10 +2094,8 @@ def configure_machine_monitoring(
     mode = str(monitoring_mode or "none").strip().lower()
     if mode not in MONITORING_MODES:
         raise ValueError("Modo de monitoramento inválido. Use none, agent ou snmp.")
-    m_cols = {r[1] for r in conn.execute("PRAGMA table_info(machines)").fetchall()}
-    ip_expr = "ip_address" if "ip_address" in m_cols else "'' AS ip_address"
     machine = conn.execute(
-        f"SELECT id, client_id, name, {ip_expr} FROM machines WHERE id=?",
+        "SELECT id, client_id, name, ip_address FROM app.machines WHERE id=%s",
         (int(machine_id),),
     ).fetchone()
     if not machine:
@@ -1089,21 +2103,31 @@ def configure_machine_monitoring(
 
     result: dict[str, Any] = {"machine_id": int(machine_id), "monitoring_mode": mode}
     if mode == "none":
+        dependents = conn.execute(
+            "SELECT id FROM app.machines WHERE monitoring_mode='snmp' AND snmp_collector_machine_id=%s",
+            (int(machine_id),),
+        ).fetchall()
+        if dependents:
+            conn.execute(
+                "UPDATE app.machines SET monitoring_mode='none', snmp_collector_machine_id=NULL, snmp_config_encrypted=NULL WHERE monitoring_mode='snmp' AND snmp_collector_machine_id=%s",
+                (int(machine_id),),
+            )
         conn.execute(
-            "UPDATE machines SET monitoring_mode='none', snmp_collector_machine_id=NULL, snmp_config_encrypted=NULL WHERE id=?",
+            "UPDATE app.machines SET monitoring_mode='none', snmp_collector_machine_id=NULL, snmp_config_encrypted=NULL WHERE id=%s",
             (int(machine_id),),
         )
-        existing = conn.execute("SELECT id, status FROM agent_registrations WHERE machine_id=?", (int(machine_id),)).fetchone()
+        existing = conn.execute("SELECT id, status FROM agent_registrations WHERE machine_id=%s", (int(machine_id),)).fetchone()
         if existing and existing["status"] != "revoked":
             revoke_agent_keys(conn, int(machine_id), actor_username=actor_username or "system", reason="Monitoramento desativado no cadastro da máquina")
+        result["dependent_snmp_machines_unmonitored"] = len(dependents)
         return result
 
     if mode == "agent":
         conn.execute(
-            "UPDATE machines SET monitoring_mode='agent', snmp_collector_machine_id=NULL, snmp_config_encrypted=NULL WHERE id=?",
+            "UPDATE app.machines SET monitoring_mode='agent', snmp_collector_machine_id=NULL, snmp_config_encrypted=NULL WHERE id=%s",
             (int(machine_id),),
         )
-        existing = conn.execute("SELECT id FROM agent_registrations WHERE machine_id=?", (int(machine_id),)).fetchone()
+        existing = conn.execute("SELECT id FROM agent_registrations WHERE machine_id=%s", (int(machine_id),)).fetchone()
         if not existing:
             prov = provision_agent_registration(
                 conn,
@@ -1115,9 +2139,11 @@ def configure_machine_monitoring(
             result["provisioned"] = prov
         else:
             conn.execute(
-                "UPDATE agent_registrations SET snmp_enabled=?, updated_at=? WHERE machine_id=?",
+                "UPDATE agent_registrations SET snmp_enabled=%s, updated_at=%s WHERE machine_id=%s",
                 (int(bool(is_snmp_collector)), utc_now_iso(), int(machine_id)),
             )
+            if not is_snmp_collector:
+                _unmonitor_snmp_dependents(conn, int(machine_id))
         return result
 
     # mode == 'snmp'
@@ -1126,7 +2152,7 @@ def configure_machine_monitoring(
     if int(snmp_collector_machine_id) == int(machine_id):
         raise ValueError("Uma máquina monitorada apenas por SNMP não pode ser coletor de si mesma.")
     collector = conn.execute(
-        "SELECT machine_id, client_id, snmp_enabled, status FROM agent_registrations WHERE machine_id=?",
+        "SELECT machine_id, client_id, snmp_enabled, status FROM agent_registrations WHERE machine_id=%s",
         (int(snmp_collector_machine_id),),
     ).fetchone()
     if not collector or not collector["snmp_enabled"] or collector["status"] == "revoked":
@@ -1147,7 +2173,7 @@ def configure_machine_monitoring(
         raise ValueError("Informe o usuário para SNMP v3.")
     blob = encrypt_snmp_targets(fernet, [cfg_in])
     conn.execute(
-        "UPDATE machines SET monitoring_mode='snmp', snmp_collector_machine_id=?, snmp_config_encrypted=? WHERE id=?",
+        "UPDATE app.machines SET monitoring_mode='snmp', snmp_collector_machine_id=%s, snmp_config_encrypted=%s WHERE id=%s",
         (int(snmp_collector_machine_id), blob, int(machine_id)),
     )
     result["snmp_collector_machine_id"] = int(snmp_collector_machine_id)
@@ -1155,14 +2181,14 @@ def configure_machine_monitoring(
 
 
 def resolve_effective_collector_snmp_targets(
-    conn: sqlite3.Connection,
+    conn: Any,
     fernet: Fernet,
     collector_machine_id: int,
 ) -> list[dict[str, Any]]:
     """Build full SNMP targets list pushed to an agent collector: manual targets + all SNMP machines assigned to it."""
     ensure_monitoring_schema(conn)
     reg = conn.execute(
-        "SELECT client_id, snmp_enabled, snmp_targets_encrypted FROM agent_registrations WHERE machine_id=?",
+        "SELECT client_id, snmp_enabled, snmp_targets_encrypted FROM agent_registrations WHERE machine_id=%s",
         (int(collector_machine_id),),
     ).fetchone()
     if not reg or not reg["snmp_enabled"]:
@@ -1171,14 +2197,12 @@ def resolve_effective_collector_snmp_targets(
     seen_names: set[str] = set()
 
     # 1. Machines assigned to this collector via machines.monitoring_mode = 'snmp'
-    m_cols = {r[1] for r in conn.execute("PRAGMA table_info(machines)").fetchall()}
-    ip_expr = "ip_address" if "ip_address" in m_cols else "'' AS ip_address"
     assigned_rows = conn.execute(
         f"""
-        SELECT id, name, {ip_expr}, snmp_config_encrypted
-        FROM machines
-        WHERE monitoring_mode='snmp' AND snmp_collector_machine_id=? AND client_id=?
-        ORDER BY name COLLATE NOCASE, id
+        SELECT id, name, ip_address, snmp_config_encrypted
+        FROM app.machines
+        WHERE monitoring_mode='snmp' AND snmp_collector_machine_id=%s AND client_id=%s
+        ORDER BY name , id
         """,
         (int(collector_machine_id), int(reg["client_id"])),
     ).fetchall()
@@ -1204,8 +2228,157 @@ def resolve_effective_collector_snmp_targets(
     return resolve_snmp_targets_with_mibs(conn, combined)
 
 
+def resolve_effective_collector_snmp_targets_batch(
+    conn: Any,
+    fernet: Fernet,
+    collector_machine_ids: list[int] | set[int],
+) -> dict[int, list[dict[str, Any]]]:
+    """Resolve effective SNMP targets for many collectors using bounded SQL queries."""
+    ids = sorted({int(mid) for mid in collector_machine_ids if int(mid) > 0})
+    if not ids:
+        return {}
+    ensure_monitoring_schema(conn)
+    placeholders = ",".join("%s" for _ in ids)
+    registrations = conn.execute(
+        f"SELECT machine_id,client_id,snmp_enabled,snmp_targets_encrypted FROM agent_registrations WHERE machine_id IN ({placeholders})",
+        ids,
+    ).fetchall()
+    regs = {
+        int(row["machine_id"]): row for row in registrations
+        if bool(row["snmp_enabled"])
+    }
+    grouped: dict[int, list[dict[str, Any]]] = {mid: [] for mid in regs}
+    if not regs:
+        return {mid: [] for mid in ids}
+
+    reg_ids = sorted(regs)
+    reg_placeholders = ",".join("%s" for _ in reg_ids)
+    assigned = conn.execute(
+        f"""SELECT m.snmp_collector_machine_id AS collector_machine_id,
+                   m.id,m.name,m.ip_address,m.snmp_config_encrypted
+            FROM app.machines m
+            JOIN agent_registrations ar ON ar.machine_id=m.snmp_collector_machine_id
+            WHERE m.monitoring_mode='snmp' AND m.snmp_collector_machine_id IN ({reg_placeholders})
+              AND ar.snmp_enabled=1 AND m.client_id=ar.client_id
+            ORDER BY m.snmp_collector_machine_id,m.name ,m.id""",
+        reg_ids,
+    ).fetchall()
+    seen: dict[int, set[str]] = {mid: set() for mid in regs}
+    for row in assigned:
+        mid = int(row["collector_machine_id"])
+        cfg = decrypt_machine_snmp_config(fernet, row["snmp_config_encrypted"])
+        if not cfg:
+            continue
+        cfg["name"] = str(cfg.get("name") or row["name"]).strip()[:100]
+        cfg["host"] = str(cfg.get("host") or row["ip_address"] or "").strip()[:255]
+        cfg["target_machine_id"] = int(row["id"])
+        if cfg["name"] and cfg["host"]:
+            seen[mid].add(cfg["name"].casefold())
+            grouped[mid].append(cfg)
+
+    for mid, reg in regs.items():
+        for manual in decrypt_snmp_targets(fernet, reg["snmp_targets_encrypted"]):
+            name = str(manual.get("name") or "").strip()
+            if name and name.casefold() not in seen[mid]:
+                seen[mid].add(name.casefold())
+                grouped[mid].append(manual)
+
+    profiles_by_id = {int(profile["id"]): profile for profile in list_mib_profiles(conn)}
+    return {
+        mid: resolve_snmp_targets_with_mibs(conn, targets, profiles_by_id=profiles_by_id)
+        for mid, targets in grouped.items()
+    } | {mid: [] for mid in ids if mid not in grouped}
+
+
+def remove_inactive_snmp_messages(
+    main_conn: Any,
+    telemetry_conn: Any,
+    fernet: Fernet,
+    collector_machine_id: int,
+) -> dict[str, int]:
+    """Remove stale SNMP alerts from the current detail view, preserving history."""
+    machine_id = int(collector_machine_id)
+    active_targets = resolve_effective_collector_snmp_targets(main_conn, fernet, machine_id)
+    active_by_name = {
+        str(target.get("name") or "").strip().casefold(): target
+        for target in active_targets if str(target.get("name") or "").strip()
+    }
+    row = telemetry_conn.execute(
+        "SELECT alerts_json,payload_json FROM telemetry_latest WHERE machine_id=%s", (machine_id,)
+    ).fetchone()
+    removed_alerts = 0
+    removed_results = 0
+    if row:
+        try:
+            alerts = json.loads(row["alerts_json"] or "[]")
+            if not isinstance(alerts, list):
+                alerts = []
+        except (TypeError, json.JSONDecodeError):
+            alerts = []
+        try:
+            payload = json.loads(row["payload_json"] or "{}")
+            if not isinstance(payload, dict):
+                payload = {}
+        except (TypeError, json.JSONDecodeError):
+            payload = {}
+
+        stale_names: set[str] = set()
+        snmp_results = payload.get("snmp_results")
+        if isinstance(snmp_results, list):
+            kept_results = []
+            for result in snmp_results:
+                if not isinstance(result, dict):
+                    kept_results.append(result)
+                    continue
+                name = str(result.get("name") or "").strip()
+                target = active_by_name.get(name.casefold())
+                host_matches = bool(target) and str(target.get("host") or "").strip().casefold() == str(result.get("host") or "").strip().casefold()
+                expected_mid = target.get("target_machine_id") if target else None
+                machine_matches = expected_mid in (None, "", 0) or str(expected_mid) == str(result.get("target_machine_id") or "")
+                if not target or not host_matches or not machine_matches:
+                    if name:
+                        stale_names.add(name.casefold())
+                    removed_results += 1
+                else:
+                    kept_results.append(result)
+            payload["snmp_results"] = kept_results
+
+        kept_alerts = []
+        for alert in alerts:
+            if not isinstance(alert, dict):
+                kept_alerts.append(alert)
+                continue
+            code = str(alert.get("code") or "")
+            prefix = next((p for p in ("snmp_crit:", "snmp_warn:") if code.casefold().startswith(p)), "")
+            alert_name = code[len(prefix):].strip().casefold() if prefix else ""
+            if prefix and (alert_name in stale_names or alert_name not in active_by_name):
+                removed_alerts += 1
+            else:
+                kept_alerts.append(alert)
+
+        if removed_alerts or removed_results:
+            telemetry_conn.execute(
+                "UPDATE telemetry_latest SET alerts_json=%s,payload_json=%s WHERE machine_id=%s",
+                (json.dumps(kept_alerts, ensure_ascii=False, separators=(",", ":")),
+                 json.dumps(payload, ensure_ascii=False, separators=(",", ":")), machine_id),
+            )
+
+    # The live SNMP panel must not retain an inactive device row either. Its
+    # historical snmp_samples are intentionally left untouched.
+    active_names = [str(target.get("name") or "").strip() for target in active_targets if str(target.get("name") or "").strip()]
+    if active_names:
+        placeholders = ",".join("%s" for _ in active_names)
+        cur = telemetry_conn.execute(
+            f"DELETE FROM snmp_latest WHERE collector_machine_id=%s AND target_name NOT IN ({placeholders})",
+            [machine_id, *active_names],
+        )
+    else:
+        cur = telemetry_conn.execute("DELETE FROM snmp_latest WHERE collector_machine_id=%s", (machine_id,))
+    return {"alerts_removed": removed_alerts, "results_removed": removed_results, "latest_rows_removed": max(0, int(cur.rowcount or 0))}
+
+
 def revoke_agent_keys(
-    conn: sqlite3.Connection,
+    conn: Any,
     machine_id: int,
     *,
     actor_username: str,
@@ -1214,7 +2387,7 @@ def revoke_agent_keys(
     """Immediately revoke an agent's asymmetric and session keys."""
     ensure_monitoring_schema(conn)
     row = conn.execute(
-        "SELECT id, agent_uuid, key_generation, status FROM agent_registrations WHERE machine_id=?",
+        "SELECT id, agent_uuid, key_generation, status FROM agent_registrations WHERE machine_id=%s",
         (int(machine_id),),
     ).fetchone()
     if not row:
@@ -1234,14 +2407,15 @@ def revoke_agent_keys(
             agent_ed25519_pub_b64='',
             session_key_encrypted=NULL,
             key_fingerprint='',
-            revoked_at=?,
-            revoked_by=?,
-            revoke_reason=?,
-            updated_at=?
-        WHERE machine_id=?
+            revoked_at=%s,
+            revoked_by=%s,
+            revoke_reason=%s,
+            updated_at=%s
+        WHERE machine_id=%s
         """,
         (stamp, str(actor_username)[:100], str(reason or "Revogação manual pelo administrador")[:300], stamp, int(machine_id)),
     )
+    _unmonitor_snmp_dependents(conn, int(machine_id))
     return {
         "machine_id": int(machine_id),
         "agent_uuid": row["agent_uuid"],
@@ -1251,7 +2425,7 @@ def revoke_agent_keys(
 
 
 def reissue_agent_enrollment(
-    conn: sqlite3.Connection,
+    conn: Any,
     machine_id: int,
     *,
     actor_username: str,
@@ -1261,7 +2435,7 @@ def reissue_agent_enrollment(
     """Revoke old keys, bump key_generation, and issue a fresh one-time enrollment token."""
     ensure_monitoring_schema(conn)
     row = conn.execute(
-        "SELECT id, client_id, agent_uuid, key_generation FROM agent_registrations WHERE machine_id=?",
+        "SELECT id, client_id, agent_uuid, key_generation FROM agent_registrations WHERE machine_id=%s",
         (int(machine_id),),
     ).fetchone()
     if not row:
@@ -1277,9 +2451,9 @@ def reissue_agent_enrollment(
         """
         UPDATE agent_registrations
         SET status='pending_enrollment',
-            key_generation=?,
-            enrollment_token_hash=?,
-            enrollment_expires_at=?,
+            key_generation=%s,
+            enrollment_token_hash=%s,
+            enrollment_expires_at=%s,
             server_x25519_priv_encrypted=NULL,
             server_x25519_pub_b64='',
             server_ed25519_priv_encrypted=NULL,
@@ -1289,11 +2463,11 @@ def reissue_agent_enrollment(
             session_key_encrypted=NULL,
             key_fingerprint='',
             last_seq=0,
-            revoked_at=?,
-            revoked_by=?,
-            revoke_reason=?,
-            updated_at=?
-        WHERE machine_id=?
+            revoked_at=%s,
+            revoked_by=%s,
+            revoke_reason=%s,
+            updated_at=%s
+        WHERE machine_id=%s
         """,
         (
             new_generation,
@@ -1317,7 +2491,7 @@ def reissue_agent_enrollment(
 
 
 def enroll_agent(
-    conn: sqlite3.Connection,
+    conn: Any,
     fernet: Fernet,
     request_body: dict[str, Any],
 ) -> dict[str, Any]:
@@ -1392,22 +2566,22 @@ def enroll_agent(
         SET status='active',
             enrollment_token_hash='',
             enrollment_expires_at='',
-            server_x25519_priv_encrypted=?,
-            server_x25519_pub_b64=?,
-            server_ed25519_priv_encrypted=?,
-            server_ed25519_pub_b64=?,
-            agent_x25519_pub_b64=?,
-            agent_ed25519_pub_b64=?,
-            session_key_encrypted=?,
-            key_fingerprint=?,
-            interval_seconds=?,
+            server_x25519_priv_encrypted=%s,
+            server_x25519_pub_b64=%s,
+            server_ed25519_priv_encrypted=%s,
+            server_ed25519_pub_b64=%s,
+            agent_x25519_pub_b64=%s,
+            agent_ed25519_pub_b64=%s,
+            session_key_encrypted=%s,
+            key_fingerprint=%s,
+            interval_seconds=%s,
             last_seq=0,
-            last_seen_at=?,
-            agent_version=?,
-            agent_os=?,
-            agent_arch=?,
-            updated_at=?
-        WHERE id=?
+            last_seen_at=%s,
+            agent_version=%s,
+            agent_os=%s,
+            agent_arch=%s,
+            updated_at=%s
+        WHERE id=%s
         """,
         (
             fernet.encrypt(server_x25519_priv_raw),
@@ -1476,6 +2650,8 @@ def evaluate_telemetry_health(
     ram_used = int(memory.get("used_bytes", 0) or 0)
     ram_total = int(memory.get("total_bytes", 0) or 0)
     swap_pct = float(memory.get("swap_percent", 0) or 0)
+    disk_rule_map = {dr["mountpoint"]: dr for dr in rules["disk_rules"]}
+    disks = [d for d in disks if isinstance(d, dict) and not (disk_rule_map.get(str(d.get("mountpoint", d.get("device", "%s")) or "%s")) and not disk_rule_map[str(d.get("mountpoint", d.get("device", "%s")) or "%s")].get("enabled", True))]
     crit_disk_pref = rules.get("critical_disk_mount", "").strip()
     crit_disk_pct: float | None = None
     if crit_disk_pref:
@@ -1514,13 +2690,12 @@ def evaluate_telemetry_health(
         elif ram_pct >= thresholds["ram_warn"]:
             raise_level("WARN", "ram_warn", f"Memória RAM elevada em {ram_pct:.1f}% (>= {thresholds['ram_warn']:.0f}%).")
 
-    disk_rule_map = {dr["mountpoint"]: dr for dr in rules["disk_rules"]}
     if enabled_metrics.get("disks", True):
         for disk in disks:
             if not isinstance(disk, dict):
                 continue
             dpct = float(disk.get("percent", 0) or 0)
-            mount = str(disk.get("mountpoint", disk.get("device", "?")) or "?")
+            mount = str(disk.get("mountpoint", disk.get("device", "%s")) or "%s")
             drule = disk_rule_map.get(mount)
             if drule and not drule["enabled"]:
                 continue
@@ -1599,16 +2774,6 @@ def evaluate_telemetry_health(
             if key not in running_names and sev != "INFO":
                 raise_level(sev, f"proc_down:{req_proc}", f"Processo obrigatório '{req_proc}' não está em execução.")
 
-    for target in payload.get("snmp_results") or []:
-        if not isinstance(target, dict):
-            continue
-        t_status = str(target.get("status", "OK") or "OK").upper()
-        t_name = str(target.get("name", target.get("host", "SNMP")) or "SNMP")
-        if t_status == "CRIT":
-            raise_level("CRIT", f"snmp_crit:{t_name}", f"Dispositivo SNMP '{t_name}': {target.get('error') or 'falha crítica'}.")
-        elif t_status == "WARN":
-            raise_level("WARN", f"snmp_warn:{t_name}", f"Dispositivo SNMP '{t_name}': {target.get('error') or 'alerta'}.")
-
     for pl in payload.get("local_plugins") or []:
         if not isinstance(pl, dict):
             continue
@@ -1644,9 +2809,298 @@ def evaluate_telemetry_health(
     return overall, alerts, summary
 
 
+def derive_monitored_service_states(
+    payload: dict[str, Any], monitored_services: list[str], monitoring_rules: dict[str, Any],
+    alerts: list[dict[str, str]],
+) -> dict[str, str]:
+    """Return a stable state for each configured service, including OK recovery states."""
+    rules = normalize_monitoring_rules(monitoring_rules)
+    configured: dict[str, tuple[str, str]] = {}
+    if rules["metrics"].get("services", True):
+        for service in monitored_services:
+            name = str(service or "").strip()
+            if name:
+                configured[name.casefold()] = (name, "CRIT")
+        for service_rule in rules["service_rules"]:
+            key = str(service_rule.get("name", "")).strip().casefold()
+            if not key:
+                continue
+            if service_rule.get("enabled"):
+                configured[key] = (str(service_rule["name"]).strip(), str(service_rule.get("severity") or "CRIT"))
+            else:
+                configured.pop(key, None)
+    rest_api_check_names: set[str] = set()
+    for api_check in rules.get("rest_api_checks") or []:
+        if not api_check.get("enabled", True):
+            continue
+        for item in api_check.get("items", []) if isinstance(api_check, dict) else []:
+            name = f"API REST: {str(item.get('name') or '').strip()}" if isinstance(item, dict) else ""
+            if name.strip() != "API REST:":
+                rest_api_check_names.add(name.casefold())
+                configured[name.casefold()] = (name, "CRIT")
+    observed: dict[str, str] = {}
+    for service in payload.get("services") or []:
+        if isinstance(service, dict) and str(service.get("name") or "").strip():
+            observed[str(service["name"]).strip().casefold()] = str(service.get("status") or "").strip().casefold()
+    for plugin in (payload.get("local_plugins") or [])[:64] if isinstance(payload.get("local_plugins"), list) else []:
+        if isinstance(plugin, dict) and str(plugin.get("name") or "").strip():
+            observed[str(plugin["name"]).strip().casefold()] = str(plugin.get("status") or "CRIT").strip().casefold()
+    alert_levels = {str(item.get("code") or "").casefold(): str(item.get("level") or "CRIT").upper() for item in alerts}
+    result: dict[str, str] = {}
+    for key, (name, severity) in configured.items():
+        state = observed.get(key)
+        if state in ("running", "active", "ok"):
+            result[name] = "OK"
+        elif key in rest_api_check_names and state in ("warn", "crit"):
+            result[name] = state.upper()
+        elif state is None:
+            result[name] = severity if severity in ("WARN", "CRIT") else "INFO"
+        else:
+            result[name] = alert_levels.get(f"svc_down:{name}".casefold(), severity if severity in ("WARN", "CRIT") else "INFO")
+    return result
+
+
+def _validate_rest_api_plugin_results(payload: dict[str, Any], monitoring_rules: dict[str, Any]) -> None:
+    """Discard forged/unconfigured REST result names and validate each configured result."""
+    configured: dict[str, dict[str, Any]] = {}
+    for group in monitoring_rules.get("rest_api_checks", []):
+        if not isinstance(group, dict) or not group.get("enabled", True):
+            continue
+        for item in group.get("items", []):
+            if isinstance(item, dict):
+                configured[f"API REST: {str(item.get('name') or '').strip()}".casefold()] = item
+    raw_plugins = payload.get("local_plugins")
+    if not isinstance(raw_plugins, list):
+        return
+    sanitized: list[dict[str, Any]] = []
+    for raw in raw_plugins[:64]:
+        if not isinstance(raw, dict):
+            continue
+        name = str(raw.get("name") or "").strip()
+        if not name.casefold().startswith("api rest:"):
+            sanitized.append(raw)
+            continue
+        spec = configured.get(name.casefold())
+        if spec is None or str(raw.get("source") or "") != "builtin_synapse_api":
+            continue
+        status = str(raw.get("status") or "").strip().upper()
+        if status not in {"OK", "WARN", "CRIT"}:
+            continue
+        result = {
+            "name": f"API REST: {spec['name']}",
+            "status": status,
+            "source": "builtin_synapse_api",
+            "summary": "Estado avaliado conforme a política REST configurada.",
+        }
+        if spec.get("mode") == "number":
+            metrics = raw.get("metrics")
+            if not isinstance(metrics, list) or len(metrics) != 1 or not isinstance(metrics[0], dict):
+                continue
+            metric = metrics[0]
+            if metric.get("name") != "value" or isinstance(metric.get("value"), bool):
+                continue
+            try:
+                value = float(metric["value"])
+                warn, crit = float(spec["warn"]), float(spec["crit"])
+            except (KeyError, TypeError, ValueError, OverflowError):
+                continue
+            if not math.isfinite(value):
+                continue
+            direction = spec.get("direction")
+            if direction == "lower_is_worse":
+                status = "CRIT" if value <= crit else "WARN" if value <= warn else "OK"
+            else:
+                status = "CRIT" if value >= crit else "WARN" if value >= warn else "OK"
+            result["status"] = status
+            result["summary"] = "Métrica numérica avaliada no servidor contra os limiares configurados."
+            result["metrics"] = [{
+                "name": "value", "value": value, "unit": str(spec.get("unit") or "")[:16],
+                "warn": warn, "crit": crit,
+            }]
+        elif raw.get("metrics") not in (None, []):
+            continue
+        sanitized.append(result)
+    payload["local_plugins"] = sanitized
+
+
+def _build_agent_policy_reply(
+    main_conn: Any,
+    fernet: Fernet,
+    reg: Any,
+    agent_uuid: str,
+    key_generation: int,
+    seq: int,
+    session_key: bytes,
+    overall_status: str,
+    server_time: str,
+) -> dict[str, str]:
+    """Return an authenticated current policy for both fresh and duplicate samples."""
+    machine_id = int(reg["machine_id"])
+    machine_rules = normalize_monitoring_rules(reg["monitoring_rules_json"])
+    snmp_targets = resolve_effective_collector_snmp_targets(main_conn, fernet, machine_id) if reg["snmp_enabled"] else []
+    disabled_plugins = {name.casefold() for name in machine_rules.get("disabled_plugin_names", [])}
+    remote_plugins = [plugin for plugin in resolve_machine_remote_plugins(main_conn, machine_id)
+                      if str(plugin.get("name") or "").casefold() not in disabled_plugins]
+    rest_api_checks: list[dict[str, Any]] = []
+    for check in machine_rules.get("rest_api_checks", []):
+        if not check.get("enabled", True):
+            continue
+        delivered = {key: value for key, value in check.items() if key != "credential_encrypted"}
+        if check.get("auth_type") != "none":
+            try:
+                credential = json.loads(fernet.decrypt(str(check["credential_encrypted"]).encode("ascii")).decode("utf-8"))
+                expected_keys = {"token"} if check.get("auth_type") == "bearer" else {"username", "password"}
+                if not isinstance(credential, dict) or set(credential) != expected_keys or any(not isinstance(value, str) for value in credential.values()):
+                    continue
+                delivered.update(credential)
+            except Exception:
+                # Invalid encrypted credentials are fail-closed; no plaintext fallback.
+                continue
+        rest_api_checks.append(delivered)
+    snmp_test_request = None
+    # Expire abandoned one-shot diagnostics before selecting a new request.
+    main_conn.execute(
+        "UPDATE snmp_test_requests SET status='expired',target_encrypted=%s,completed_at=%s "
+        "WHERE machine_id=%s AND status IN ('pending','sent') AND expires_at<=%s",
+        (b"", server_time, machine_id, server_time),
+    )
+    pending_test = main_conn.execute(
+        "SELECT id,target_encrypted,expires_at FROM snmp_test_requests WHERE machine_id=%s AND status='pending' AND expires_at>%s ORDER BY requested_at,id LIMIT 1 FOR UPDATE",
+        (machine_id, server_time),
+    ).fetchone()
+    if pending_test:
+        try:
+            raw_target = fernet.decrypt(bytes(pending_test["target_encrypted"]))
+            target = json.loads(raw_target.decode("utf-8"))
+            if not isinstance(target, dict) or not str(target.get("host") or "").strip():
+                raise ValueError("invalid target")
+            snmp_test_request = {"id": str(pending_test["id"]), "target": target}
+            main_conn.execute("UPDATE snmp_test_requests SET status='sent',target_encrypted=%s WHERE id=%s AND status='pending'", (b"", str(pending_test["id"])))
+        except Exception:
+            main_conn.execute("UPDATE snmp_test_requests SET status='failed',target_encrypted=%s,completed_at=%s WHERE id=%s AND status='pending'", (b"", server_time, str(pending_test["id"])))
+    reply_plain = {
+        "accepted": True,
+        "overall_status": overall_status,
+        "server_time": server_time,
+        "config": {
+            "interval_seconds": int(reg["interval_seconds"] or DEFAULT_INTERVAL_SECONDS),
+            "monitored_services": json.loads(reg["monitored_services_json"] or "[]"),
+            "monitored_processes": json.loads(reg["monitored_processes_json"] or "[]"),
+            "snmp_enabled": bool(reg["snmp_enabled"]),
+            "snmp_targets": snmp_targets,
+            "remote_plugins": remote_plugins,
+            "disabled_plugin_names": machine_rules.get("disabled_plugin_names", []),
+            "rest_api_checks": rest_api_checks,
+            "snmp_test_request": snmp_test_request,
+            "agent_update": None,
+        },
+    }
+    reply_nonce = os.urandom(12)
+    reply_aad = f"reply|{agent_uuid}|{key_generation}|{seq}".encode("utf-8")
+    reply_ct = AESGCM(session_key).encrypt(reply_nonce, json.dumps(reply_plain, separators=(",", ":")).encode("utf-8"), reply_aad)
+    reply_nonce_b64 = _b64encode(reply_nonce)
+    reply_ct_b64 = _b64encode(reply_ct)
+    server_sig_b64 = ""
+    if reg["server_ed25519_priv_encrypted"]:
+        server_ed_priv = Ed25519PrivateKey.from_private_bytes(fernet.decrypt(reg["server_ed25519_priv_encrypted"]))
+        reply_sign_msg = f"reply|{agent_uuid}|{key_generation}|{seq}|{reply_nonce_b64}|{reply_ct_b64}".encode("utf-8")
+        server_sig_b64 = _b64encode(server_ed_priv.sign(reply_sign_msg))
+    return {"nonce": reply_nonce_b64, "ciphertext": reply_ct_b64, "server_signature": server_sig_b64}
+
+
+_DISCOVERY_MAX_ITEMS = 512
+_DISCOVERY_MAX_PAYLOAD_BYTES = 4096
+_DISCOVERY_RETENTION_DEFAULT_DAYS = 30
+_DISCOVERY_RETENTION_MIN_DAYS = 1
+_DISCOVERY_RETENTION_MAX_DAYS = 3650
+
+
+def _safe_discovered_payload(value: Any) -> dict[str, Any]:
+    allowed = {"name", "device", "mountpoint", "filesystem", "size_bytes", "model", "vendor", "oper_status", "mac", "address", "service", "status", "version", "plugin_uid", "target_name", "host", "sys_name", "if_index"}
+    if not isinstance(value, dict): value = {"name": str(value)}
+    clean = {}
+    for key in allowed:
+        val = value.get(key)
+        if isinstance(val, (str, int, float, bool)) and (not isinstance(val, float) or math.isfinite(val)):
+            clean[key] = str(val)[:240] if isinstance(val, str) else val
+    encoded = json.dumps(clean, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    return clean if len(encoded.encode("utf-8")) <= _DISCOVERY_MAX_PAYLOAD_BYTES else {}
+
+
+def extract_discovered_entities(payload: dict[str, Any]) -> list[tuple[str, str, dict[str, Any]]]:
+    found: dict[tuple[str, str], dict[str, Any]] = {}
+    def add(kind: str, identity: Any, item: Any) -> None:
+        ident = str(identity or "").strip()[:240]
+        if ident: found[(kind, ident)] = _safe_discovered_payload(item)
+    hw = payload.get("hardware") if isinstance(payload.get("hardware"), dict) else {}
+    for d in (payload.get("disks") or [])[:128] if isinstance(payload.get("disks"), list) else []:
+        if isinstance(d, dict): add("disk", d.get("mountpoint") or d.get("device") or d.get("name"), d)
+    for d in (hw.get("disks") or [])[:128] if isinstance(hw.get("disks"), list) else []:
+        if isinstance(d, dict): add("disk", d.get("mountpoint") or d.get("device") or d.get("name"), d)
+    net = payload.get("network") if isinstance(payload.get("network"), dict) else {}
+    for i in (net.get("interfaces") or [])[:128] if isinstance(net.get("interfaces"), list) else []:
+        if isinstance(i, dict): add("interface", i.get("name") or i.get("mac"), i)
+    for i in (hw.get("nics") or [])[:128] if isinstance(hw.get("nics"), list) else []:
+        if isinstance(i, dict): add("interface", i.get("name") or i.get("mac"), i)
+    for svc in (payload.get("services") or [])[:128] if isinstance(payload.get("services"), list) else []:
+        add("service", svc.get("name") if isinstance(svc, dict) else svc, svc)
+    for sn in (payload.get("snmp_results") or [])[:64] if isinstance(payload.get("snmp_results"), list) else []:
+        if isinstance(sn, dict):
+            add("snmp_target", sn.get("name") or sn.get("host"), sn)
+            for it in (sn.get("interfaces") or [])[:32] if isinstance(sn.get("interfaces"), list) else []:
+                if isinstance(it, dict): add("interface", f"{sn.get('name','')}:{it.get('if_index') or it.get('name') or it.get('mac','')}", it)
+    for pl in (payload.get("local_plugins") or [])[:64] if isinstance(payload.get("local_plugins"), list) else []:
+        if isinstance(pl, dict): add("plugin", pl.get("plugin_uid") or pl.get("name"), pl)
+    return [(k, i, v) for (k, i), v in list(found.items())[:_DISCOVERY_MAX_ITEMS]]
+
+
+def ingest_discovered_entities(conn: Any, client_id: int, machine_id: int, entities: list[tuple[str, str, dict[str, Any]]], *, now: str | None = None) -> int:
+    stamp = now or utc_now_iso()
+    entities = entities[:_DISCOVERY_MAX_ITEMS]
+    for kind, identity, safe in entities:
+        conn.execute("""INSERT INTO discovered_entities(client_id,machine_id,kind,identity,payload,status,first_seen_at,last_seen_at)
+          VALUES(%s,%s,%s,%s,%s::jsonb,'pending',%s,%s) ON CONFLICT(client_id,machine_id,kind,identity) DO UPDATE SET
+          payload=excluded.payload,last_seen_at=excluded.last_seen_at,
+          status=CASE WHEN discovered_entities.status='orphaned' THEN 'pending' ELSE discovered_entities.status END,
+          orphaned_at=CASE WHEN discovered_entities.status='orphaned' THEN '' ELSE discovered_entities.orphaned_at END""",
+          (int(client_id), int(machine_id), kind, identity[:240], json.dumps(_safe_discovered_payload(safe), ensure_ascii=False, separators=(",", ":")), stamp, stamp))
+    conn.execute("UPDATE discovered_entities SET status='orphaned',orphaned_at=%s WHERE client_id=%s AND machine_id=%s AND status IN ('pending','approved') AND last_seen_at<%s", (stamp, int(client_id), int(machine_id), stamp))
+    # Retention only changes lifecycle state; historical payload and IDs remain.
+    prune_discovered_entities(conn, retention_days=_DISCOVERY_RETENTION_DEFAULT_DAYS)
+    return len(entities)
+
+
+def list_discovered_entities(conn: Any, client_id: int, *, status: str | None = None, machine_id: int | None = None, limit: int = 200, offset: int = 0) -> list[dict[str, Any]]:
+    if status is not None and status not in ('pending','approved','orphaned','retained'): raise ValueError("status inválido")
+    params: list[Any] = [int(client_id)]
+    clause = "client_id=%s"
+    if status: clause += " AND status=%s"; params.append(status)
+    if machine_id is not None: clause += " AND machine_id=%s"; params.append(int(machine_id))
+    params.append(max(1,min(500,int(limit))))
+    params.append(max(0, min(2_147_483_647, int(offset))))
+    rows=conn.execute(f"SELECT * FROM discovered_entities WHERE {clause} ORDER BY last_seen_at DESC,id DESC LIMIT %s OFFSET %s",params).fetchall()
+    return [dict(r) for r in rows]
+
+
+def set_discovered_entity_status(conn: Any, entity_id: int, client_id: int, status: str) -> bool:
+    if status not in ("approved","orphaned"): raise ValueError("status inválido")
+    stamp=utc_now_iso()
+    cur=conn.execute("UPDATE discovered_entities SET status=%s,approved_at=CASE WHEN %s='approved' THEN %s ELSE approved_at END,rejected_at=CASE WHEN %s='orphaned' THEN %s ELSE rejected_at END WHERE id=%s AND client_id=%s AND status<>'retained'",(status,status,stamp,status,stamp,int(entity_id),int(client_id)))
+    return cur.rowcount > 0
+
+
+def prune_discovered_entities(conn: Any, *, retention_days: Any = _DISCOVERY_RETENTION_DEFAULT_DAYS, now: datetime | None = None) -> int:
+    try: days=int(retention_days)
+    except (TypeError,ValueError,OverflowError): days=_DISCOVERY_RETENTION_DEFAULT_DAYS
+    days=max(_DISCOVERY_RETENTION_MIN_DAYS,min(_DISCOVERY_RETENTION_MAX_DAYS,days))
+    cutoff=((now or datetime.now(timezone.utc))-timedelta(days=days)).isoformat()
+    cur=conn.execute("UPDATE discovered_entities SET status='retained',retained_at=%s WHERE status='orphaned' AND COALESCE(NULLIF(orphaned_at,''),last_seen_at)<%s",(utc_now_iso(),cutoff))
+    return cur.rowcount
+
+
 def ingest_encrypted_telemetry(
-    main_conn: sqlite3.Connection,
-    telemetry_conn: sqlite3.Connection,
+    main_conn: Any,
+    telemetry_conn: Any,
     fernet: Fernet,
     envelope: dict[str, Any],
     *,
@@ -1654,9 +3108,6 @@ def ingest_encrypted_telemetry(
     now_unix: int | None = None,
 ) -> dict[str, Any]:
     """Authenticate Ed25519 signature, decrypt per-agent AES-256-GCM payload, store telemetry, and return encrypted config reply."""
-    ensure_monitoring_schema(main_conn)
-    ensure_telemetry_schema(telemetry_conn)
-
     agent_uuid = str(envelope.get("agent_uuid", "") or "").strip()
     if not agent_uuid:
         raise PermissionError("agent_uuid ausente.")
@@ -1672,7 +3123,7 @@ def ingest_encrypted_telemetry(
     signature_b64 = str(envelope.get("signature", "") or "").strip()
 
     reg = main_conn.execute(
-        "SELECT * FROM agent_registrations WHERE agent_uuid=?",
+        "SELECT * FROM agent_registrations WHERE agent_uuid=%s",
         (agent_uuid,),
     ).fetchone()
     if not reg:
@@ -1687,9 +3138,6 @@ def ingest_encrypted_telemetry(
     current_ts = int(time.time()) if now_unix is None else int(now_unix)
     if abs(current_ts - ts) > MAX_CLOCK_SKEW_SECONDS:
         raise PermissionError("timestamp_out_of_window")
-    if seq <= int(reg["last_seq"]):
-        raise PermissionError("replay_detected")
-
     agent_ed25519_pub = Ed25519PublicKey.from_public_bytes(_b64decode(reg["agent_ed25519_pub_b64"], expected_len=32))
     signature = _b64decode(signature_b64, expected_len=64)
     sign_msg = f"{agent_uuid}|{key_generation}|{seq}|{ts}|{nonce_b64}|{ciphertext_b64}".encode("utf-8")
@@ -1714,35 +3162,268 @@ def ingest_encrypted_telemetry(
     if not isinstance(payload, dict):
         raise ValueError("Payload deve ser um objeto JSON.")
 
+    # A diagnostic uses the existing authenticated envelope, but is not a
+    # telemetry sample: it must not touch latest/sample tables, alerts or discovery.
+    if payload.get("snmp_test_only") is True:
+        test_id, tested = validate_snmp_test_payload(payload)
+        received_at = utc_now_iso()
+        success = str(tested.get("status") or "").upper() == "OK"
+        main_conn.execute(
+            "UPDATE snmp_test_requests SET status='expired',target_encrypted=%s,completed_at=%s "
+            "WHERE id=%s AND machine_id=%s AND status IN ('pending','sent') AND expires_at<=%s",
+            (b"", received_at, test_id, int(reg["machine_id"]), received_at),
+        )
+        main_conn.execute(
+            "UPDATE snmp_test_requests SET status=%s,result_success=%s,target_encrypted=%s,completed_at=%s WHERE id=%s AND machine_id=%s AND status='sent' AND expires_at>%s",
+            ("succeeded" if success else "failed", success, b"", received_at, test_id, int(reg["machine_id"]), received_at),
+        )
+        main_conn.execute(
+            "UPDATE agent_registrations SET last_seq=%s,last_seen_at=%s,updated_at=%s WHERE id=%s",
+            (seq, received_at, received_at, int(reg["id"])),
+        )
+        reply = _build_agent_policy_reply(
+            main_conn, fernet, reg, agent_uuid, key_generation, seq, session_key, "SNMP_TEST_ONLY", received_at
+        )
+        return {
+            "status": "ok", "snmp_test_only": True, "snmp_test_id": test_id,
+            "snmp_test_success": success, "machine_id": int(reg["machine_id"]),
+            "client_id": int(reg["client_id"]), "overall_status": "SNMP_TEST_ONLY",
+            "previous_status": "SNMP_TEST_ONLY", "alerts_count": 0, "alerts": [],
+            "summary": {}, "snmp_transitions": [], "service_transitions": [],
+            "security_events": [], **reply,
+        }
+
+    sample_id = str(payload.get("sample_id", "") or "").strip()
+    payload_sha256 = hashlib.sha256(plaintext).hexdigest()
+    # Older installed agents do not emit sample_id yet. The authenticated
+    # plaintext hash gives their exact retry an idempotency key without
+    # requiring a disruptive re-enrollment or rejecting their next heartbeat.
+    if not sample_id:
+        sample_id = f"legacy-{payload_sha256}"
+    if len(sample_id) > 128:
+        raise ValueError("sample_id inválido.")
+    receipt = telemetry_conn.execute(
+        "SELECT payload_sha256, overall_status FROM agent_ingest_receipts WHERE agent_uuid=%s AND sample_id=%s",
+        (agent_uuid, sample_id),
+    ).fetchone()
+    received_at = utc_now_iso()
+    if receipt:
+        if not hmac.compare_digest(str(receipt["payload_sha256"]), payload_sha256):
+            raise PermissionError("sample_id_payload_mismatch")
+        main_conn.execute(
+            "UPDATE agent_registrations SET last_seq=CASE WHEN last_seq<%s THEN %s ELSE last_seq END, last_seen_at=%s, updated_at=%s WHERE id=%s",
+            (seq, seq, received_at, received_at, int(reg["id"])),
+        )
+        reply = _build_agent_policy_reply(main_conn, fernet, reg, agent_uuid, key_generation, seq, session_key,
+                                          str(receipt["overall_status"]), received_at)
+        duplicate_status = str(receipt["overall_status"])
+        return {
+            "status": "ok", "duplicate": True,
+            "machine_id": int(reg["machine_id"]), "client_id": int(reg["client_id"]),
+            "overall_status": duplicate_status, "previous_status": duplicate_status,
+            "alerts_count": 0, "alerts": [], "summary": {},
+            "snmp_transitions": [], "service_transitions": [], "security_events": [],
+            **reply,
+        }
+    if seq <= int(reg["last_seq"]):
+        raise PermissionError("replay_detected")
+
+    legacy_management_fields = (
+        "terminal_poll", "terminal_session_id", "terminal_state",
+        "terminal_output_frames", "management_results",
+    )
+    if any(field in payload for field in legacy_management_fields):
+        raise PermissionError("remote_management_removed")
+
     thresholds = normalize_thresholds(reg["thresholds_json"])
     monitored_services = json.loads(reg["monitored_services_json"] or "[]")
     monitored_processes = json.loads(reg["monitored_processes_json"] or "[]")
-    monitoring_rules = normalize_monitoring_rules(reg["monitoring_rules_json"] if "monitoring_rules_json" in reg.keys() else "{}")
+    monitoring_rules = normalize_monitoring_rules(reg["monitoring_rules_json"] or "{}")
+    _validate_rest_api_plugin_results(payload, monitoring_rules)
+    disabled_plugin_names = {name.casefold() for name in monitoring_rules.get("disabled_plugin_names", [])}
+    if disabled_plugin_names:
+        payload["local_plugins"] = [
+            plugin for plugin in (payload.get("local_plugins") or [])
+            if not isinstance(plugin, dict) or str(plugin.get("name") or "").casefold() not in disabled_plugin_names
+        ]
+    machine_id = int(reg["machine_id"])
+    current_snmp_targets = resolve_effective_collector_snmp_targets(main_conn, fernet, machine_id)
+    active_snmp_by_name = {
+        str(target.get("name") or "").strip().casefold(): target
+        for target in current_snmp_targets if str(target.get("name") or "").strip()
+    }
+    valid_snmp_results = []
+    for snmp_result in payload.get("snmp_results") or []:
+        if not isinstance(snmp_result, dict):
+            continue
+        target = active_snmp_by_name.get(str(snmp_result.get("name") or "").strip().casefold())
+        if not target or str(target.get("host") or "").strip().casefold() != str(snmp_result.get("host") or "").strip().casefold():
+            continue
+        expected_mid = target.get("target_machine_id")
+        if expected_mid not in (None, "", 0) and str(expected_mid) != str(snmp_result.get("target_machine_id") or ""):
+            continue
+        valid_snmp_results.append(evaluate_snmp_target_policy(snmp_result, target.get("monitoring_policy")))
+    payload["snmp_results"] = valid_snmp_results
     overall_status, alerts, summary = evaluate_telemetry_health(
         payload, thresholds, monitored_services, monitored_processes, monitoring_rules=monitoring_rules
     )
+    service_states = derive_monitored_service_states(payload, monitored_services, monitoring_rules, alerts)
 
-    received_at = utc_now_iso()
     collected_at = str(payload.get("collected_at", "") or "").strip()
     if not parse_iso_utc(collected_at):
         collected_at = received_at
 
-    machine_id = int(reg["machine_id"])
     client_id = int(reg["client_id"])
+    ingest_discovered_entities(main_conn, client_id, machine_id, extract_discovered_entities(payload), now=received_at)
+    latest_collected_row = telemetry_conn.execute(
+        "SELECT collected_at FROM telemetry_latest WHERE machine_id=%s", (machine_id,)
+    ).fetchone()
+    current_is_newer = not latest_collected_row or (parse_iso_utc(collected_at) or datetime.min.replace(tzinfo=timezone.utc)) >= (parse_iso_utc(latest_collected_row["collected_at"]) or datetime.min.replace(tzinfo=timezone.utc))
 
+    execute_ddl_script(telemetry_conn,
+        """
+        CREATE TABLE IF NOT EXISTS monitoring_service_latest (
+            machine_id INTEGER NOT NULL, service_name TEXT NOT NULL, status TEXT NOT NULL,
+            updated_at TEXT NOT NULL, PRIMARY KEY(machine_id,service_name)
+        );
+        CREATE TABLE IF NOT EXISTS monitoring_service_events (
+            id BIGSERIAL PRIMARY KEY, machine_id INTEGER NOT NULL, client_id INTEGER NOT NULL,
+            service_name TEXT NOT NULL, previous_status TEXT NOT NULL DEFAULT '', new_status TEXT NOT NULL,
+            summary TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_monitoring_service_events_target
+            ON monitoring_service_events(machine_id,service_name,created_at);
+        CREATE INDEX IF NOT EXISTS idx_monitoring_service_events_client_time
+            ON monitoring_service_events(client_id,created_at DESC);
+        """
+    )
+    service_transitions: list[dict[str, str]] = []
+    _prune_monitoring_service_statuses(
+        telemetry_conn, machine_id, service_states, current_is_newer=current_is_newer
+    )
+    previous_service_statuses = (
+        _load_monitoring_service_statuses(telemetry_conn, machine_id)
+        if service_states and current_is_newer else {}
+    )
+    for service_name, service_status in (service_states.items() if current_is_newer else []):
+        old_status = previous_service_statuses.get(service_name, "")
+        if old_status != service_status:
+            note = next(
+                (str(item.get("message") or "") for item in alerts
+                 if str(item.get("code", "")).casefold() in {f"svc_down:{service_name}".casefold(), f"svc_missing:{service_name}".casefold()}),
+                "",
+            )
+            telemetry_conn.execute(
+                "INSERT INTO monitoring_service_events(machine_id,client_id,service_name,previous_status,new_status,summary,created_at) VALUES(%s,%s,%s,%s,%s,%s,%s)",
+                (machine_id, client_id, service_name[:200], old_status, service_status, note[:500], received_at),
+            )
+            if old_status or service_status not in ("OK", "INFO"):
+                service_transitions.append({
+                    "service_name": service_name, "previous_status": old_status,
+                    "new_status": service_status, "message": note,
+                })
+            telemetry_conn.execute(
+                """INSERT INTO monitoring_service_latest(machine_id,service_name,status,updated_at) VALUES(%s,%s,%s,%s)
+                   ON CONFLICT(machine_id,service_name) DO UPDATE SET status=excluded.status,updated_at=excluded.updated_at""",
+                (machine_id, service_name[:200], service_status, received_at),
+            )
+
+    counts = {"OK": 0, "WARN": 0, "CRIT": 0, "UNKNOWN": 0}
+    def add_snapshot_state(state: Any) -> None:
+        normalized = str(state or "UNKNOWN").strip().upper()
+        bucket = normalized if normalized in counts else ("OK" if normalized in {"INFO", "UP", "ONLINE", "RUNNING", "ACTIVE"} else "UNKNOWN")
+        counts[bucket] += 1
+    for state in service_states.values():
+        add_snapshot_state(state)
+    for snmp_result in valid_snmp_results:
+        target_name = str(snmp_result.get("name") or "").strip()
+        target_policy = active_snmp_by_name.get(target_name.casefold(), {}).get("monitoring_policy")
+        for item in snmp_enabled_monitoring_items(snmp_result, target_policy):
+            add_snapshot_state(item["status"])
+    telemetry_conn.execute(
+        """INSERT INTO monitoring_service_count_samples
+           (machine_id,client_id,collected_at,ok_count,warn_count,crit_count,unknown_count,total_count)
+           VALUES(%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(machine_id,collected_at) DO NOTHING""",
+        (machine_id, client_id, collected_at, counts["OK"], counts["WARN"], counts["CRIT"],
+         counts["UNKNOWN"], sum(counts.values())),
+    )
     prev_row = telemetry_conn.execute(
-        "SELECT overall_status FROM telemetry_latest WHERE machine_id=?",
+        "SELECT overall_status, payload_json FROM telemetry_latest WHERE machine_id=%s",
         (machine_id,),
     ).fetchone()
     previous_status = str(prev_row["overall_status"]) if prev_row else ""
-    if previous_status != overall_status:
+    previous_payload: dict[str, Any] = {}
+    if prev_row:
+        try:
+            previous_payload = json.loads(prev_row["payload_json"] or "{}")
+        except (TypeError, json.JSONDecodeError):
+            previous_payload = {}
+    previous_security = next(
+        (p for p in (previous_payload.get("local_plugins") or []) if isinstance(p, dict)
+         and str(p.get("name") or "").casefold() == "synapse: security logs"),
+        None,
+    )
+    current_security = next(
+        (p for p in (payload.get("local_plugins") or []) if isinstance(p, dict)
+         and str(p.get("name") or "").casefold() == "synapse: security logs"),
+        None,
+    )
+    new_security_events: list[dict[str, Any]] = []
+    if current_security and current_is_newer:
+        sec_status = str(current_security.get("status") or "OK").upper()
+        sec_summary = str(current_security.get("summary") or "").strip()[:500]
+        sec_metrics = [m for m in (current_security.get("metrics") or []) if isinstance(m, dict)]
+        if sec_status in ("WARN", "CRIT"):
+            previous_sec_status = str((previous_security or {}).get("status") or "OK").upper()
+            latest_resolved = telemetry_conn.execute(
+                "SELECT id FROM security_alert_events WHERE machine_id=%s AND acknowledgement='resolved' ORDER BY id DESC LIMIT 1",
+                (machine_id,),
+            ).fetchone()
+            resolved_unchanged = _apply_resolved_security_status(
+                current_security, previous_security, has_resolved_event=bool(latest_resolved)
+            )
+            if resolved_unchanged:
+                sec_status = "OK"
+                sec_summary = str(current_security.get("summary") or "")[:500]
+                telemetry_conn.execute(
+                    "INSERT INTO monitoring_service_latest(machine_id,service_name,status,updated_at) VALUES(%s,%s,'OK',%s) "
+                    "ON CONFLICT(machine_id,service_name) DO UPDATE SET status='OK',updated_at=excluded.updated_at",
+                    (machine_id, "Synapse: Security Logs", received_at),
+                )
+            else:
+                old_metrics = {
+                    str(m.get("name") or "").casefold(): m.get("value")
+                    for m in ((previous_security or {}).get("metrics") or []) if isinstance(m, dict)
+                }
+                increased = False
+                for metric in sec_metrics:
+                    try:
+                        if float(metric.get("value") or 0) > float(old_metrics.get(str(metric.get("name") or "").casefold()) or 0):
+                            increased = True
+                            break
+                    except (TypeError, ValueError):
+                        continue
+            if not resolved_unchanged and (previous_security is None or previous_sec_status not in ("WARN", "CRIT") or increased):
+                fingerprint = security_alert_fingerprint(sec_status, sec_summary, sec_metrics)
+                cur_security = telemetry_conn.execute(
+                    "INSERT INTO security_alert_events(machine_id,client_id,event_fingerprint,status,summary,metrics_json,created_at) VALUES(%s,%s,%s,%s,%s,%s,%s) RETURNING id",
+                    (machine_id, client_id, fingerprint, sec_status, sec_summary,
+                     json.dumps(sec_metrics, ensure_ascii=False, separators=(",", ":")), received_at),
+                )
+                new_security_events.append({
+                    "id": int(cur_security.fetchone()["id"]), "status": sec_status,
+                    "summary": sec_summary, "fingerprint": fingerprint,
+                })
+    if current_is_newer and previous_status != overall_status:
         event_summary = "; ".join(item["message"] for item in alerts[:3]) or "Todos os indicadores dentro dos limites."
         telemetry_conn.execute(
-            "INSERT INTO telemetry_events(machine_id, client_id, previous_status, new_status, summary, created_at) VALUES(?,?,?,?,?,?)",
+            "INSERT INTO telemetry_events(machine_id, client_id, previous_status, new_status, summary, created_at) VALUES(%s,%s,%s,%s,%s,%s)",
             (machine_id, client_id, previous_status, overall_status, event_summary[:500], received_at),
         )
 
     alerts_json = json.dumps(alerts, separators=(",", ":"))
+    network_obj = payload.get("network") if isinstance(payload.get("network"), dict) else {}
+    network_interfaces = network_obj.get("interfaces") if isinstance(network_obj.get("interfaces"), list) else []
     telemetry_conn.execute(
         """
         INSERT INTO telemetry_samples (
@@ -1750,8 +3431,8 @@ def ingest_encrypted_telemetry(
             cpu_percent, cpu_load_1m, ram_percent, ram_used_bytes, ram_total_bytes, swap_percent,
             disk_max_percent, net_rx_bps, net_tx_bps,
             tcp_established, tcp_listen, tcp_time_wait, tcp_close_wait, tcp_total,
-            process_count, services_failed, uptime_seconds, alerts_json
-        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            process_count, services_failed, uptime_seconds, alerts_json, network_interfaces_json
+        ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
         """,
         (
             machine_id, client_id, collected_at, overall_status,
@@ -1761,7 +3442,12 @@ def ingest_encrypted_telemetry(
             summary["tcp_established"], summary["tcp_listen"], summary["tcp_time_wait"],
             summary["tcp_close_wait"], summary["tcp_total"], summary["process_count"],
             summary["services_failed"], summary["uptime_seconds"], alerts_json,
+            json.dumps(network_interfaces[:256], separators=(",", ":")),
         ),
+    )
+    telemetry_conn.execute(
+        "INSERT INTO agent_ingest_receipts(agent_uuid,sample_id,payload_sha256,overall_status,collected_at,received_at) VALUES(%s,%s,%s,%s,%s,%s) ON CONFLICT(agent_uuid,sample_id) DO NOTHING",
+        (agent_uuid, sample_id, payload_sha256, overall_status, collected_at, received_at),
     )
 
     telemetry_conn.execute(
@@ -1772,7 +3458,7 @@ def ingest_encrypted_telemetry(
             disk_max_percent, net_rx_bps, net_tx_bps,
             tcp_established, tcp_listen, tcp_time_wait, tcp_close_wait, tcp_total,
             process_count, services_failed, uptime_seconds, alerts_json, payload_json
-        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
         ON CONFLICT(machine_id) DO UPDATE SET
             client_id=excluded.client_id,
             agent_uuid=excluded.agent_uuid,
@@ -1798,6 +3484,7 @@ def ingest_encrypted_telemetry(
             uptime_seconds=excluded.uptime_seconds,
             alerts_json=excluded.alerts_json,
             payload_json=excluded.payload_json
+        WHERE excluded.collected_at >= telemetry_latest.collected_at
         """,
         (
             machine_id, client_id, agent_uuid, collected_at, received_at, overall_status,
@@ -1807,12 +3494,12 @@ def ingest_encrypted_telemetry(
             summary["tcp_established"], summary["tcp_listen"], summary["tcp_time_wait"],
             summary["tcp_close_wait"], summary["tcp_total"], summary["process_count"],
             summary["services_failed"], summary["uptime_seconds"], alerts_json,
-            json.dumps(payload, separators=(",", ":")),
+            json.dumps(_latest_payload_for_storage(payload), separators=(",", ":")),
         ),
     )
 
     hw = payload.get("hardware")
-    if isinstance(hw, dict) and hw:
+    if isinstance(hw, dict) and hw and current_is_newer:
         telemetry_conn.execute(
             """
             INSERT INTO hardware_inventory (
@@ -1820,7 +3507,7 @@ def ingest_encrypted_telemetry(
                 cpu_model, cpu_cores, cpu_threads, architecture, ram_total_bytes,
                 os_name, os_version, kernel_version, virtualization_system, virtualization_role,
                 disks_json, nics_json, updated_at
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
             ON CONFLICT(machine_id) DO UPDATE SET
                 client_id=excluded.client_id,
                 hostname=excluded.hostname,
@@ -1866,6 +3553,20 @@ def ingest_encrypted_telemetry(
             ),
         )
 
+    # The server-side policy is authoritative: remove stale live rows even when
+    # the collector is offline or an older agent omits snmp_results when empty.
+    active_targets = resolve_effective_collector_snmp_targets(main_conn, fernet, machine_id)
+    active_by_name = {str(t.get("name", "")).strip().casefold(): t for t in active_targets if str(t.get("name", "")).strip()}
+    active_names = [str(t.get("name", "")).strip() for t in active_targets if str(t.get("name", "")).strip()]
+    if active_names:
+        placeholders = ",".join("%s" for _ in active_names)
+        telemetry_conn.execute(
+            f"DELETE FROM snmp_latest WHERE collector_machine_id=%s AND target_name NOT IN ({placeholders})",
+            [machine_id, *active_names],
+        )
+    else:
+        telemetry_conn.execute("DELETE FROM snmp_latest WHERE collector_machine_id=%s", (machine_id,))
+
     snmp_transitions: list[dict[str, Any]] = []
     for snmp in payload.get("snmp_results") or []:
         if not isinstance(snmp, dict):
@@ -1874,18 +3575,31 @@ def ingest_encrypted_telemetry(
         t_host = str(snmp.get("host", "") or "").strip()[:255]
         if not t_name or not t_host:
             continue
+        configured = active_by_name.get(t_name.casefold())
+        # Reject forged/stale results for removed targets and mismatched hosts.
+        if not configured or str(configured.get("host", "")).strip().casefold() != t_host.casefold():
+            continue
+        expected_mid = configured.get("target_machine_id")
+        if expected_mid not in (None, "", 0) and str(expected_mid) != str(snmp.get("target_machine_id") or ""):
+            continue
         t_status = str(snmp.get("status", "OK") or "OK").upper()
         if t_status not in ("OK", "WARN", "CRIT"):
             t_status = "WARN"
+        # The configured target record, not the agent payload, owns machine identity.
+        try:
+            target_mid_int = int(expected_mid) if expected_mid not in (None, "", 0) else None
+        except (TypeError, ValueError):
+            target_mid_int = None
         prev_snmp = telemetry_conn.execute(
-            "SELECT status FROM snmp_latest WHERE collector_machine_id=? AND target_name=?",
+            "SELECT status FROM snmp_latest WHERE collector_machine_id=%s AND target_name=%s",
             (machine_id, t_name),
         ).fetchone()
         prev_snmp_status = str(prev_snmp["status"]) if prev_snmp else ""
-        if prev_snmp_status != t_status:
+        if current_is_newer and prev_snmp_status != t_status:
             snmp_transitions.append({
                 "target_name": t_name,
                 "target_host": t_host,
+                "target_machine_id": target_mid_int,
                 "previous_status": prev_snmp_status,
                 "new_status": t_status,
                 "error": str(snmp.get("error", "") or "")[:300],
@@ -1895,18 +3609,13 @@ def ingest_encrypted_telemetry(
         if_down = sum(1 for i in ifaces if isinstance(i, dict) and str(i.get("oper_status", "")).lower() != "up")
         cpu_s = snmp.get("cpu_percent")
         ram_s = snmp.get("ram_percent")
-        target_mid = snmp.get("target_machine_id")
-        try:
-            target_mid_int = int(target_mid) if target_mid not in (None, "", 0) else None
-        except (TypeError, ValueError):
-            target_mid_int = None
         telemetry_conn.execute(
             """
             INSERT INTO snmp_latest (
                 collector_machine_id, client_id, target_machine_id, target_name, target_host, status, error_message,
                 sys_name, sys_descr, sys_uptime_seconds, cpu_percent, ram_percent,
                 interfaces_up, interfaces_down, interfaces_json, extra_oids_json, collected_at
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
             ON CONFLICT(collector_machine_id, target_name) DO UPDATE SET
                 client_id=excluded.client_id,
                 target_machine_id=COALESCE(excluded.target_machine_id, snmp_latest.target_machine_id),
@@ -1923,6 +3632,7 @@ def ingest_encrypted_telemetry(
                 interfaces_json=excluded.interfaces_json,
                 extra_oids_json=excluded.extra_oids_json,
                 collected_at=excluded.collected_at
+            WHERE excluded.collected_at >= snmp_latest.collected_at
             """,
             (
                 machine_id, client_id, target_mid_int, t_name, t_host, t_status,
@@ -1943,34 +3653,43 @@ def ingest_encrypted_telemetry(
             INSERT INTO snmp_samples (
                 collector_machine_id, client_id, target_machine_id, target_name, status,
                 sys_uptime_seconds, cpu_percent, ram_percent,
-                interfaces_up, interfaces_down, collected_at
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?)
+                interfaces_up, interfaces_down, interfaces_json, collected_at
+            ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
             """,
             (
                 machine_id, client_id, target_mid_int, t_name, t_status,
                 int(snmp.get("sys_uptime_seconds", 0) or 0),
                 float(cpu_s) if cpu_s is not None else None,
                 float(ram_s) if ram_s is not None else None,
-                if_up, if_down, collected_at,
+                if_up, if_down, json.dumps(ifaces[:256], separators=(",", ":")), collected_at,
             ),
         )
 
     if seq % 20 == 0 and retention_days > 0:
         prune_old_telemetry(telemetry_conn, retention_days=retention_days)
 
+    reported_agent_version = str(payload.get("agent_version", "") or "")[:40]
+    requested_update_version = str(reg["update_requested_version"] or "")
+    if requested_update_version and reported_agent_version == requested_update_version:
+        main_conn.execute(
+            "UPDATE agent_registrations SET update_requested_version='', update_requested_at='', update_requested_by='' WHERE id=%s",
+            (int(reg["id"]),),
+        )
+        requested_update_version = ""
+
     main_conn.execute(
         """
         UPDATE agent_registrations
-        SET last_seq=?, last_seen_at=?, agent_version=COALESCE(NULLIF(?,''), agent_version),
-            agent_os=COALESCE(NULLIF(?,''), agent_os),
-            agent_arch=COALESCE(NULLIF(?,''), agent_arch),
-            updated_at=?
-        WHERE id=?
+        SET last_seq=%s, last_seen_at=%s, agent_version=COALESCE(NULLIF(%s,''), agent_version),
+            agent_os=COALESCE(NULLIF(%s,''), agent_os),
+            agent_arch=COALESCE(NULLIF(%s,''), agent_arch),
+            updated_at=%s
+        WHERE id=%s
         """,
         (
             seq,
             received_at,
-            str(payload.get("agent_version", "") or "")[:40],
+            reported_agent_version,
             str(payload.get("os", "") or "")[:40],
             str(payload.get("arch", "") or "")[:40],
             received_at,
@@ -1978,8 +3697,29 @@ def ingest_encrypted_telemetry(
         ),
     )
 
+    # Historical backlog is still appended to the time series, but must never
+    # be interpreted by the API's alert dispatcher as a current state change.
+    if not current_is_newer:
+        previous_status = overall_status
+
     snmp_targets = resolve_effective_collector_snmp_targets(main_conn, fernet, machine_id) if reg["snmp_enabled"] else []
-    remote_plugins = resolve_machine_remote_plugins(main_conn, machine_id)
+    snmp_targets = sanitize_snmp_targets_for_agent(snmp_targets)
+    disabled_plugins = {name.casefold() for name in monitoring_rules.get("disabled_plugin_names", [])}
+    remote_plugins = [plugin for plugin in resolve_machine_remote_plugins(main_conn, machine_id)
+                      if str(plugin.get("name") or "").casefold() not in disabled_plugins]
+    agent_update = None
+    if requested_update_version:
+        release = load_agent_release()
+        goos = str(payload.get("os", "") or "").strip().lower()
+        arch = str(payload.get("arch", "") or "").strip().lower()
+        asset = find_agent_release_asset(goos, arch) if release.get("version") == requested_update_version else None
+        if asset:
+            agent_update = {
+                "version": requested_update_version,
+                "artifact_path": f"/api/agent/v1/releases/{requested_update_version}/{goos}/{arch}",
+                "sha256": asset["sha256"],
+                "size": asset["size"],
+            }
     reply_plain = {
         "accepted": True,
         "overall_status": overall_status,
@@ -1991,6 +3731,8 @@ def ingest_encrypted_telemetry(
             "snmp_enabled": bool(reg["snmp_enabled"]),
             "snmp_targets": snmp_targets,
             "remote_plugins": remote_plugins,
+            "disabled_plugin_names": monitoring_rules.get("disabled_plugin_names", []),
+            "agent_update": agent_update,
         },
     }
     reply_nonce = os.urandom(12)
@@ -2012,22 +3754,47 @@ def ingest_encrypted_telemetry(
         "overall_status": overall_status,
         "machine_id": machine_id,
         "client_id": client_id,
+        "transition_id": f"{agent_uuid}:{key_generation}:{seq}",
         "previous_status": previous_status,
         "alerts_count": len(alerts),
         "alerts": alerts,
         "summary": summary,
         "snmp_transitions": snmp_transitions,
+        "service_transitions": service_transitions,
+        "security_events": new_security_events,
         "nonce": reply_nonce_b64,
         "ciphertext": reply_ct_b64,
         "server_signature": server_sig_b64,
     }
 
 
-def prune_old_telemetry(telemetry_conn: sqlite3.Connection, retention_days: int = DEFAULT_RETENTION_DAYS) -> int:
-    cutoff = (datetime.now(timezone.utc) - timedelta(days=max(1, int(retention_days)))).strftime("%Y-%m-%dT%H:%M:%SZ")
+def prune_old_telemetry(
+    telemetry_conn: Any,
+    retention_days: int = DEFAULT_RETENTION_DAYS,
+    security_event_retention_days: int | None = None,
+) -> int:
+    """Prune bounded time-series and event history; latest monitoring state is untouched."""
+    days = telemetry_retention_days(retention_days, default=DEFAULT_RETENTION_DAYS)
+    if days == 0:
+        return 0
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
     deleted = 0
-    deleted += telemetry_conn.execute("DELETE FROM telemetry_samples WHERE collected_at < ?", (cutoff,)).rowcount
-    deleted += telemetry_conn.execute("DELETE FROM snmp_samples WHERE collected_at < ?", (cutoff,)).rowcount
+    deleted += telemetry_conn.execute("DELETE FROM telemetry_samples WHERE collected_at < %s", (cutoff,)).rowcount
+    deleted += telemetry_conn.execute("DELETE FROM snmp_samples WHERE collected_at < %s", (cutoff,)).rowcount
+    deleted += telemetry_conn.execute("DELETE FROM telemetry_events WHERE created_at < %s", (cutoff,)).rowcount
+    deleted += telemetry_conn.execute("DELETE FROM monitoring_service_count_samples WHERE collected_at < %s", (cutoff,)).rowcount
+    security_days = telemetry_retention_days(
+        os.environ.get("SYNAPSE_SECURITY_EVENT_RETENTION_DAYS") if security_event_retention_days is None else security_event_retention_days,
+        default=DEFAULT_SECURITY_EVENT_RETENTION_DAYS,
+    )
+    if security_days > 0:
+        security_cutoff = (datetime.now(timezone.utc) - timedelta(days=security_days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        deleted += telemetry_conn.execute("DELETE FROM security_alert_events WHERE created_at < %s", (security_cutoff,)).rowcount
+    deleted += telemetry_conn.execute("DELETE FROM monitoring_service_events WHERE created_at < %s", (cutoff,)).rowcount
+    deleted += telemetry_conn.execute("DELETE FROM monitoring_notification_transitions WHERE created_at < %s", (cutoff,)).rowcount
+    deleted += telemetry_conn.execute(
+        "DELETE FROM monitoring_notification_queue WHERE status IN ('sent','skipped') AND created_at < %s", (cutoff,)
+    ).rowcount
     return deleted
 
 
@@ -2043,15 +3810,24 @@ def effective_machine_status(
         return "REVOKED"
     if status == "pending_enrollment":
         return "PENDING"
-    if not latest:
+    # An accepted encrypted ingest updates the registration heartbeat in the
+    # primary database. A lagging/misconfigured telemetry store must not label
+    # a communicating agent offline merely because its latest metrics row is
+    # temporarily absent. Prefer the freshest parseable server-side timestamp.
+    candidates = [
+        parse_iso_utc(reg.get("last_seen_at")),
+        parse_iso_utc((latest or {}).get("received_at")),
+    ]
+    valid_candidates = [stamp for stamp in candidates if stamp is not None]
+    if not valid_candidates:
         return "OFFLINE"
-    last_seen = parse_iso_utc(reg.get("last_seen_at") or latest.get("received_at"))
-    if not last_seen:
-        return "OFFLINE"
+    last_seen = max(valid_candidates)
     ref = now_dt or datetime.now(timezone.utc)
-    offline_after = max(30, int(reg.get("offline_after_seconds") or DEFAULT_OFFLINE_AFTER_SECONDS))
+    offline_after = max(60, int(reg.get("offline_after_seconds") or DEFAULT_OFFLINE_AFTER_SECONDS))
     if (ref - last_seen).total_seconds() > offline_after:
         return "OFFLINE"
+    if not latest:
+        return "OK"
     overall = str(latest.get("overall_status", "OK") or "OK").upper()
     return overall if overall in ("OK", "WARN", "CRIT") else "OK"
 
@@ -2061,7 +3837,7 @@ def effective_machine_status(
 # ---------------------------------------------------------------------------
 
 WIDGET_TYPES = {
-    "custom_metric": "Personalizado — Qualquer item monitorado (Gauge/Linear/Barra/Semáforo/KPI)",
+    "custom_metric": "Personalizado — Qualquer item monitorado (Gauge/Linear/Barra/Stat/Pizza/Histograma/Heatmap/Semáforo)",
     "gauge_cpu": "Gauge — CPU (%)",
     "gauge_ram": "Gauge — Memória RAM (%)",
     "gauge_disk": "Gauge — Disco crítico (%)",
@@ -2072,8 +3848,17 @@ WIDGET_TYPES = {
     "bar_top_processes": "Barras — Top processos por RAM",
     "traffic_light_client": "Semáforo — Todas as máquinas do cliente",
     "traffic_light_machine": "Semáforo — Status da máquina",
+    "availability_machine": "Disponibilidade — Máquina online (OK) / offline (CRIT)",
     "traffic_light_services": "Semáforo — Serviços críticos da máquina",
+    "table_services_status": "Tabela — Status dos serviços da máquina",
     "traffic_light_snmp": "Semáforo — Dispositivos SNMP do cliente",
+    "snmp_status_target": "SNMP — Status principal do dispositivo",
+    "snmp_interfaces_table": "SNMP — Interfaces, status e tráfego RX/TX",
+    "status_table_client": "Tabela — Hosts e status do cliente",
+    "status_distribution_client": "Pizza — Distribuição dos status do cliente",
+    "state_history_machine": "Histórico de estados — Máquina",
+    "xy_cpu_ram_machine": "XY — Correlação CPU × RAM da máquina",
+    "security_logs_machine": "Logs — Eventos de segurança da máquina",
     "hardware_card": "Inventário — Resumo de hardware",
 }
 
@@ -2130,7 +3915,7 @@ def normalize_dashboard_layout(raw_layout: list[dict[str, Any]] | str | None) ->
                 "type": wtype,
                 "title": str(item.get("title") or WIDGET_TYPES[wtype]).strip()[:100],
                 "machine_id": mid_int,
-                "window_hours": max(1, min(24 * 30, int(item.get("window_hours") or 24))),
+                "window_hours": max(1, min(24 * 365, int(item.get("window_hours") or 24))),
                 "x": x,
                 "y": y,
                 "w": w,
@@ -2184,7 +3969,7 @@ def discover_client_monitoring_items(
     client_machines: list[dict[str, Any]],
     client_snmp: list[dict[str, Any]],
     *,
-    main_conn: sqlite3.Connection | None = None,
+    main_conn: Any | None = None,
     fernet: Fernet | None = None,
 ) -> list[dict[str, Any]]:
     """Build a live catalog of all items actually discovered by agents (machines + standard/custom SNMP)."""
@@ -2245,11 +4030,15 @@ def discover_client_monitoring_items(
             payload = {}
 
         # 1b. Discovered disks / partitions
+        machine_rules = normalize_monitoring_rules(m.get("monitoring_rules_json"))
+        disabled_mounts = {str(r.get("mountpoint") or "").casefold() for r in machine_rules["disk_rules"] if not r.get("enabled", True)}
         for d in (payload.get("disks") or []):
             if not isinstance(d, dict):
                 continue
             mp = str(d.get("mountpoint") or d.get("device") or "").strip()
             if not mp:
+                continue
+            if mp.casefold() in disabled_mounts:
                 continue
             pct = round(float(d.get("percent") or 0), 1)
             fstype = str(d.get("fstype") or "").strip()
@@ -2374,9 +4163,9 @@ def discover_client_monitoring_items(
                 "snmp_target_name": "",
                 "source_kind": "net_interface",
                 "source_key": f"{ifname}|bytes_recv",
-                "item_name": f"Interface {ifname} — RX acumulado (MB)",
-                "unit": "MB",
-                "current_display": f"{rx_mb:.1f} MB (TX {tx_mb:.1f} MB · Erros {errs})",
+                "item_name": f"Interface {ifname} — RX acumulado (MiB)",
+                "unit": "MiB",
+                "current_display": f"{rx_mb:.1f} MiB (TX {tx_mb:.1f} MiB · Erros {errs})",
                 "current_value": rx_mb,
                 "suggested_title": f"{mname} · {ifname} RX",
                 "suggested_style": "kpi",
@@ -2392,14 +4181,32 @@ def discover_client_monitoring_items(
                 "snmp_target_name": "",
                 "source_kind": "net_interface",
                 "source_key": f"{ifname}|bytes_sent",
-                "item_name": f"Interface {ifname} — TX acumulado (MB)",
-                "unit": "MB",
-                "current_display": f"{tx_mb:.1f} MB (RX {rx_mb:.1f} MB · Erros {errs})",
+                "item_name": f"Interface {ifname} — TX acumulado (MiB)",
+                "unit": "MiB",
+                "current_display": f"{tx_mb:.1f} MiB (RX {rx_mb:.1f} MiB · Erros {errs})",
                 "current_value": tx_mb,
                 "suggested_title": f"{mname} · {ifname} TX",
                 "suggested_style": "kpi",
                 "discovered": True,
                 "detail": f"Interface {ifname}",
+            })
+            _add({
+                "uid": f"m:{mid}:netif:{ifname}:rx_tx",
+                "category": "net_interface",
+                "category_label": "Máquina · Interface de Rede",
+                "target_label": target_lbl,
+                "machine_id": mid,
+                "snmp_target_name": "",
+                "source_kind": "net_interface_traffic",
+                "source_key": ifname,
+                "item_name": f"Interface {ifname} — RX + TX (taxa)",
+                "unit": "B/s",
+                "current_display": f"RX acumulado {rx_mb:.1f} MB · TX acumulado {tx_mb:.1f} MB",
+                "current_value": None,
+                "suggested_title": f"{mname} · {ifname} RX/TX",
+                "suggested_style": "line",
+                "discovered": True,
+                "detail": "Uma série linear com RX e TX separados",
             })
 
         # 1f. Local plugins reported by the agent
@@ -2539,7 +4346,7 @@ def discover_client_monitoring_items(
                 "suggested_title": f"{tname} · {if_name} (Status)",
                 "suggested_style": "traffic_light",
                 "discovered": True,
-                "detail": f"Índice {iface.get('index', idx_i + 1)} · RX {in_mb:.1f} MB / TX {out_mb:.1f} MB",
+                "detail": f"Índice {iface.get('index', idx_i + 1)} · RX {in_mb:.1f} MiB acumulados / TX {out_mb:.1f} MiB acumulados",
             })
             _add({
                 "uid": f"snmp:{tname.casefold()}:if:{if_name}:in_mb",
@@ -2550,9 +4357,9 @@ def discover_client_monitoring_items(
                 "snmp_target_name": tname,
                 "source_kind": "snmp_interface",
                 "source_key": f"{if_name}|in_mb",
-                "item_name": f"Interface {if_name} — Tráfego RX (MB)",
-                "unit": "MB",
-                "current_display": f"{in_mb:.1f} MB ({oper.upper()})",
+                "item_name": f"Interface {if_name} — RX acumulado (MiB)",
+                "unit": "MiB",
+                "current_display": f"{in_mb:.1f} MiB acumulados ({oper.upper()})",
                 "current_value": in_mb,
                 "suggested_title": f"{tname} · {if_name} RX",
                 "suggested_style": "kpi",
@@ -2568,14 +4375,32 @@ def discover_client_monitoring_items(
                 "snmp_target_name": tname,
                 "source_kind": "snmp_interface",
                 "source_key": f"{if_name}|out_mb",
-                "item_name": f"Interface {if_name} — Tráfego TX (MB)",
-                "unit": "MB",
-                "current_display": f"{out_mb:.1f} MB ({oper.upper()})",
+                "item_name": f"Interface {if_name} — TX acumulado (MiB)",
+                "unit": "MiB",
+                "current_display": f"{out_mb:.1f} MiB acumulados ({oper.upper()})",
                 "current_value": out_mb,
                 "suggested_title": f"{tname} · {if_name} TX",
                 "suggested_style": "kpi",
                 "discovered": True,
                 "detail": f"Speed {speed} Mbps",
+            })
+            _add({
+                "uid": f"snmp:{tname.casefold()}:if:{if_name}:ifIndex={int(iface.get('index') or idx_i + 1)}:rx_tx",
+                "category": "snmp_interface",
+                "category_label": "SNMP Padrão · Interface",
+                "target_label": target_lbl,
+                "machine_id": int(s["collector_machine_id"]) if s.get("collector_machine_id") else None,
+                "snmp_target_name": tname,
+                "source_kind": "snmp_interface_traffic",
+                "source_key": f"{if_name}|ifIndex={int(iface.get('index') or idx_i + 1)}",
+                "item_name": f"Interface {if_name} — RX + TX (taxa)",
+                "unit": "B/s",
+                "current_display": f"RX acumulado {in_mb:.1f} MiB · TX acumulado {out_mb:.1f} MiB",
+                "current_value": None,
+                "suggested_title": f"{tname} · {if_name} RX/TX",
+                "suggested_style": "line",
+                "discovered": True,
+                "detail": "Uma série linear com RX e TX separados",
             })
 
         # 2c. Custom SNMP scan results (extra OIDs & MIB profiles GET/WALK)
@@ -2723,7 +4548,25 @@ def discover_client_monitoring_items(
                         "detail": f"OID {oid_val} · configurado no coletor",
                     })
 
-    return items
+    snmp_policy_by_target = {
+        (int(target.get("collector_machine_id") or 0), str(target.get("target_name") or "").casefold()):
+            normalize_snmp_monitoring_policy(target.get("monitoring_policy"))
+        for target in client_snmp
+        if target.get("collector_machine_id") and str(target.get("target_name") or "").strip()
+    }
+    filtered_items: list[dict[str, Any]] = []
+    for entry in items:
+        if not str(entry.get("category") or "").startswith("snmp_"):
+            filtered_items.append(entry)
+            continue
+        policy = snmp_policy_by_target.get(
+            (int(entry.get("machine_id") or 0), str(entry.get("snmp_target_name") or "").casefold())
+        )
+        item_key = f"{entry.get('source_kind') or ''}:{entry.get('source_key') or ''}"
+        if policy and not policy["items"].get(item_key, {}).get("enabled", True):
+            continue
+        filtered_items.append(entry)
+    return filtered_items
 
 
 def normalize_nagvis_markers(raw_markers: list[dict[str, Any]] | str | None) -> list[dict[str, Any]]:
@@ -2745,7 +4588,7 @@ def normalize_nagvis_markers(raw_markers: list[dict[str, Any]] | str | None) -> 
             mid_key = f"{mid_key}_{idx}"
         seen.add(mid_key)
         kind = str(item.get("kind") or "machine").strip().lower()
-        if kind not in ("machine", "service", "snmp"):
+        if kind not in ("machine", "service", "snmp", "item"):
             kind = "machine"
         try:
             x_pct = max(2.0, min(98.0, float(item.get("x_pct", 50.0))))
@@ -2765,6 +4608,9 @@ def normalize_nagvis_markers(raw_markers: list[dict[str, Any]] | str | None) -> 
                 "machine_id": target_mid_int,
                 "service_name": str(item.get("service_name") or "").strip()[:120],
                 "snmp_target_name": str(item.get("snmp_target_name") or "").strip()[:120],
+                "source_kind": str(item.get("source_kind") or "").strip()[:40],
+                "source_key": str(item.get("source_key") or "").strip()[:200],
+                "unit": str(item.get("unit") or "").strip()[:24],
                 "x_pct": round(x_pct, 2),
                 "y_pct": round(y_pct, 2),
             }
@@ -2790,17 +4636,17 @@ def build_default_grid_layout(first_machine_id: int | None = None) -> list[dict[
     return widgets
 
 
-def list_client_dashboards(conn: sqlite3.Connection, client_id: int) -> list[dict[str, Any]]:
+def list_client_dashboards(conn: Any, client_id: int) -> list[dict[str, Any]]:
     ensure_monitoring_schema(conn)
     rows = conn.execute(
-        "SELECT * FROM monitoring_dashboards WHERE client_id=? ORDER BY page_order ASC, id ASC",
+        "SELECT * FROM monitoring_dashboards WHERE client_id=%s ORDER BY page_order ASC, id ASC",
         (int(client_id),),
     ).fetchall()
     return [dict(r) for r in rows]
 
 
 def create_client_dashboard(
-    conn: sqlite3.Connection,
+    conn: Any,
     client_id: int,
     name: str,
     *,
@@ -2820,7 +4666,7 @@ def create_client_dashboard(
     dtype = "nagvis" if dashboard_type == "nagvis" else "grid"
     rot_sec = max(5, min(3600, int(rotation_seconds or 30)))
     next_order = conn.execute(
-        "SELECT COALESCE(MAX(page_order), -1) + 1 FROM monitoring_dashboards WHERE client_id=?",
+        "SELECT COALESCE(MAX(page_order), -1) + 1 FROM monitoring_dashboards WHERE client_id=%s",
         (int(client_id),),
     ).fetchone()[0]
     stamp = utc_now_iso()
@@ -2830,7 +4676,7 @@ def create_client_dashboard(
             client_id, name, page_order, dashboard_type, layout_json,
             rotation_enabled, rotation_seconds, background_image_b64, background_image_mime,
             markers_json, created_by, created_at, updated_at
-        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+        ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id
         """,
         (
             int(client_id),
@@ -2848,11 +4694,11 @@ def create_client_dashboard(
             stamp,
         ),
     )
-    return int(cur.lastrowid)
+    return int(cur.fetchone()["id"])
 
 
 def update_client_dashboard(
-    conn: sqlite3.Connection,
+    conn: Any,
     dashboard_id: int,
     *,
     name: str | None = None,
@@ -2863,9 +4709,10 @@ def update_client_dashboard(
     markers: list[dict[str, Any]] | None = None,
     background_image_mime: str | None = None,
     background_image_b64: str | None = None,
+    fullscreen_aspect_ratio: str | None = None,
 ) -> None:
     ensure_monitoring_schema(conn)
-    row = conn.execute("SELECT * FROM monitoring_dashboards WHERE id=?", (int(dashboard_id),)).fetchone()
+    row = conn.execute("SELECT * FROM monitoring_dashboards WHERE id=%s", (int(dashboard_id),)).fetchone()
     if not row:
         raise ValueError("Dashboard não encontrado.")
     new_name = str(name).strip()[:100] if name is not None else row["name"]
@@ -2878,20 +4725,29 @@ def update_client_dashboard(
     new_markers = json.dumps(normalize_nagvis_markers(markers), separators=(",", ":")) if markers is not None else row["markers_json"]
     new_mime = background_image_mime if background_image_mime is not None else row["background_image_mime"]
     new_b64 = background_image_b64 if background_image_b64 is not None else row["background_image_b64"]
+    valid_aspect_ratios = {"16:9", "16:10", "21:9", "Full"}
+    stored_aspect_ratio = str(row["fullscreen_aspect_ratio"] or "16:9")
+    if fullscreen_aspect_ratio is not None:
+        new_aspect_ratio = str(fullscreen_aspect_ratio).strip()
+        if new_aspect_ratio not in valid_aspect_ratios:
+            raise ValueError("Formato de tela cheia inválido.")
+    else:
+        new_aspect_ratio = stored_aspect_ratio if stored_aspect_ratio in valid_aspect_ratios else "16:9"
     conn.execute(
         """
         UPDATE monitoring_dashboards
-        SET name=?, page_order=?, rotation_enabled=?, rotation_seconds=?,
-            layout_json=?, markers_json=?, background_image_mime=?, background_image_b64=?, updated_at=?
-        WHERE id=?
+        SET name=%s, page_order=%s, rotation_enabled=%s, rotation_seconds=%s,
+            layout_json=%s, markers_json=%s, background_image_mime=%s, background_image_b64=%s,
+            fullscreen_aspect_ratio=%s, updated_at=%s
+        WHERE id=%s
         """,
-        (new_name, new_order, new_rot_en, new_rot_sec, new_layout, new_markers, new_mime, new_b64, utc_now_iso(), int(dashboard_id)),
+        (new_name, new_order, new_rot_en, new_rot_sec, new_layout, new_markers, new_mime, new_b64, new_aspect_ratio, utc_now_iso(), int(dashboard_id)),
     )
 
 
-def delete_client_dashboard(conn: sqlite3.Connection, dashboard_id: int) -> None:
+def delete_client_dashboard(conn: Any, dashboard_id: int) -> None:
     ensure_monitoring_schema(conn)
-    conn.execute("DELETE FROM monitoring_dashboards WHERE id=?", (int(dashboard_id),))
+    conn.execute("DELETE FROM monitoring_dashboards WHERE id=%s", (int(dashboard_id),))
 
 
 # ---------------------------------------------------------------------------
@@ -2942,6 +4798,30 @@ BUILTIN_MIB_TEMPLATES: dict[str, dict[str, Any]] = {
             {"label": "ups_battery_temp", "oid": ".1.3.6.1.4.1.318.1.1.1.2.2.2.0", "mode": "get", "unit": "°C"},
             {"label": "ups_input_voltage", "oid": ".1.3.6.1.4.1.318.1.1.1.3.2.1.0", "mode": "get", "unit": "V"},
             {"label": "ups_output_load", "oid": ".1.3.6.1.4.1.318.1.1.1.4.2.3.0", "mode": "get", "unit": "%"},
+        ],
+    },
+    "Juniper JunOS Hardware e BGP4": {
+        "vendor": "Juniper Networks / IETF",
+        "description": "Estado, temperatura e CPU dos módulos Juniper via JUNIPER-MIB e estado dos peers BGP via BGP4-MIB. Perfil de leitura; escalas/unidades dependem do modelo e firmware.",
+        "oids": [
+            {"label": "jnx_operating_descr", "oid": ".1.3.6.1.4.1.2636.3.1.13.1.5", "mode": "walk", "unit": ""},
+            {"label": "jnx_operating_state", "oid": ".1.3.6.1.4.1.2636.3.1.13.1.6", "mode": "walk", "unit": "enum"},
+            {"label": "jnx_operating_temp", "oid": ".1.3.6.1.4.1.2636.3.1.13.1.7", "mode": "walk", "unit": "°C"},
+            {"label": "jnx_operating_cpu_pct", "oid": ".1.3.6.1.4.1.2636.3.1.13.1.8", "mode": "walk", "unit": "%"},
+            {"label": "bgp_peer_state", "oid": ".1.3.6.1.2.1.15.3.1.2", "mode": "walk", "unit": "enum"},
+        ],
+    },
+    "Nobreak SNMP padrão (UPS-MIB RFC 1628)": {
+        "vendor": "Genérico (RFC 1628)",
+        "description": "Perfil interoperável para UPS que implementam UPS-MIB: fabricante/modelo, status/carga/temperatura/autonomia da bateria e carga de saída. APC PowerNet permanece disponível como perfil específico.",
+        "oids": [
+            {"label": "ups_manufacturer", "oid": ".1.3.6.1.2.1.33.1.1.1.0", "mode": "get", "unit": ""},
+            {"label": "ups_model", "oid": ".1.3.6.1.2.1.33.1.1.2.0", "mode": "get", "unit": ""},
+            {"label": "ups_battery_status", "oid": ".1.3.6.1.2.1.33.1.2.1.0", "mode": "get", "unit": "enum"},
+            {"label": "ups_battery_minutes", "oid": ".1.3.6.1.2.1.33.1.2.3.0", "mode": "get", "unit": "min"},
+            {"label": "ups_battery_capacity", "oid": ".1.3.6.1.2.1.33.1.2.4.0", "mode": "get", "unit": "%"},
+            {"label": "ups_battery_temp", "oid": ".1.3.6.1.2.1.33.1.2.7.0", "mode": "get", "unit": "°C"},
+            {"label": "ups_output_load", "oid": ".1.3.6.1.2.1.33.1.4.4.1.0", "mode": "get", "unit": "%"},
         ],
     },
     "Impressoras (Printer-MIB RFC 3805)": {
@@ -3081,11 +4961,11 @@ def normalize_mib_oids(raw_oids: list[dict[str, Any]] | str | None) -> list[dict
     return cleaned
 
 
-def list_mib_profiles(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+def list_mib_profiles(conn: Any) -> list[dict[str, Any]]:
     ensure_monitoring_schema(conn)
     rows = conn.execute(
         "SELECT id, name, vendor, description, mib_filename, oids_json, created_by, created_at, updated_at "
-        "FROM snmp_mib_profiles ORDER BY vendor COLLATE NOCASE, name COLLATE NOCASE"
+        "FROM snmp_mib_profiles ORDER BY vendor , name "
     ).fetchall()
     result = []
     for r in rows:
@@ -3096,7 +4976,7 @@ def list_mib_profiles(conn: sqlite3.Connection) -> list[dict[str, Any]]:
 
 
 def upsert_mib_profile(
-    conn: sqlite3.Connection,
+    conn: Any,
     *,
     name: str,
     vendor: str = "",
@@ -3114,15 +4994,15 @@ def upsert_mib_profile(
     if not norm_oids:
         raise ValueError("Informe ao menos um OID numérico válido (ex.: .1.3.6.1.4.1.14988.1.1.3.10.0).")
     stamp = utc_now_iso()
-    existing = conn.execute("SELECT id FROM snmp_mib_profiles WHERE name=?", (clean_name,)).fetchone()
+    existing = conn.execute("SELECT id FROM snmp_mib_profiles WHERE name=%s", (clean_name,)).fetchone()
     oids_json = json.dumps(norm_oids, separators=(",", ":"))
     if existing:
         conn.execute(
             """
             UPDATE snmp_mib_profiles
-            SET vendor=?, description=?, mib_filename=COALESCE(NULLIF(?,''), mib_filename),
-                mib_content=COALESCE(NULLIF(?,''), mib_content), oids_json=?, updated_at=?
-            WHERE id=?
+            SET vendor=%s, description=%s, mib_filename=COALESCE(NULLIF(%s,''), mib_filename),
+                mib_content=COALESCE(NULLIF(%s,''), mib_content), oids_json=%s, updated_at=%s
+            WHERE id=%s
             """,
             (
                 str(vendor or "").strip()[:80],
@@ -3139,7 +5019,7 @@ def upsert_mib_profile(
         """
         INSERT INTO snmp_mib_profiles (
             name, vendor, description, mib_filename, mib_content, oids_json, created_by, created_at, updated_at
-        ) VALUES (?,?,?,?,?,?,?,?,?)
+        ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id
         """,
         (
             clean_name,
@@ -3153,21 +5033,25 @@ def upsert_mib_profile(
             stamp,
         ),
     )
-    return int(cur.lastrowid)
+    return int(cur.fetchone()["id"])
 
 
-def delete_mib_profile(conn: sqlite3.Connection, profile_id: int) -> None:
+def delete_mib_profile(conn: Any, profile_id: int) -> None:
     ensure_monitoring_schema(conn)
-    conn.execute("DELETE FROM snmp_mib_profiles WHERE id=?", (int(profile_id),))
+    conn.execute("DELETE FROM snmp_mib_profiles WHERE id=%s", (int(profile_id),))
 
 
 def resolve_snmp_targets_with_mibs(
-    conn: sqlite3.Connection, targets: list[dict[str, Any]]
+    conn: Any,
+    targets: list[dict[str, Any]],
+    *,
+    profiles_by_id: dict[int, dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Attach resolved equipment-specific MIB OIDs to each SNMP target pushed to the agent."""
     if not targets:
         return []
-    profiles_by_id = {int(p["id"]): p for p in list_mib_profiles(conn)}
+    if profiles_by_id is None:
+        profiles_by_id = {int(p["id"]): p for p in list_mib_profiles(conn)}
     enriched: list[dict[str, Any]] = []
     for t in targets:
         if not isinstance(t, dict):
@@ -3203,10 +5087,9 @@ def resolve_snmp_targets_with_mibs(
 
 
 # ---------------------------------------------------------------------------
-# Synapse Plugin Catalog, External .mkp Importer (exchange.checkmk.com) & Remote Push
+# Synapse Plugin Catalog & Remote Push
 # ---------------------------------------------------------------------------
 
-MAX_MKP_BYTES = 5 * 1024 * 1024
 MAX_PLUGIN_SCRIPT_BYTES = 256 * 1024
 VALID_PLUGIN_OS = ("any", "linux", "windows", "darwin")
 VALID_PLUGIN_INTERPRETERS = ("auto", "sh", "bash", "python3", "powershell", "cmd")
@@ -3352,7 +5235,91 @@ BUILTIN_SYNAPSE_PLUGIN_TEMPLATES: dict[str, dict[str, Any]] = {
             'Write-Output "P `"Windows EventLog Erros 1h`" eventlog_errors=$total;5;20|system_errors=$sysErr|app_errors=$appErr System: $sysErr | Application: $appErr (ultima 1h)"',
         ]) + "\n",
     },
+    "Synapse: Pressão de Swap (Linux)": {
+        "description": "Calcula o percentual de swap usado lendo /proc/meminfo, sem alterar configurações do sistema.",
+        "target_os": "linux",
+        "filename": "synapse_swap_pressure.sh",
+        "interpreter": "sh",
+        "interval_seconds": 60,
+        "timeout_seconds": 5,
+        "script_content": "\n".join([
+            "#!/bin/sh",
+            "TOTAL=$(awk '/^SwapTotal:/ {print $2}' /proc/meminfo 2>/dev/null)",
+            "FREE=$(awk '/^SwapFree:/ {print $2}' /proc/meminfo 2>/dev/null)",
+            'case "$TOTAL:$FREE" in *[!0-9:]*|:*) echo \'3 "Swap Pressure" - Nao foi possivel ler /proc/meminfo\'; exit 0;; esac',
+            'if [ "$TOTAL" -eq 0 ]; then echo \'0 "Swap Pressure" swap_used_percent=0%;70;90 Sem swap configurada\'; exit 0; fi',
+            'USED=$((TOTAL - FREE)); PCT=$((USED * 100 / TOTAL))',
+            'if [ "$PCT" -ge 90 ]; then STATE=2; elif [ "$PCT" -ge 70 ]; then STATE=1; else STATE=0; fi',
+            'echo "$STATE \\"Swap Pressure\\" swap_used_percent=${PCT}%;70;90 Uso de swap: ${PCT}%"',
+        ]) + "\n",
+    },
+    "Synapse: Ocupação de Sistemas de Arquivos (Linux)": {
+        "description": "Acompanha o maior percentual de ocupação entre sistemas de arquivos locais, sem executar ações corretivas.",
+        "target_os": "linux",
+        "filename": "synapse_filesystem_pressure.sh",
+        "interpreter": "sh",
+        "interval_seconds": 60,
+        "timeout_seconds": 5,
+        "script_content": "\n".join([
+            "#!/bin/sh",
+            "if ! command -v df >/dev/null 2>&1; then echo '3 \"Filesystem Pressure\" - utilitario df indisponivel'; exit 0; fi",
+            "RESULT=$(df -P -x tmpfs -x devtmpfs -x squashfs 2>/dev/null | awk 'NR>1 && $5 ~ /^[0-9]+%$/ {value=$5+0; if(value>max){max=value; mount=$6}} END {print max, mount}')",
+            'if [ $? -ne 0 ] || [ -z "$RESULT" ]; then echo \'3 "Filesystem Pressure" - nenhum sistema de arquivos elegivel\'; exit 0; fi',
+            'PCT=${RESULT%% *}; MOUNT=${RESULT#* }',
+            'if [ "$PCT" -ge 90 ]; then STATE=2; elif [ "$PCT" -ge 80 ]; then STATE=1; else STATE=0; fi',
+            'echo "$STATE \\"Filesystem Pressure\\" filesystem_used_percent=${PCT}%;80;90 Maior ocupacao: ${PCT}% em ${MOUNT}"',
+        ]) + "\n",
+    },
+    "Synapse: Conexão TCP Local (Python)": {
+        "description": "Mede a resposta de uma porta TCP no próprio host, configurada por SYNAPSE_TCP_PORT; não realiza varredura de rede.",
+        "target_os": "any",
+        "filename": "synapse_local_tcp.py",
+        "interpreter": "python3",
+        "interval_seconds": 60,
+        "timeout_seconds": 5,
+        "script_content": "\n".join([
+            "#!/usr/bin/env python3",
+            "import os, socket, time",
+            "try:",
+            "    port = int(os.environ.get('SYNAPSE_TCP_PORT', '22'))",
+            "    if not 1 <= port <= 65535: raise ValueError()",
+            "except ValueError:",
+            "    print('3 \"Local TCP\" - SYNAPSE_TCP_PORT deve estar entre 1 e 65535')",
+            "    raise SystemExit(0)",
+            "started = time.monotonic()",
+            "try:",
+            "    with socket.create_connection(('127.0.0.1', port), timeout=2): pass",
+            "    ms = (time.monotonic() - started) * 1000",
+            "    state = 0 if ms < 500 else 1",
+            "    print(f'P \"Local TCP\" connect_ms={ms:.1f}ms;500;1500 Resposta da porta local {port}: {ms:.1f} ms')",
+            "except OSError:",
+            "    print(f'2 \"Local TCP\" connect_ms=0ms;500;1500 Sem resposta na porta local {port}')",
+        ]) + "\n",
+    },
 }
+
+# Original additions for integrations that are not provided by native agent checks.
+from synapse_plugin_templates_ext import BUILTIN_SYNAPSE_PLUGIN_TEMPLATES_EXT
+
+BUILTIN_SYNAPSE_PLUGIN_TEMPLATES.update(BUILTIN_SYNAPSE_PLUGIN_TEMPLATES_EXT)
+
+
+def apply_builtin_plugin_thresholds(template: dict[str, Any], script_content: str, values: list[int]) -> str:
+    """Embed configured thresholds only where a template declares a unique replacement token."""
+    fields = template.get("threshold_fields") or []
+    if len(fields) != len(values):
+        raise ValueError("Quantidade de limiares recebida não corresponde ao modelo.")
+    result = str(script_content)
+    for field, value in zip(fields, values):
+        source = str(field.get("source") or "")
+        replacement = str(field.get("replacement") or "")
+        if not source or not replacement or result.count(source) != 1:
+            raise ValueError(f"Não foi possível validar o padrão do limiar '{field.get('label', 'valor')}'.")
+        numeric = int(value)
+        if numeric < 0 or numeric > 1_000_000:
+            raise ValueError("Valor de limiar fora da faixa permitida.")
+        result = result.replace(source, replacement.format(value=numeric), 1)
+    return result
 
 
 def sanitize_plugin_filename(raw: str) -> str:
@@ -3450,167 +5417,27 @@ def validate_agent_plugin_script(filename: str, target_os: str, interpreter: str
     return {"ok": not issues, "syntax_checked": syntax_checked, "issues": issues, "warnings": warnings}
 
 
-def _extract_snmp_trees_from_python(py_source: str, source_file: str) -> list[dict[str, Any]]:
-    """Safely extract numeric OIDs from Checkmk SNMPTree(base='...', oids=[...]) declarations via regex."""
-    extracted: list[dict[str, Any]] = []
-    seen_oids: set[str] = set()
-    tree_re = re.compile(
-        r"SNMPTree\s*\(\s*base\s*=\s*['\"](\.?1\.3\.6(?:\.\d+)+)['\"].*?oids\s*=\s*\[(.*?)\]",
-        re.DOTALL,
-    )
-    str_re = re.compile(r"['\"](\d+(?:\.\d+)*)['\"]")
-    stem = re.sub(r"[^a-zA-Z0-9_]+", "_", os.path.splitext(os.path.basename(source_file))[0]).strip("_") or "cmk"
-    for idx, match in enumerate(tree_re.finditer(py_source)):
-        base = match.group(1)
-        if not base.startswith("."):
-            base = "." + base
-        oids_block = match.group(2)
-        sub_oids = str_re.findall(oids_block)
-        if not sub_oids:
-            if base not in seen_oids:
-                seen_oids.add(base)
-                extracted.append({"label": f"{stem}_tree_{idx + 1}", "oid": base, "mode": "walk", "unit": ""})
-            continue
-        for s_oid in sub_oids[:24]:
-            full_oid = f"{base}.{s_oid.lstrip('.')}"
-            if full_oid in seen_oids:
-                continue
-            seen_oids.add(full_oid)
-            lbl = f"{stem}_{s_oid.replace('.', '_')}"[:60]
-            extracted.append({"label": lbl, "oid": full_oid, "mode": "walk", "unit": ""})
-    return extracted
-
-
-def parse_checkmk_mkp_package(raw_bytes: bytes, uploaded_filename: str = "package.mkp") -> dict[str, Any]:
-    """Safely parse a Checkmk Exchange .mkp package (tar.gz), extracting metadata, agent scripts and SNMP OIDs."""
-    if not raw_bytes or len(raw_bytes) > MAX_MKP_BYTES:
-        raise ValueError("O arquivo .mkp deve ter entre 1 byte e 5 MB.")
-    info: dict[str, Any] = {}
-    agent_scripts: list[dict[str, Any]] = []
-    snmp_oids: list[dict[str, Any]] = []
-    other_files: list[str] = []
-
-    def _safe_read_member(tf: tarfile.TarFile, member: tarfile.TarInfo, limit: int = MAX_PLUGIN_SCRIPT_BYTES) -> bytes:
-        if not member.isfile() or member.size > limit or member.size < 0:
-            return b""
-        if ".." in Path(member.name).parts or member.name.startswith("/"):
-            return b""
-        f = tf.extractfile(member)
-        return f.read(limit + 1)[:limit] if f else b""
-
-    try:
-        outer = tarfile.open(fileobj=io.BytesIO(raw_bytes), mode="r:*")
-    except tarfile.TarError as exc:
-        raise ValueError(f"Arquivo .mkp inválido (não é um tar/tar.gz válido): {exc}") from exc
-
-    with outer:
-        for member in outer.getmembers()[:80]:
-            mname = member.name.lstrip("./")
-            if mname == "info.json":
-                data = _safe_read_member(outer, member, limit=256 * 1024)
-                try:
-                    parsed_info = json.loads(data.decode("utf-8", errors="replace"))
-                    if isinstance(parsed_info, dict):
-                        info.update(parsed_info)
-                except Exception:
-                    pass
-            elif mname == "info":
-                data = _safe_read_member(outer, member, limit=256 * 1024)
-                try:
-                    parsed_info = ast.literal_eval(data.decode("utf-8", errors="replace"))
-                    if isinstance(parsed_info, dict) and not info:
-                        info.update(parsed_info)
-                except Exception:
-                    pass
-            elif mname.endswith(".tar"):
-                inner_bytes = _safe_read_member(outer, member, limit=MAX_MKP_BYTES)
-                if not inner_bytes:
-                    continue
-                try:
-                    with tarfile.open(fileobj=io.BytesIO(inner_bytes), mode="r:*") as inner:
-                        for im in inner.getmembers()[:120]:
-                            iname = im.name.lstrip("./")
-                            if not im.isfile():
-                                continue
-                            content_bytes = _safe_read_member(inner, im, limit=MAX_PLUGIN_SCRIPT_BYTES)
-                            if not content_bytes or b"\x00" in content_bytes[:1024]:
-                                continue
-                            text = content_bytes.decode("utf-8", errors="replace")
-                            if mname == "agents.tar" or "/agent" in iname.lower() or iname.startswith(("plugins/", "local/", "windows/")):
-                                fname = sanitize_plugin_filename(os.path.basename(iname))
-                                if not fname:
-                                    continue
-                                target_os, interp = _guess_plugin_os_and_interpreter(fname, text)
-                                if "windows" in iname.lower() and target_os == "linux":
-                                    target_os = "windows"
-                                agent_scripts.append({
-                                    "path": iname,
-                                    "filename": fname,
-                                    "target_os": target_os,
-                                    "interpreter": interp,
-                                    "script_content": text,
-                                    "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
-                                })
-                            elif iname.endswith(".py") and (
-                                mname in ("agent_based.tar", "cmk_addons_plugins.tar", "checks.tar")
-                                or "agent_based" in iname
-                            ):
-                                oids_found = _extract_snmp_trees_from_python(text, iname)
-                                snmp_oids.extend(oids_found)
-                                other_files.append(f"{mname}:{iname}")
-                            else:
-                                other_files.append(f"{mname}:{iname}")
-                except tarfile.TarError:
-                    continue
-
-    dedup_oids: list[dict[str, Any]] = []
-    seen_o: set[str] = set()
-    for item in snmp_oids:
-        if item["oid"] not in seen_o:
-            seen_o.add(item["oid"])
-            dedup_oids.append(item)
-
-    pkg_name = str(info.get("name") or os.path.splitext(os.path.basename(uploaded_filename))[0]).strip()[:80]
-    pkg_title = str(info.get("title") or pkg_name).strip()[:100]
-    pkg_ver = str(info.get("version") or "1.0").strip()[:32]
-    pkg_author = str(info.get("author") or "").strip()[:100]
-    pkg_desc = str(info.get("description") or "").strip()[:400]
-
-    return {
-        "name": pkg_name,
-        "title": pkg_title,
-        "version": pkg_ver,
-        "author": pkg_author,
-        "description": pkg_desc,
-        "agent_scripts": agent_scripts,
-        "snmp_oids": dedup_oids,
-        "other_files": other_files[:40],
-    }
-
-
-def list_agent_plugins(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+def list_agent_plugins(conn: Any) -> list[dict[str, Any]]:
     ensure_monitoring_schema(conn)
     rows = conn.execute(
         """
         SELECT p.*,
                (SELECT COUNT(*) FROM machine_agent_plugins m WHERE m.plugin_id = p.id) AS assigned_count
         FROM agent_plugins p
-        ORDER BY p.enabled DESC, p.name COLLATE NOCASE
+        ORDER BY p.enabled DESC, p.name 
         """
     ).fetchall()
     return [dict(r) for r in rows]
 
 
 def upsert_agent_plugin(
-    conn: sqlite3.Connection,
+    conn: Any,
     *,
     name: str,
     filename: str,
     script_content: str,
     description: str = "",
     source_type: str = "custom_script",
-    mkp_package_name: str = "",
-    mkp_version: str = "",
     target_os: str = "linux",
     interpreter: str = "auto",
     interval_seconds: int = 60,
@@ -3640,28 +5467,35 @@ def upsert_agent_plugin(
     src_clean = str(source_type or "custom_script").strip().lower()
     if src_clean.startswith("builtin_"):
         src_clean = "builtin_synapse"
-    if src_clean not in ("builtin_synapse", "mkp_import", "custom_script"):
+    if src_clean not in ("builtin_synapse", "custom_script"):
         src_clean = "custom_script"
     interval_clean = max(0, min(86400, int(interval_seconds or 0)))
     timeout_clean = max(2, min(30, int(timeout_seconds or 10)))
     digest = hashlib.sha256(raw_bytes).hexdigest()
+    if enabled:
+        from plugin_security import scan_agent_plugin_content
+        scan = scan_agent_plugin_content(
+            conn, raw_bytes, plugin_name=clean_name, filename=clean_file,
+            phase="activation", actor_username=actor_username,
+        )
+        if not scan["ok"]:
+            findings = "; ".join(match["rule_key"] for match in scan.get("matches", [])) or scan.get("error") or "scanner indisponível"
+            raise ValueError(f"Ativação bloqueada pela triagem de scripts: {findings}")
     stamp = utc_now_iso()
 
-    existing = conn.execute("SELECT id FROM agent_plugins WHERE name=?", (clean_name,)).fetchone()
+    existing = conn.execute("SELECT id FROM agent_plugins WHERE name=%s", (clean_name,)).fetchone()
     if existing:
         conn.execute(
             """
             UPDATE agent_plugins
-            SET description=?, source_type=?, mkp_package_name=?, mkp_version=?,
-                target_os=?, filename=?, interpreter=?, script_content=?, sha256=?,
-                interval_seconds=?, timeout_seconds=?, enabled=?, updated_at=?
-            WHERE id=?
+            SET description=%s, source_type=%s,
+                target_os=%s, filename=%s, interpreter=%s, script_content=%s, sha256=%s,
+                interval_seconds=%s, timeout_seconds=%s, enabled=%s, updated_at=%s
+            WHERE id=%s
             """,
             (
                 str(description or "").strip()[:400],
                 src_clean,
-                str(mkp_package_name or "").strip()[:100],
-                str(mkp_version or "").strip()[:32],
                 os_clean,
                 clean_file,
                 interp_clean,
@@ -3679,18 +5513,16 @@ def upsert_agent_plugin(
     cur = conn.execute(
         """
         INSERT INTO agent_plugins (
-            plugin_uid, name, description, source_type, mkp_package_name, mkp_version,
+            plugin_uid, name, description, source_type,
             target_os, filename, interpreter, script_content, sha256,
             interval_seconds, timeout_seconds, enabled, created_by, created_at, updated_at
-        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id
         """,
         (
             str(uuid.uuid4()),
             clean_name,
             str(description or "").strip()[:400],
             src_clean,
-            str(mkp_package_name or "").strip()[:100],
-            str(mkp_version or "").strip()[:32],
             os_clean,
             clean_file,
             interp_clean,
@@ -3704,25 +5536,25 @@ def upsert_agent_plugin(
             stamp,
         ),
     )
-    return int(cur.lastrowid)
+    return int(cur.fetchone()["id"])
 
 
-def delete_agent_plugin(conn: sqlite3.Connection, plugin_id: int) -> None:
+def delete_agent_plugin(conn: Any, plugin_id: int) -> None:
     ensure_monitoring_schema(conn)
-    conn.execute("DELETE FROM agent_plugins WHERE id=?", (int(plugin_id),))
+    conn.execute("DELETE FROM agent_plugins WHERE id=%s", (int(plugin_id),))
 
 
-def get_plugin_machine_ids(conn: sqlite3.Connection, plugin_id: int) -> list[int]:
+def get_plugin_machine_ids(conn: Any, plugin_id: int) -> list[int]:
     ensure_monitoring_schema(conn)
     rows = conn.execute(
-        "SELECT machine_id FROM machine_agent_plugins WHERE plugin_id=? ORDER BY machine_id",
+        "SELECT machine_id FROM machine_agent_plugins WHERE plugin_id=%s ORDER BY machine_id",
         (int(plugin_id),),
     ).fetchall()
     return [int(r["machine_id"]) for r in rows]
 
 
 def set_plugin_machines(
-    conn: sqlite3.Connection,
+    conn: Any,
     plugin_id: int,
     machine_ids: list[int],
     *,
@@ -3730,43 +5562,68 @@ def set_plugin_machines(
 ) -> None:
     ensure_monitoring_schema(conn)
     clean_ids = sorted({int(m) for m in (machine_ids or []) if int(m) > 0})
-    conn.execute("DELETE FROM machine_agent_plugins WHERE plugin_id=?", (int(plugin_id),))
+    if clean_ids:
+        placeholders = ",".join(["%s"] * len(clean_ids))
+        eligible_rows = conn.execute(
+            f"""SELECT m.id FROM app.machines m
+                JOIN agent_registrations ar ON ar.machine_id=m.id AND ar.client_id=m.client_id
+                WHERE m.monitoring_mode='agent' AND ar.status='active'
+                  AND m.id IN ({placeholders}) ORDER BY m.id""",
+            clean_ids,
+        ).fetchall()
+        eligible_ids = {int(row["id"]) for row in eligible_rows}
+        invalid_ids = sorted(set(clean_ids) - eligible_ids)
+        if invalid_ids:
+            raise ValueError("Plugins remotos só podem ser atribuídos a máquinas do mesmo cliente com agente ativo; dispositivos SNMP são monitorados pelo coletor e não executam scripts locais.")
+    conn.execute("DELETE FROM machine_agent_plugins WHERE plugin_id=%s", (int(plugin_id),))
     stamp = utc_now_iso()
     for mid in clean_ids:
         conn.execute(
-            "INSERT OR IGNORE INTO machine_agent_plugins(machine_id, plugin_id, assigned_by, assigned_at) VALUES(?,?,?,?)",
+            "INSERT INTO machine_agent_plugins(machine_id, plugin_id, assigned_by, assigned_at) VALUES(%s,%s,%s,%s)",
             (mid, int(plugin_id), str(actor_username or "")[:100], stamp),
         )
 
 
 def set_machine_plugins(
-    conn: sqlite3.Connection,
+    conn: Any,
     machine_id: int,
     plugin_ids: list[int],
     *,
     actor_username: str = "",
 ) -> None:
-    ensure_monitoring_schema(conn)
     clean_ids = sorted({int(p) for p in (plugin_ids or []) if int(p) > 0})
-    conn.execute("DELETE FROM machine_agent_plugins WHERE machine_id=?", (int(machine_id),))
+    ensure_monitoring_schema(conn)
+    if clean_ids:
+        eligible = conn.execute(
+            """SELECT 1 FROM app.machines m
+               JOIN agent_registrations ar ON ar.machine_id=m.id AND ar.client_id=m.client_id
+               WHERE m.id=%s AND m.monitoring_mode='agent' AND ar.status='active'""",
+            (int(machine_id),),
+        ).fetchone()
+        if not eligible:
+            raise ValueError("Plugins remotos só podem ser atribuídos a máquinas do mesmo cliente com agente ativo; dispositivos SNMP são monitorados pelo coletor e não executam scripts locais.")
+    conn.execute("DELETE FROM machine_agent_plugins WHERE machine_id=%s", (int(machine_id),))
     stamp = utc_now_iso()
     for pid in clean_ids:
         conn.execute(
-            "INSERT OR IGNORE INTO machine_agent_plugins(machine_id, plugin_id, assigned_by, assigned_at) VALUES(?,?,?,?)",
+            "INSERT INTO machine_agent_plugins(machine_id, plugin_id, assigned_by, assigned_at) VALUES(%s,%s,%s,%s)",
             (int(machine_id), pid, str(actor_username or "")[:100], stamp),
         )
 
 
-def resolve_machine_remote_plugins(conn: sqlite3.Connection, machine_id: int) -> list[dict[str, Any]]:
+def resolve_machine_remote_plugins(conn: Any, machine_id: int) -> list[dict[str, Any]]:
     """Build the signed-reply remote_plugins array for an agent based on its assigned enabled plugins."""
     ensure_monitoring_schema(conn)
     rows = conn.execute(
         """
-        SELECT p.plugin_uid, p.name, p.filename, p.target_os, p.interpreter,
+        SELECT p.id AS plugin_id, p.plugin_uid, p.name, p.filename, p.target_os, p.interpreter,
                p.script_content, p.sha256, p.interval_seconds, p.timeout_seconds
         FROM agent_plugins p
         JOIN machine_agent_plugins m ON m.plugin_id = p.id
-        WHERE m.machine_id=? AND p.enabled=1
+        JOIN app.machines host ON host.id=m.machine_id
+        JOIN agent_registrations ar ON ar.machine_id=host.id AND ar.client_id=host.client_id
+        WHERE m.machine_id=%s AND p.enabled=1
+          AND host.monitoring_mode='agent' AND ar.status='active'
         ORDER BY p.id ASC
         """,
         (int(machine_id),),
@@ -3774,6 +5631,14 @@ def resolve_machine_remote_plugins(conn: sqlite3.Connection, machine_id: int) ->
     specs: list[dict[str, Any]] = []
     for r in rows:
         content_bytes = str(r["script_content"] or "").encode("utf-8")
+        from plugin_security import scan_agent_plugin_content
+        scan = scan_agent_plugin_content(
+            conn, content_bytes, plugin_id=int(r["plugin_id"]),
+            plugin_name=str(r["name"] or ""), filename=str(r["filename"] or "plugin.txt"),
+            phase="delivery",
+        )
+        if not scan["ok"]:
+            continue
         specs.append({
             "id": str(r["plugin_uid"]),
             "name": str(r["name"]),

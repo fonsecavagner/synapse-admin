@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Vagner Fonseca / Synapse Admin Project.
+// SPDX-License-Identifier: AGPL-3.0-only; see LICENSE for the full text.
+
 package collector
 
 import (
@@ -12,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -30,7 +34,19 @@ var (
 	pluginCache   = make(map[string]cachedPluginOutput)
 )
 
-const maxPluginOutputBytes = 1 << 20
+const (
+	maxPluginOutputBytes        = 1 << 20
+	maxPluginsPerCycle          = 128
+	maxPluginCacheEntries       = 256
+	maxLocalPluginCycleDuration = 60 * time.Second
+)
+
+func pluginCountLimit(count int) (included int, omitted int) {
+	if count <= maxPluginsPerCycle {
+		return count, 0
+	}
+	return maxPluginsPerCycle, count - maxPluginsPerCycle
+}
 
 type limitedOutput struct {
 	mu        sync.Mutex
@@ -116,20 +132,29 @@ func CollectLocalPlugins(ctx context.Context, pluginsDir string) []PluginResult 
 	if err != nil {
 		return nil
 	}
-	results := make([]PluginResult, 0)
+	candidates := make([]os.DirEntry, 0, len(entries))
 	for _, entry := range entries {
 		if entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
 			continue
 		}
+		info, infoErr := entry.Info()
+		if infoErr != nil || (runtime.GOOS != "windows" && info.Mode()&0o111 == 0) {
+			continue
+		}
+		candidates = append(candidates, entry)
+	}
+	included, omitted := pluginCountLimit(len(candidates))
+	candidates = candidates[:included]
+	cycleCtx, cancel := context.WithTimeout(ctx, maxLocalPluginCycleDuration)
+	defer cancel()
+	results := make([]PluginResult, 0)
+	for index, entry := range candidates {
+		if cycleCtx.Err() != nil {
+			omitted += len(candidates) - index
+			break
+		}
 		fullPath := filepath.Join(pluginsDir, entry.Name())
-		info, err := entry.Info()
-		if err != nil {
-			continue
-		}
-		if runtime.GOOS != "windows" && info.Mode()&0o111 == 0 {
-			continue
-		}
-		out, err := runScriptWithTimeout(ctx, fullPath, "auto", 10*time.Second)
+		out, err := runScriptWithTimeout(cycleCtx, fullPath, "auto", 10*time.Second)
 		if err != nil {
 			results = append(results, PluginResult{
 				Name:    entry.Name(),
@@ -142,15 +167,35 @@ func CollectLocalPlugins(ctx context.Context, pluginsDir string) []PluginResult 
 		parsed := ParsePluginLocalOutput(out, entry.Name(), "local", "")
 		results = append(results, parsed...)
 	}
+	if omitted > 0 {
+		results = append(results, PluginResult{
+			Name: "Plugins locais não executados", Status: "WARN",
+			Summary: fmt.Sprintf("%d plugin(s) não executados: limite por ciclo ou orçamento total de 60 segundos atingido", omitted),
+			Source:  "local",
+		})
+	}
 	return results
 }
 
-// SyncAndCollectRemotePlugins verifies SHA-256 of Ed25519-authenticated plugins pushed by the server,
-// writes them to managedDir with restricted permissions, prunes removed plugins, and runs them
-// respecting each plugin's cache interval and timeout. Only active when cfg.AllowRemotePlugins is true.
+// SyncAndCollectRemotePlugins reconciles the authenticated server policy, then executes active
+// plugins locally under the agent service account. An empty or disabled policy prunes managed files.
 func SyncAndCollectRemotePlugins(ctx context.Context, cfg *config.Config, managedDir string) []PluginResult {
-	if !cfg.AllowRemotePlugins || len(cfg.ServerPlugins) == 0 || strings.TrimSpace(managedDir) == "" {
+	return syncRemotePlugins(ctx, cfg, managedDir, true)
+}
+
+// ReconcileRemotePluginFiles applies a newly authenticated policy without executing code.
+// This lets disable/unassign/delete take effect as soon as the agent receives the next policy.
+func ReconcileRemotePluginFiles(cfg *config.Config, managedDir string) []PluginResult {
+	return syncRemotePlugins(context.Background(), cfg, managedDir, false)
+}
+
+func syncRemotePlugins(ctx context.Context, cfg *config.Config, managedDir string, execute bool) []PluginResult {
+	if cfg == nil || strings.TrimSpace(managedDir) == "" {
 		return nil
+	}
+	if !cfg.AllowRemotePlugins || cfg.BlockRemotePlugins || len(cfg.ServerPlugins) == 0 {
+		prunePluginResultCache(nil)
+		return pruneManagedPlugins(managedDir, nil)
 	}
 	if err := os.MkdirAll(managedDir, 0o700); err != nil {
 		return nil
@@ -165,6 +210,7 @@ func SyncAndCollectRemotePlugins(ctx context.Context, cfg *config.Config, manage
 	expectedFiles := make(map[string]struct{})
 	filenameHashes := make(map[string]string)
 	results := make([]PluginResult, 0)
+	activeCacheKeys := make(map[string]struct{}, len(cfg.ServerPlugins))
 
 	for _, spec := range cfg.ServerPlugins {
 		targetOS := strings.ToLower(strings.TrimSpace(spec.TargetOS))
@@ -209,7 +255,6 @@ func SyncAndCollectRemotePlugins(ctx context.Context, cfg *config.Config, manage
 		}
 		filenameHashes[fname] = gotHash
 
-		expectedFiles[fname] = struct{}{}
 		fullPath := filepath.Join(managedDir, fname)
 
 		// Rewrite only if missing or hash differs
@@ -240,13 +285,20 @@ func SyncAndCollectRemotePlugins(ctx context.Context, cfg *config.Config, manage
 				continue
 			}
 		}
-
-		// Cache interval check (e.g., 300s for heavy plugins like updates or SMART)
+		expectedFiles[fname] = struct{}{}
 		cacheInterval := time.Duration(spec.IntervalSeconds) * time.Second
 		if cacheInterval < 0 {
 			cacheInterval = 0
 		}
 		cacheKey := "remote:" + spec.ID + ":" + gotHash
+		if cacheInterval > 0 {
+			activeCacheKeys[cacheKey] = struct{}{}
+		}
+		if !execute {
+			continue
+		}
+
+		// Cache interval check (e.g., 300s for heavy plugins like updates or SMART)
 		if cacheInterval > 0 {
 			pluginCacheMu.Lock()
 			entry, ok := pluginCache[cacheKey]
@@ -291,18 +343,64 @@ func SyncAndCollectRemotePlugins(ctx context.Context, cfg *config.Config, manage
 		results = append(results, outResults...)
 	}
 
-	// Prune obsolete managed plugins removed on the server
-	if entries, err := os.ReadDir(managedDir); err == nil {
-		for _, e := range entries {
-			if e.IsDir() {
-				continue
-			}
-			if _, keep := expectedFiles[e.Name()]; !keep {
-				_ = os.Remove(filepath.Join(managedDir, e.Name()))
-			}
+	prunePluginResultCache(activeCacheKeys)
+	return append(results, pruneManagedPlugins(managedDir, expectedFiles)...)
+}
+
+func prunePluginResultCache(activeKeys map[string]struct{}) {
+	pluginCacheMu.Lock()
+	defer pluginCacheMu.Unlock()
+	for key := range pluginCache {
+		if _, active := activeKeys[key]; !active {
+			delete(pluginCache, key)
 		}
 	}
+	if len(pluginCache) <= maxPluginCacheEntries {
+		return
+	}
+	type cacheEntry struct {
+		key   string
+		ranAt time.Time
+	}
+	entries := make([]cacheEntry, 0, len(pluginCache))
+	for key, value := range pluginCache {
+		entries = append(entries, cacheEntry{key: key, ranAt: value.ranAt})
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].ranAt.Equal(entries[j].ranAt) {
+			return entries[i].key < entries[j].key
+		}
+		return entries[i].ranAt.Before(entries[j].ranAt)
+	})
+	for _, entry := range entries[:len(entries)-maxPluginCacheEntries] {
+		delete(pluginCache, entry.key)
+	}
+}
 
+func pruneManagedPlugins(managedDir string, keep map[string]struct{}) []PluginResult {
+	info, err := os.Lstat(managedDir)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return []PluginResult{{Name: "Remote plugins", Status: "CRIT", Summary: "diretório gerenciado inválido; limpeza de plugins cancelada", Source: "remote"}}
+	}
+	entries, err := os.ReadDir(managedDir)
+	if err != nil {
+		return []PluginResult{{Name: "Remote plugins", Status: "WARN", Summary: "não foi possível listar o diretório para reconciliar plugins locais", Source: "remote"}}
+	}
+	var results []PluginResult
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		if _, ok := keep[entry.Name()]; ok {
+			continue
+		}
+		if err := os.Remove(filepath.Join(managedDir, entry.Name())); err != nil && !os.IsNotExist(err) {
+			results = append(results, PluginResult{Name: entry.Name(), Status: "WARN", Summary: "não foi possível remover plugin revogado/desatribuído do diretório local: " + err.Error(), Source: "remote"})
+		}
+	}
 	return results
 }
 
@@ -346,11 +444,36 @@ func runScriptWithTimeout(ctx context.Context, fullPath, interpreter string, tim
 	default:
 		cmd = exec.CommandContext(cctx, fullPath)
 	}
+	// CommandContext's default cancellation kills only the immediate child.
+	// Platform helpers extend this to the process tree; WaitDelay bounds pipe waits.
+	cmd.Cancel = func() error { return terminatePluginProcessTree(cmd) }
+	cmd.WaitDelay = 2 * time.Second
+	configurePluginProcess(cmd)
 	output := &limitedOutput{}
 	cmd.Stdout = output
 	cmd.Stderr = output
-	err := cmd.Run()
-	return output.String(), err
+	if err := cmd.Start(); err != nil {
+		return output.String(), err
+	}
+	if err := attachPluginJob(cmd); err != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		return output.String(), fmt.Errorf("plugin process containment unavailable: %w", err)
+	}
+	wait := make(chan error, 1)
+	go func() { wait <- cmd.Wait() }()
+	select {
+	case err := <-wait:
+		_ = terminatePluginProcessTree(cmd) // close the job even after normal exit
+		return output.String(), err
+	case <-cctx.Done():
+		_ = terminatePluginProcessTree(cmd)
+		err := <-wait
+		if err == nil {
+			err = cctx.Err()
+		}
+		return output.String(), err
+	}
 }
 
 // ParsePluginLocalOutput parses standard Local Check lines (including quoted service names,
@@ -372,7 +495,7 @@ func ParsePluginLocalOutput(rawOutput, fallbackName, source, pluginID string) []
 		stateTok, rest := splitFirstToken(line)
 		upperState := strings.ToUpper(stateTok)
 		isValidState := upperState == "0" || upperState == "1" || upperState == "2" || upperState == "3" ||
-			upperState == "P" || upperState == "OK" || upperState == "WARN" || upperState == "CRIT"
+			upperState == "P" || upperState == "OK" || upperState == "WARN" || upperState == "CRIT" || upperState == "UNKNOWN"
 		if !isValidState || rest == "" {
 			continue
 		}
@@ -404,10 +527,12 @@ func ParsePluginLocalOutput(rawOutput, fallbackName, source, pluginID string) []
 		switch upperState {
 		case "0", "OK":
 			status = "OK"
-		case "1", "WARN", "3":
+		case "1", "WARN":
 			status = "WARN"
 		case "2", "CRIT":
 			status = "CRIT"
+		case "3", "UNKNOWN":
+			status = "UNKNOWN"
 		case "P":
 			status = evaluateDynamicPluginStatus(metrics)
 		}
@@ -567,8 +692,10 @@ func DefaultManagedPluginsDir(configPath string) string {
 func DescribeRemotePlugins(cfg *config.Config) string {
 	var b strings.Builder
 	mode := "DESABILITADO (somente coletores nativos)"
-	if cfg.AllowRemotePlugins {
-		mode = "HABILITADO (executa scripts assinados Ed25519 + verificados por SHA-256)"
+	if cfg.BlockRemotePlugins {
+		mode = "BLOQUEADO LOCALMENTE (veto de emergência; arquivos gerenciados serão removidos)"
+	} else if cfg.AllowRemotePlugins && len(cfg.ServerPlugins) > 0 {
+		mode = "POLÍTICA ATRIBUÍDA PELO SERVIDOR; scripts executados localmente com os privilégios do serviço do agente (sem sandbox)"
 	}
 	fmt.Fprintf(&b, "Modo de plugins remotos: %s\n", mode)
 	fmt.Fprintf(&b, "Plugins recebidos do servidor (%d):\n", len(cfg.ServerPlugins))

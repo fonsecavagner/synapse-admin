@@ -1,3 +1,6 @@
+# Copyright (C) 2026 Vagner Fonseca / Synapse Admin Project.
+# SPDX-License-Identifier: AGPL-3.0-only; see LICENSE for the full text.
+
 """Personalized Monitoring Reports (PDF A4) for Synapse Admin.
 
 Supports five custom monitoring report modes:
@@ -12,6 +15,8 @@ from __future__ import annotations
 import json
 import re
 from datetime import datetime, timedelta, timezone
+from client_scope import client_selector_options
+from server_time import format_server_datetime
 from typing import Any
 
 from telemetry import (
@@ -22,6 +27,17 @@ from telemetry import (
     open_telemetry_db,
     resolve_critical_disk,
 )
+from monitoring_helpers import format_uptime as _format_uptime_short, proc_mem_pct as _proc_mem_pct
+
+# Bound IN clauses to keep query parameter sets manageable.
+_REPORT_QUERY_BATCH_SIZE = 500
+
+
+def _id_batches(values: list[int], batch_size: int = _REPORT_QUERY_BATCH_SIZE):
+    """Yield bounded slices for SQL IN clauses."""
+    for start in range(0, len(values), batch_size):
+        yield values[start:start + batch_size]
+
 
 REPORT_WINDOW_OPTIONS = {
     "Última 1 hora": 1,
@@ -29,6 +45,9 @@ REPORT_WINDOW_OPTIONS = {
     "Últimas 24 horas": 24,
     "Últimos 7 dias": 24 * 7,
     "Últimos 30 dias": 24 * 30,
+    "Últimos 60 dias": 24 * 60,
+    "Últimos 120 dias": 24 * 120,
+    "Últimos 365 dias": 24 * 365,
 }
 
 MONITORING_REPORT_MODES = {
@@ -41,37 +60,8 @@ MONITORING_REPORT_MODES = {
 
 
 def format_local_datetime(iso_str: str | None) -> str:
-    """Convert an ISO UTC timestamp string to the system local timezone."""
-    raw = str(iso_str or "").strip()
-    if not raw:
-        return "—"
-    try:
-        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
-        local_dt = dt.astimezone()
-        return local_dt.strftime("%d/%m/%Y %H:%M:%S")
-    except ValueError:
-        return raw[:19]
-
-
-def _format_uptime_short(seconds: int | float | None) -> str:
-    sec = max(0, int(seconds or 0))
-    days, rem = divmod(sec, 86400)
-    hours, rem = divmod(rem, 3600)
-    mins, _ = divmod(rem, 60)
-    if days > 0:
-        return f"{days}d {hours}h {mins}m"
-    if hours > 0:
-        return f"{hours}h {mins}m"
-    return f"{mins}m"
-
-
-def _proc_mem_pct(proc: dict[str, Any]) -> float:
-    val = proc.get("mem_percent")
-    if val is None:
-        val = proc.get("memory_percent")
-    return round(float(val or 0.0), 2)
+    """Format stored timestamps in the server's configured local timezone."""
+    return format_server_datetime(iso_str)
 
 
 def _extract_plugin_summary(payload: dict[str, Any], plugin_name: str) -> tuple[str, str]:
@@ -86,27 +76,35 @@ def load_monitoring_snapshot_for_reports(
     db_path,
     allowed_client_ids: set[int] | None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Load all scoped monitored machines (with latest telemetry and hardware) and SNMP rows."""
+    """Load scoped monitored machines and their latest telemetry in bounded queries."""
+    regs: list[dict[str, Any]] = []
     with db_ctx() as conn:
         ensure_monitoring_schema(conn)
         query = """
-            SELECT ar.*, m.name AS machine_name, m.client_machine_number, m.ip_address,
+            SELECT ar.machine_id, ar.client_id, ar.status, ar.agent_uuid,
+                   ar.last_seen_at, ar.interval_seconds, ar.offline_after_seconds,
+                   ar.thresholds_json, ar.monitored_services_json, ar.monitoring_rules_json,
+                   m.name AS machine_name, m.client_machine_number, m.ip_address,
                    m.operating_system, m.category AS machine_type,
                    COALESCE(NULLIF(c.company,''), c.name) AS client_label
             FROM agent_registrations ar
             JOIN machines m ON m.id = ar.machine_id
             JOIN clients c ON c.id = ar.client_id
         """
-        params: list[Any] = []
-        if allowed_client_ids is not None:
+        if allowed_client_ids is None:
+            regs = [dict(r) for r in conn.execute(
+                query + " ORDER BY lower(COALESCE(NULLIF(c.company,''), c.name)), lower(m.name)"
+            )]
+        else:
             if not allowed_client_ids:
                 return [], []
-            ordered = sorted(allowed_client_ids)
-            ph = ",".join("?" for _ in ordered)
-            query += f" WHERE ar.client_id IN ({ph})"
-            params.extend(ordered)
-        query += " ORDER BY client_label COLLATE NOCASE, m.name COLLATE NOCASE"
-        regs = [dict(r) for r in conn.execute(query, params).fetchall()]
+            for client_batch in _id_batches(sorted(allowed_client_ids)):
+                ph = ",".join("%s" for _ in client_batch)
+                regs.extend(dict(r) for r in conn.execute(
+                    query + f" WHERE ar.client_id IN ({ph}) ORDER BY lower(COALESCE(NULLIF(c.company,''), c.name)), lower(m.name)",
+                    client_batch,
+                ))
+            regs.sort(key=lambda r: (str(r["client_label"]).casefold(), str(r["machine_name"]).casefold()))
 
     machine_ids = [int(r["machine_id"]) for r in regs]
     latest_map: dict[int, dict[str, Any]] = {}
@@ -114,16 +112,22 @@ def load_monitoring_snapshot_for_reports(
     snmp_rows: list[dict[str, Any]] = []
     if machine_ids:
         with open_telemetry_db(db_path) as tconn:
-            ph = ",".join("?" for _ in machine_ids)
-            for row in tconn.execute(f"SELECT * FROM telemetry_latest WHERE machine_id IN ({ph})", machine_ids).fetchall():
-                latest_map[int(row["machine_id"])] = dict(row)
-            for row in tconn.execute(f"SELECT * FROM hardware_inventory WHERE machine_id IN ({ph})", machine_ids).fetchall():
-                hw_map[int(row["machine_id"])] = dict(row)
-            for row in tconn.execute(
-                f"SELECT * FROM snmp_latest WHERE collector_machine_id IN ({ph}) ORDER BY target_name COLLATE NOCASE",
-                machine_ids,
-            ).fetchall():
-                snmp_rows.append(dict(row))
+            for batch in _id_batches(machine_ids):
+                ph = ",".join("%s" for _ in batch)
+                for row in tconn.execute(
+                    f"SELECT machine_id, collected_at, overall_status, cpu_percent, ram_percent, ram_used_bytes, ram_total_bytes, disk_max_percent, tcp_total, uptime_seconds, payload_json FROM telemetry_latest WHERE machine_id IN ({ph})",
+                    batch,
+                ):
+                    latest_map[int(row["machine_id"])] = dict(row)
+                for row in tconn.execute(
+                    f"SELECT machine_id, manufacturer, model, serial_number, cpu_model, cpu_cores, cpu_threads, ram_total_bytes, os_name, os_version, disks_json FROM hardware_inventory WHERE machine_id IN ({ph})",
+                    batch,
+                ):
+                    hw_map[int(row["machine_id"])] = dict(row)
+                snmp_rows.extend(dict(row) for row in tconn.execute(
+                    f"SELECT collector_machine_id, client_id, target_name, target_host, status, interfaces_up, interfaces_down, sys_uptime_seconds, collected_at FROM snmp_latest WHERE collector_machine_id IN ({ph}) ORDER BY lower(target_name)",
+                    batch,
+                ))
 
     now_dt = datetime.now(timezone.utc)
     enriched: list[dict[str, Any]] = []
@@ -143,44 +147,46 @@ def _load_period_stats(db_path, machine_ids: list[int], window_hours: int) -> di
     if not machine_ids:
         return {}
     since_iso = (datetime.now(timezone.utc) - timedelta(hours=int(window_hours))).strftime("%Y-%m-%dT%H:%M:%SZ")
-    ph = ",".join("?" for _ in machine_ids)
     out: dict[int, dict[str, Any]] = {}
     with open_telemetry_db(db_path) as tconn:
-        rows = tconn.execute(
-            f"""
-            SELECT machine_id,
-                   COUNT(*) AS samples,
-                   AVG(cpu_percent) AS avg_cpu, MAX(cpu_percent) AS max_cpu,
-                   AVG(ram_percent) AS avg_ram, MAX(ram_percent) AS max_ram,
-                   AVG(disk_max_percent) AS avg_disk, MAX(disk_max_percent) AS max_disk,
-                   MAX(tcp_total) AS max_tcp
-            FROM telemetry_samples
-            WHERE machine_id IN ({ph}) AND collected_at >= ?
-            GROUP BY machine_id
-            """,
-            [*machine_ids, since_iso],
-        ).fetchall()
-        for r in rows:
-            out[int(r["machine_id"])] = dict(r)
+        for batch in _id_batches(machine_ids):
+            ph = ",".join("%s" for _ in batch)
+            rows = tconn.execute(
+                f"""
+                SELECT machine_id, COUNT(*) AS samples,
+                       AVG(cpu_percent) AS avg_cpu, MAX(cpu_percent) AS max_cpu,
+                       AVG(ram_percent) AS avg_ram, MAX(ram_percent) AS max_ram,
+                       AVG(disk_max_percent) AS avg_disk, MAX(disk_max_percent) AS max_disk,
+                       MAX(tcp_total) AS max_tcp
+                FROM telemetry_samples
+                WHERE machine_id IN ({ph}) AND collected_at >= %s
+                GROUP BY machine_id
+                """,
+                [*batch, since_iso],
+            )
+            for r in rows:
+                out[int(r["machine_id"])] = dict(r)
     return out
 
 
 def _load_recent_events(db_path, machine_ids: list[int], window_hours: int, limit: int = 80) -> list[dict[str, Any]]:
-    if not machine_ids:
+    if not machine_ids or limit <= 0:
         return []
     since_iso = (datetime.now(timezone.utc) - timedelta(hours=int(window_hours))).strftime("%Y-%m-%dT%H:%M:%SZ")
-    ph = ",".join("?" for _ in machine_ids)
+    candidates: list[dict[str, Any]] = []
     with open_telemetry_db(db_path) as tconn:
-        rows = tconn.execute(
-            f"""
-            SELECT * FROM telemetry_events
-            WHERE machine_id IN ({ph}) AND created_at >= ?
-            ORDER BY created_at DESC
-            LIMIT ?
-            """,
-            [*machine_ids, since_iso, int(limit)],
-        ).fetchall()
-    return [dict(r) for r in rows]
+        for batch in _id_batches(machine_ids):
+            ph = ",".join("%s" for _ in batch)
+            rows = tconn.execute(
+                f"""SELECT machine_id, created_at, previous_status, new_status, summary
+                    FROM telemetry_events
+                    WHERE machine_id IN ({ph}) AND created_at >= %s
+                    ORDER BY created_at DESC LIMIT %s""",
+                [*batch, since_iso, int(limit)],
+            )
+            candidates.extend(dict(r) for r in rows)
+    candidates.sort(key=lambda e: str(e.get("created_at") or ""), reverse=True)
+    return candidates[:int(limit)]
 
 
 def collect_available_service_names(enriched: list[dict[str, Any]]) -> list[str]:
@@ -359,7 +365,7 @@ def build_monitoring_report_data(
 
     # --- MODES: CLIENT, MACHINES, SPECIFIC_MACHINES ---
     if mode == "client":
-        c_lbl = scoped_machines[0]["client_label"] if scoped_machines else f"Cliente #{client_id}"
+        c_lbl = scoped_machines[0]["client_label"] if scoped_machines else "Cliente"
         title = f"Relatório de Monitoramento — Cliente: {c_lbl}"
     elif mode == "specific_machines":
         title = f"Relatório de Monitoramento — Máquinas Específicas ({len(scoped_machines)})"
@@ -440,7 +446,7 @@ def build_monitoring_report_data(
             for d in (payload.get("disks") or []):
                 if not isinstance(d, dict):
                     continue
-                mp = str(d.get("mountpoint") or d.get("device") or "?")
+                mp = str(d.get("mountpoint") or d.get("device") or "%s")
                 is_crit = "Sim" if mp == crit_d["mountpoint"] else "Não"
                 disk_rows.append([
                     m["client_label"],
@@ -620,7 +626,7 @@ def render_monitoring_reports_ui(
     sel_machine_ids: list[int] = []
     sel_services: list[str] = []
 
-    client_map = {f"{company_label(c)} (#{c['id']})": int(c["id"]) for c in clients}
+    client_map = client_selector_options(clients)
 
     if mode == "client":
         if not client_map:

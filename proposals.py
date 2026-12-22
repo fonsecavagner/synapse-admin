@@ -1,9 +1,11 @@
+# Copyright (C) 2026 Vagner Fonseca / Synapse Admin Project.
+# SPDX-License-Identifier: AGPL-3.0-only; see LICENSE for the full text.
+
 from __future__ import annotations
 
 import hashlib
 import json
 import secrets
-import sqlite3
 from datetime import date, datetime, time as dt_time, timedelta
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from html import escape
@@ -11,7 +13,7 @@ from io import BytesIO
 from typing import Any, Callable
 from urllib.parse import quote, urlsplit
 
-from client_scope import get_allowed_client_ids, sql_client_filter
+from client_scope import client_selector_options, get_allowed_client_ids, is_client_allowed, sql_client_filter
 from crm import normalize_email, money_to_cents
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_CENTER
@@ -252,7 +254,7 @@ def build_proposal_pdf(payload: dict[str, Any], logo_bytes: bytes | None = None)
 
 
 def proposals_user_can_edit(conn, user_id: int) -> bool:
-    row = conn.execute("SELECT role,active,module_permissions FROM users WHERE id=?", (user_id,)).fetchone()
+    row = conn.execute("SELECT role,active,module_permissions FROM users WHERE id=%s", (user_id,)).fetchone()
     if not row or not row["active"]:
         return False
     if row["role"] == "admin":
@@ -265,7 +267,7 @@ def proposals_user_can_edit(conn, user_id: int) -> bool:
 
 
 def proposals_user_can_view(conn, user_id: int) -> bool:
-    row = conn.execute("SELECT role,active,module_permissions FROM users WHERE id=?", (user_id,)).fetchone()
+    row = conn.execute("SELECT role,active,module_permissions FROM users WHERE id=%s", (user_id,)).fetchone()
     if not row or not row["active"]:
         return False
     if row["role"] == "admin":
@@ -277,68 +279,101 @@ def proposals_user_can_view(conn, user_id: int) -> bool:
     return bool(isinstance(permissions, dict) and permissions.get("proposals") in ("view", "edit"))
 
 
+def proposal_client_is_allowed(conn, user: dict | None, client_id: int | None) -> bool:
+    """Revalidate current proposal tenant scope; null clients fail closed when restricted."""
+    return is_client_allowed(conn, user, client_id)
+
+
 def _revision_insert(conn, proposal_id: int, revision_number: int, payload: dict[str, Any], logo_bytes: bytes | None, actor: str, stamp: str) -> int:
     snapshot = dict(payload)
     snapshot["revision_number"] = int(revision_number)
     payload_json = _canonical_payload(snapshot)
     digest = revision_digest(payload_json, logo_bytes)
     cursor = conn.execute(
-        "INSERT INTO proposal_revisions(proposal_id,revision_number,payload_json,payload_sha256,logo_png,created_at,created_by) VALUES(?,?,?,?,?,?,?)",
+        "INSERT INTO proposal_revisions(proposal_id,revision_number,payload_json,payload_sha256,logo_png,created_at,created_by) VALUES(%s,%s,%s,%s,%s,%s,%s) RETURNING id",
         (proposal_id, revision_number, payload_json, digest, logo_bytes, stamp, actor),
     )
-    return int(cursor.lastrowid)
+    return int(cursor.fetchone()["id"])
 
 
-def create_proposal(db, client_id: int, payload: dict[str, Any], logo_bytes: bytes | None, actor: str, user_id: int, stamp: str, audit_event: Callable, source_template_id: int | None = None) -> tuple[int, int]:
+def create_proposal(db, client_id: int, payload: dict[str, Any], logo_bytes: bytes | None, actor: str, user_id: int, stamp: str, audit_event: Callable, source_template_id: int | None = None, user: dict | None = None, mark_as_template: bool = False) -> tuple[int, int]:
     with db() as conn:
-        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("BEGIN")
         if not proposals_user_can_edit(conn, user_id):
             raise PermissionError("Sua permissão de edição de propostas foi revogada. Atualize a página.")
-        client = conn.execute("SELECT id FROM clients WHERE id=?", (client_id,)).fetchone()
+        client = conn.execute("SELECT id FROM clients WHERE id=%s", (client_id,)).fetchone()
+        if not proposal_client_is_allowed(conn, user or {"id": user_id}, client_id):
+            raise PermissionError("O cliente selecionado não está autorizado para esta conta.")
         if not client:
             raise ValueError("A proposta precisa estar vinculada a um cliente cadastrado.")
         if source_template_id is not None:
-            source_template = conn.execute("SELECT status,current_revision_id FROM proposals WHERE id=?", (int(source_template_id),)).fetchone()
+            source_template = conn.execute("SELECT p.status,p.current_revision_id,p.client_id FROM proposals p JOIN proposal_templates pt ON pt.proposal_id=p.id WHERE p.id=%s", (int(source_template_id),)).fetchone()
+            if source_template and not proposal_client_is_allowed(conn, user or {"id": user_id}, source_template["client_id"]):
+                raise PermissionError("O modelo selecionado não está autorizado para esta conta.")
             if not source_template or source_template["status"] not in ("Sent", "Accepted") or not source_template["current_revision_id"]:
-                raise ValueError("O modelo selecionado não é uma proposta enviada disponível.")
-        cursor = conn.execute("INSERT INTO proposals(client_id,status,created_at,updated_at,created_by) VALUES(?,'Draft',?,?,?)", (client_id, stamp, stamp, actor))
-        proposal_id = int(cursor.lastrowid)
+                raise ValueError("O modelo selecionado precisa estar marcado como modelo e ter sido enviado ou aceito.")
+        cursor = conn.execute("INSERT INTO proposals(client_id,status,created_at,updated_at,created_by) VALUES(%s,'Draft',%s,%s,%s) RETURNING id", (client_id, stamp, stamp, actor))
+        proposal_id = int(cursor.fetchone()["id"])
+        if mark_as_template:
+            conn.execute("INSERT INTO proposal_templates(proposal_id,created_at,created_by) VALUES(%s,%s,%s)", (proposal_id, stamp, actor))
         revision_id = _revision_insert(conn, proposal_id, 1, payload, logo_bytes, actor, stamp)
-        conn.execute("UPDATE proposals SET current_revision_id=? WHERE id=?", (revision_id, proposal_id))
+        conn.execute("UPDATE proposals SET current_revision_id=%s WHERE id=%s", (revision_id, proposal_id))
         audit_details = {"client_id": client_id, "revision_id": revision_id, "revision_sha256": revision_digest(_canonical_payload({**payload, "revision_number": 1}), logo_bytes), "proposal_type": payload["proposal_type"]}
         if source_template_id is not None:
             audit_details["source_template_proposal_id"] = int(source_template_id)
+        if mark_as_template:
+            audit_details["marked_as_template"] = True
         audit_event("CREATE_PROPOSAL", "proposal", proposal_id, audit_details, connection=conn)
         return proposal_id, revision_id
 
 
-def create_proposal_revision(db, proposal_id: int, payload: dict[str, Any], logo_bytes: bytes | None, actor: str, user_id: int, stamp: str, audit_event: Callable) -> int:
+def set_proposal_template(db, proposal_id: int, enabled: bool, actor: str, user_id: int, stamp: str, audit_event: Callable, user: dict | None = None) -> None:
+    """Explicitly mark/unmark a proposal for reuse; its immutable revision is untouched."""
     with db() as conn:
-        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("BEGIN")
         if not proposals_user_can_edit(conn, user_id):
             raise PermissionError("Sua permissão de edição de propostas foi revogada. Atualize a página.")
-        proposal = conn.execute("SELECT * FROM proposals WHERE id=?", (proposal_id,)).fetchone()
-        if not proposal or not proposal["client_id"] or not conn.execute("SELECT 1 FROM clients WHERE id=?", (proposal["client_id"],)).fetchone():
+        proposal = conn.execute("SELECT id,client_id FROM proposals WHERE id=%s", (int(proposal_id),)).fetchone()
+        if not proposal or not proposal_client_is_allowed(conn, user or {"id": user_id}, proposal["client_id"]):
+            raise PermissionError("A proposta não existe ou não está autorizada para esta conta.")
+        if enabled:
+            conn.execute("INSERT INTO proposal_templates(proposal_id,created_at,created_by) VALUES(%s,%s,%s) ON CONFLICT(proposal_id) DO NOTHING", (int(proposal_id), stamp, actor))
+        else:
+            conn.execute("DELETE FROM proposal_templates WHERE proposal_id=%s", (int(proposal_id),))
+        audit_event("SET_PROPOSAL_TEMPLATE", "proposal", int(proposal_id), {"is_template": bool(enabled)}, connection=conn)
+
+
+def create_proposal_revision(db, proposal_id: int, payload: dict[str, Any], logo_bytes: bytes | None, actor: str, user_id: int, stamp: str, audit_event: Callable, user: dict | None = None) -> int:
+    with db() as conn:
+        conn.execute("BEGIN")
+        if not proposals_user_can_edit(conn, user_id):
+            raise PermissionError("Sua permissão de edição de propostas foi revogada. Atualize a página.")
+        proposal = conn.execute("SELECT * FROM proposals WHERE id=%s", (proposal_id,)).fetchone()
+        if proposal and not proposal_client_is_allowed(conn, user or {"id": user_id}, proposal["client_id"]):
+            raise PermissionError("A proposta não está autorizada para esta conta.")
+        if not proposal or not proposal["client_id"] or not conn.execute("SELECT 1 FROM clients WHERE id=%s", (proposal["client_id"],)).fetchone():
             raise ValueError("O cliente vinculado não está mais cadastrado; não é possível revisar ou enviar a proposta.")
+        if int(payload.get("client_id") or 0) != int(proposal["client_id"]):
+            raise PermissionError("A revisão não corresponde ao cliente atual da proposta.")
         current_revision = int(proposal["current_revision_id"] or 0)
-        revision_number = int(conn.execute("SELECT COALESCE(MAX(revision_number),0)+1 FROM proposal_revisions WHERE proposal_id=?", (proposal_id,)).fetchone()[0])
+        revision_number = int(conn.execute("SELECT COALESCE(MAX(revision_number),0)+1 FROM proposal_revisions WHERE proposal_id=%s", (proposal_id,)).fetchone()[0])
         if current_revision:
-            conn.execute("UPDATE proposal_acceptance_tokens SET status='invalidated' WHERE proposal_id=? AND status IN ('pending','sent') AND used_at=''", (proposal_id,))
+            conn.execute("UPDATE proposal_acceptance_tokens SET status='invalidated' WHERE proposal_id=%s AND status IN ('pending','sent') AND used_at=''", (proposal_id,))
         revision_id = _revision_insert(conn, proposal_id, revision_number, payload, logo_bytes, actor, stamp)
-        conn.execute("UPDATE proposals SET current_revision_id=?,status='Draft',updated_at=? WHERE id=?", (revision_id, stamp, proposal_id))
+        conn.execute("UPDATE proposals SET current_revision_id=%s,status='Draft',updated_at=%s WHERE id=%s", (revision_id, stamp, proposal_id))
         audit_event("CREATE_PROPOSAL_REVISION", "proposal", proposal_id, {"previous_revision_id": current_revision, "revision_id": revision_id, "revision_number": revision_number, "revision_sha256": revision_digest(_canonical_payload({**payload, "revision_number": revision_number}), logo_bytes), "invalidated_unconsumed_links": bool(current_revision)}, connection=conn)
         return revision_id
 
 
 def registered_client_emails(db, client_id: int) -> list[dict[str, str]]:
     with db() as conn:
-        client = conn.execute("SELECT email FROM clients WHERE id=?", (client_id,)).fetchone()
+        client = conn.execute("SELECT email FROM clients WHERE id=%s", (client_id,)).fetchone()
         if not client:
             return []
         rows = []
         if str(client["email"] or "").strip():
             rows.append({"description": "Principal", "email": normalize_email(client["email"])})
-        rows.extend({"description": str(row["description"] or "Contato"), "email": normalize_email(row["email"])} for row in conn.execute("SELECT description,email FROM client_emails WHERE client_id=? ORDER BY id", (client_id,)).fetchall() if str(row["email"] or "").strip())
+        rows.extend({"description": str(row["description"] or "Contato"), "email": normalize_email(row["email"])} for row in conn.execute("SELECT description,email FROM client_emails WHERE client_id=%s ORDER BY id", (client_id,)).fetchall() if str(row["email"] or "").strip())
     unique = {}
     for row in rows:
         if row["email"]:
@@ -348,12 +383,12 @@ def registered_client_emails(db, client_id: int) -> list[dict[str, str]]:
 
 def _registered_recipient(conn, client_id: int, email: str) -> str:
     recipient = normalize_email(email)
-    row = conn.execute("SELECT email FROM clients WHERE id=?", (client_id,)).fetchone()
+    row = conn.execute("SELECT email FROM clients WHERE id=%s", (client_id,)).fetchone()
     registered = set()
     if row and str(row["email"] or "").strip():
         registered.add(normalize_email(row["email"]))
     if row:
-        registered.update(normalize_email(item[0]) for item in conn.execute("SELECT email FROM client_emails WHERE client_id=?", (client_id,)).fetchall() if str(item[0] or "").strip())
+        registered.update(normalize_email(item[0]) for item in conn.execute("SELECT email FROM client_emails WHERE client_id=%s", (client_id,)).fetchall() if str(item[0] or "").strip())
     if recipient not in registered:
         raise ValueError("Selecione um e-mail ainda cadastrado no cliente vinculado.")
     return recipient
@@ -370,30 +405,32 @@ def proposal_public_link(public_url: str, raw_token: str) -> str:
     return f"{base}/?proposal_accept={quote(raw_token, safe='')}"
 
 
-def send_proposal_email(db, proposal_id: int, revision_id: int, recipient_email: str, smtp_config: dict, public_url: str, email_sender: Callable, actor: str, user_id: int, stamp: str, audit_event: Callable) -> str:
+def send_proposal_email(db, proposal_id: int, revision_id: int, recipient_email: str, smtp_config: dict, public_url: str, email_sender: Callable, actor: str, user_id: int, stamp: str, audit_event: Callable, user: dict | None = None) -> str:
     if not bool(smtp_config.get("enabled")):
         raise PermissionError("O SMTP não está habilitado; nenhuma proposta foi enviada.")
     public_link = validate_proposal_public_url(public_url)
     with db() as conn:
-        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("BEGIN")
         if not proposals_user_can_edit(conn, user_id):
             raise PermissionError("Sua permissão para enviar propostas foi revogada. Atualize a página.")
-        proposal = conn.execute("SELECT * FROM proposals WHERE id=?", (proposal_id,)).fetchone()
+        proposal = conn.execute("SELECT * FROM proposals WHERE id=%s", (proposal_id,)).fetchone()
+        if proposal and not proposal_client_is_allowed(conn, user or {"id": user_id}, proposal["client_id"]):
+            raise PermissionError("A proposta não está autorizada para esta conta.")
         if not proposal or int(proposal["current_revision_id"] or 0) != int(revision_id) or proposal["status"] == "Accepted":
             raise ValueError("A revisão selecionada não é a revisão atual enviável.")
         recipient = _registered_recipient(conn, int(proposal["client_id"]), recipient_email)
-        revision = conn.execute("SELECT * FROM proposal_revisions WHERE id=? AND proposal_id=?", (revision_id, proposal_id)).fetchone()
+        revision = conn.execute("SELECT * FROM proposal_revisions WHERE id=%s AND proposal_id=%s", (revision_id, proposal_id)).fetchone()
         if not revision:
             raise ValueError("A revisão da proposta não foi encontrada.")
         payload = json.loads(revision["payload_json"])
         if date.fromisoformat(payload["valid_until"]) < date.today():
             raise ValueError("A validade da proposta já terminou; crie uma nova revisão com validade futura.")
-        client_name = conn.execute("SELECT COALESCE(NULLIF(company,''),name) FROM clients WHERE id=?", (proposal["client_id"],)).fetchone()[0]
+        client_name = conn.execute("SELECT COALESCE(NULLIF(company,''),name) FROM clients WHERE id=%s", (proposal["client_id"],)).fetchone()[0]
         raw_token = secrets.token_urlsafe(32)
         digest = token_digest(raw_token)
-        conn.execute("UPDATE proposal_acceptance_tokens SET status='invalidated' WHERE proposal_id=? AND status IN ('pending','sent') AND used_at=''", (proposal_id,))
+        conn.execute("UPDATE proposal_acceptance_tokens SET status='invalidated' WHERE proposal_id=%s AND status IN ('pending','sent') AND used_at=''", (proposal_id,))
         expires_at = _expiry_timestamp(payload["valid_until"], stamp)
-        conn.execute("INSERT INTO proposal_acceptance_tokens(proposal_id,revision_id,token_hash,recipient_email,created_at,expires_at,status) VALUES(?,?,?,?,?,?,'pending')", (proposal_id, revision_id, digest, recipient, stamp, expires_at))
+        conn.execute("INSERT INTO proposal_acceptance_tokens(proposal_id,revision_id,token_hash,recipient_email,created_at,expires_at,status) VALUES(%s,%s,%s,%s,%s,%s,'pending')", (proposal_id, revision_id, digest, recipient, stamp, expires_at))
         audit_event("ISSUE_PROPOSAL_ACCEPTANCE_LINK", "proposal", proposal_id, {"revision_id": revision_id, "revision_sha256": revision["payload_sha256"], "token_hash": digest, "recipient_email": recipient, "expires_at": expires_at}, connection=conn)
         payload["client_company"] = client_name or payload.get("client_company", "")
         pdf_bytes = build_proposal_pdf(payload, bytes(revision["logo_png"]) if revision["logo_png"] else None)
@@ -408,18 +445,22 @@ def send_proposal_email(db, proposal_id: int, revision_id: int, recipient_email:
         email_sender(smtp_config, recipient, subject, body, attachments=[(f"proposta-{proposal_id}-r{revision['revision_number']}.pdf", "application/pdf", pdf_bytes)])
     except Exception as exc:
         with db() as conn:
-            conn.execute("UPDATE proposal_acceptance_tokens SET status='failed' WHERE token_hash=? AND status='pending'", (digest,))
+            conn.execute("UPDATE proposal_acceptance_tokens SET status='failed' WHERE token_hash=%s AND status='pending'", (digest,))
             audit_event("SEND_PROPOSAL_FAILED", "proposal", proposal_id, {"revision_id": revision_id, "recipient_email": recipient, "error_type": type(exc).__name__}, connection=conn)
         raise RuntimeError("Não foi possível enviar a proposta pelo SMTP configurado. Verifique a configuração e tente novamente.") from exc
     with db() as conn:
-        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("BEGIN")
         if not proposals_user_can_edit(conn, user_id):
-            conn.execute("UPDATE proposal_acceptance_tokens SET status='invalidated' WHERE token_hash=? AND status='pending'", (digest,))
+            conn.execute("UPDATE proposal_acceptance_tokens SET status='invalidated' WHERE token_hash=%s AND status='pending'", (digest,))
             raise PermissionError("A permissão de envio foi revogada após a preparação do e-mail; o link foi invalidado.")
-        changed = conn.execute("UPDATE proposal_acceptance_tokens SET status='sent' WHERE token_hash=? AND status='pending'", (digest,)).rowcount
+        current = conn.execute("SELECT client_id,current_revision_id,status FROM proposals WHERE id=%s", (proposal_id,)).fetchone()
+        if not current or int(current["current_revision_id"] or 0) != int(revision_id) or not proposal_client_is_allowed(conn, user or {"id": user_id}, current["client_id"]):
+            conn.execute("UPDATE proposal_acceptance_tokens SET status='invalidated' WHERE token_hash=%s AND status='pending'", (digest,))
+            raise PermissionError("A proposta mudou de escopo durante o envio; o link foi invalidado.")
+        changed = conn.execute("UPDATE proposal_acceptance_tokens SET status='sent' WHERE token_hash=%s AND status='pending'", (digest,)).rowcount
         if changed != 1:
             raise RuntimeError("O link de aceite foi invalidado antes da confirmação do envio; gere outro link.")
-        conn.execute("UPDATE proposals SET status='Sent',updated_at=? WHERE id=? AND current_revision_id=?", (stamp, proposal_id, revision_id))
+        conn.execute("UPDATE proposals SET status='Sent',updated_at=%s WHERE id=%s AND current_revision_id=%s", (stamp, proposal_id, revision_id))
         audit_event("SEND_PROPOSAL", "proposal", proposal_id, {"revision_id": revision_id, "revision_sha256": revision["payload_sha256"], "token_hash": digest, "recipient_email": recipient, "expires_at": expires_at}, connection=conn)
     return digest
 
@@ -432,7 +473,7 @@ def _token_context(conn, raw_token: str, now_stamp: str) -> dict[str, Any] | Non
                   r.revision_number,r.payload_json,r.payload_sha256,r.logo_png
            FROM proposal_acceptance_tokens t JOIN proposals p ON p.id=t.proposal_id
            JOIN proposal_revisions r ON r.id=t.revision_id
-           WHERE t.token_hash=?""",
+           WHERE t.token_hash=%s""",
         (token_digest(raw_token),),
     ).fetchone()
     if not row:
@@ -449,7 +490,7 @@ def _token_context(conn, raw_token: str, now_stamp: str) -> dict[str, Any] | Non
     if date.fromisoformat(payload["valid_until"]) < now_dt.date():
         return {"state": "expired"}
     if payload.get("client_company") is None:
-        client = conn.execute("SELECT COALESCE(NULLIF(company,''),name) FROM clients WHERE id=?", (row["client_id"],)).fetchone()
+        client = conn.execute("SELECT COALESCE(NULLIF(company,''),name) FROM clients WHERE id=%s", (row["client_id"],)).fetchone()
         payload["client_company"] = client[0] if client else ""
     return {"state": "available", "token_hash": row["token_hash"], "proposal_id": int(row["proposal_id"]), "revision_id": int(row["revision_id"]), "revision_number": int(row["revision_number"]), "revision_sha256": row["payload_sha256"], "recipient_email": row["recipient_email"], "expires_at": row["expires_at"], "payload": payload, "logo_bytes": bytes(row["logo_png"]) if row["logo_png"] else None}
 
@@ -474,20 +515,20 @@ def record_proposal_acceptance(db, raw_token: str, signer_data: dict[str, Any], 
     signer = validate_acceptance(signer_data)
     digest = token_digest(raw_token)
     with db() as conn:
-        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("BEGIN")
         context = _token_context(conn, raw_token, stamp)
         if not context or context.get("state") != "available":
             raise ValueError("Este link de aceite é inválido, expirado, revogado ou já utilizado.")
         changed = conn.execute(
-            "UPDATE proposal_acceptance_tokens SET status='accepted',used_at=?,accepted_at=?,signer_name=?,signer_title=?,signer_email=? WHERE token_hash=? AND status='sent' AND used_at=''",
+            "UPDATE proposal_acceptance_tokens SET status='accepted',used_at=%s,accepted_at=%s,signer_name=%s,signer_title=%s,signer_email=%s WHERE token_hash=%s AND status='sent' AND used_at=''",
             (stamp, stamp, signer["signer_name"], signer["signer_title"], signer["signer_email"], digest),
         ).rowcount
         if changed != 1:
             raise ValueError("Este link já foi utilizado ou foi invalidado por uma nova revisão.")
-        proposal_changed = conn.execute("UPDATE proposals SET status='Accepted',updated_at=? WHERE id=? AND current_revision_id=? AND status='Sent'", (stamp, context["proposal_id"], context["revision_id"])).rowcount
+        proposal_changed = conn.execute("UPDATE proposals SET status='Accepted',updated_at=%s WHERE id=%s AND current_revision_id=%s AND status='Sent'", (stamp, context["proposal_id"], context["revision_id"])).rowcount
         if proposal_changed != 1:
             raise ValueError("A proposta mudou antes da confirmação; solicite ao prestador um link atualizado.")
-        conn.execute("UPDATE proposal_acceptance_tokens SET status='invalidated' WHERE proposal_id=? AND revision_id=? AND token_hash<>? AND status='sent' AND used_at=''", (context["proposal_id"], context["revision_id"], digest))
+        conn.execute("UPDATE proposal_acceptance_tokens SET status='invalidated' WHERE proposal_id=%s AND revision_id=%s AND token_hash<>%s AND status='sent' AND used_at=''", (context["proposal_id"], context["revision_id"], digest))
         audit_event("ACCEPT_PROPOSAL", "proposal", context["proposal_id"], {
             "revision_id": context["revision_id"],
             "revision_sha256": context["revision_sha256"],
@@ -562,7 +603,7 @@ def _ui_payload_form(st, prefix: str, settings: dict[str, Any], existing: dict[s
 def _snapshot_payload(db, client_id: int, company_label: Callable, data: dict[str, Any], provider_settings: dict[str, Any], logo_bytes: bytes | None) -> dict[str, Any]:
     payload = validate_proposal_payload(data)
     with db() as conn:
-        client = conn.execute("SELECT id,name,company FROM clients WHERE id=?", (client_id,)).fetchone()
+        client = conn.execute("SELECT id,name,company FROM clients WHERE id=%s", (client_id,)).fetchone()
         provider = conn.execute("SELECT * FROM provider_company WHERE id=1").fetchone()
     if not client:
         raise ValueError("Selecione um cliente cadastrado válido para a proposta.")
@@ -625,7 +666,7 @@ def render_public_acceptance_page(st, db, raw_token: str, now: Callable[[], str]
 def render_proposals_page(st, db, user, clients, company_label, audit_event, now, smtp_config: dict, public_url: str, email_sender: Callable) -> None:
     user_id = int(user["id"])
     with db() as conn:
-        fresh_user = conn.execute("SELECT role,active,module_permissions FROM users WHERE id=?", (user_id,)).fetchone()
+        fresh_user = conn.execute("SELECT role,active,module_permissions FROM users WHERE id=%s", (user_id,)).fetchone()
         editable = proposals_user_can_edit(conn, user_id)
         if not proposals_user_can_view(conn, user_id):
             st.error("Você não tem permissão para acessar Propostas.")
@@ -654,7 +695,7 @@ def render_proposals_page(st, db, user, clients, company_label, audit_event, now
                 with db() as conn:
                     if not proposals_user_can_edit(conn, user_id):
                         raise PermissionError("Sua permissão de edição de propostas foi revogada.")
-                    conn.execute("UPDATE proposal_settings SET default_heading=?,default_validity_days=?,default_orientation=?,default_intro=?,updated_at=?,updated_by=? WHERE id=1", (heading, int(default_validity_days), default_orientation, _text(default_intro, "o texto padrão", 2000), now(), user["username"]))
+                    conn.execute("UPDATE proposal_settings SET default_heading=%s,default_validity_days=%s,default_orientation=%s,default_intro=%s,updated_at=%s,updated_by=%s WHERE id=1", (heading, int(default_validity_days), default_orientation, _text(default_intro, "o texto padrão", 2000), now(), user["username"]))
                     audit_event("UPDATE_PROPOSAL_SETTINGS", "proposal_settings", 1, {"default_heading": heading, "default_validity_days": int(default_validity_days), "default_orientation": default_orientation}, connection=conn)
                 st.success("Personalização padrão salva.")
                 st.rerun()
@@ -672,6 +713,7 @@ def render_proposals_page(st, db, user, clients, company_label, audit_event, now
                 template_rows = conn.execute(f"""SELECT p.id,p.status,p.client_id,r.payload_json,c.name AS client_name,c.company AS client_company
                     FROM proposals p JOIN proposal_revisions r ON r.id=p.current_revision_id
                     LEFT JOIN clients c ON c.id=p.client_id
+                    JOIN proposal_templates pt ON pt.proposal_id=p.id
                     WHERE p.status IN ('Sent','Accepted'){p_scope_and} ORDER BY p.updated_at DESC,p.id DESC LIMIT 200""", p_scope_params).fetchall()
             template_options = {"Criar sem modelo": None}
             template_payloads = {}
@@ -684,27 +726,29 @@ def render_proposals_page(st, db, user, clients, company_label, audit_event, now
                 model_title = str(model_payload.get("title") or "Proposta")[:120]
                 template_options[f"#{template_row['id']} · {template_row['status']} · {model_title} · {template_client}"] = int(template_row["id"])
                 template_payloads[int(template_row["id"])] = model_payload
-            selected_template_label = st.selectbox("Usar uma proposta enviada como modelo (opcional)", list(template_options), key="proposal_new_template")
+            st.info("Para reutilizar uma proposta enviada: marque-a como modelo na criação ou em Gerenciar propostas. Depois selecione-a aqui; o sistema criará um novo rascunho e preservará a proposta original e suas revisões.")
+            selected_template_label = st.selectbox("Usar um modelo salvo (proposta enviada ou aceita)", list(template_options), key="proposal_new_template")
             source_template_id = template_options[selected_template_label]
             existing_payload = dict(template_payloads[source_template_id]) if source_template_id is not None else None
             if existing_payload:
                 if not existing_payload.get("valid_until") or str(existing_payload.get("valid_until")) < date.today().isoformat():
                     existing_payload["valid_until"] = (date.today() + timedelta(days=int(settings.get("default_validity_days", 30)))).isoformat()
                 st.caption("Será criada uma nova proposta em rascunho. O modelo enviado e seu histórico não serão alterados; todos os campos podem ser ajustados para o novo cliente.")
-            client_options = {f"{company_label(client)} (#{client['id']})": int(client["id"]) for client in clients}
+            client_options = client_selector_options(clients)
             with st.form("proposal_create_form"):
                 client_label = st.selectbox("Cliente cadastrado *", list(client_options), key="proposal_new_client")
                 form_prefix = f"proposal_new_model_{source_template_id}" if source_template_id is not None else "proposal_new"
                 data = _ui_payload_form(st, form_prefix, settings, existing_payload)
+                mark_as_template = st.checkbox("Salvar também como modelo reutilizável", help="A proposta só aparecerá na lista de modelos depois de enviada ou aceita. Usar o modelo sempre cria outra proposta e não altera esta.")
                 submit_new = st.form_submit_button("Criar proposta e revisão 1", type="primary")
             if submit_new:
                 try:
                     payload = _snapshot_payload(db, client_options[client_label], company_label, data, provider_settings, logo_bytes)
-                    proposal_id, revision_id = create_proposal(db, client_options[client_label], payload, logo_bytes, user["username"], user_id, now(), audit_event, source_template_id=source_template_id)
+                    proposal_id, revision_id = create_proposal(db, client_options[client_label], payload, logo_bytes, user["username"], user_id, now(), audit_event, source_template_id=source_template_id, user=user, mark_as_template=mark_as_template)
                 except (ValueError, PermissionError) as exc:
                     st.error(str(exc))
                 else:
-                    st.success(f"Proposta #{proposal_id}, revisão #{revision_id}, criada como rascunho. Nenhum e-mail foi enviado.")
+                    st.success(f"Proposta #{proposal_id}, revisão #{revision_id}, criada como rascunho{', marcada para ser modelo' if mark_as_template else ''}. Nenhum e-mail foi enviado.")
                     st.rerun()
 
     with manage_tab:
@@ -716,7 +760,7 @@ def render_proposals_page(st, db, user, clients, company_label, audit_event, now
         params = []
         where_clauses = []
         if search.strip():
-            where_clauses.append("(instr(lower(COALESCE(json_extract(r.payload_json,'$.title'),'')),lower(?))>0 OR instr(lower(COALESCE(c.company,c.name,'')),lower(?))>0)")
+            where_clauses.append("(POSITION(lower(%s) IN lower(COALESCE(r.payload_json::jsonb->>'title','')))>0 OR POSITION(lower(%s) IN lower(COALESCE(c.company,c.name,'')))>0)")
             params.extend([search.strip(), search.strip()])
         p_scope_clause, p_scope_params = sql_client_filter("p.client_id", allowed_client_ids)
         if p_scope_clause:
@@ -745,14 +789,32 @@ def render_proposals_page(st, db, user, clients, company_label, audit_event, now
             selected_label = st.selectbox("Proposta", list(proposal_options), key="proposal_manage_select")
             proposal_id = proposal_options[selected_label]
             with db() as conn:
-                selected = conn.execute("SELECT p.*,c.name AS client_name,c.company AS client_company,r.id AS revision_id,r.revision_number,r.payload_json,r.payload_sha256,r.logo_png,r.created_at AS revision_created_at FROM proposals p LEFT JOIN clients c ON c.id=p.client_id LEFT JOIN proposal_revisions r ON r.id=p.current_revision_id WHERE p.id=?", (proposal_id,)).fetchone()
-                revisions = conn.execute("SELECT id,revision_number,payload_sha256,created_at,created_by FROM proposal_revisions WHERE proposal_id=? ORDER BY revision_number DESC LIMIT 100", (proposal_id,)).fetchall()
-                acceptance = conn.execute("SELECT signer_name,signer_title,signer_email,recipient_email,accepted_at,revision_id FROM proposal_acceptance_tokens WHERE proposal_id=? AND status='accepted' ORDER BY accepted_at DESC LIMIT 1", (proposal_id,)).fetchone()
+                selected = conn.execute("SELECT p.*,c.name AS client_name,c.company AS client_company,r.id AS revision_id,r.revision_number,r.payload_json,r.payload_sha256,r.logo_png,r.created_at AS revision_created_at,EXISTS(SELECT 1 FROM proposal_templates pt WHERE pt.proposal_id=p.id) AS is_template FROM proposals p LEFT JOIN clients c ON c.id=p.client_id LEFT JOIN proposal_revisions r ON r.id=p.current_revision_id WHERE p.id=%s", (proposal_id,)).fetchone()
+                selected_allowed = bool(selected and proposal_client_is_allowed(conn, user, selected["client_id"]))
+                if not selected_allowed:
+                    selected = None
+                    revisions = []
+                    acceptance = None
+                else:
+                    revisions = conn.execute("SELECT id,revision_number,payload_sha256,created_at,created_by FROM proposal_revisions WHERE proposal_id=%s ORDER BY revision_number DESC LIMIT 100", (proposal_id,)).fetchall()
+                    acceptance = conn.execute("SELECT signer_name,signer_title,signer_email,recipient_email,accepted_at,revision_id FROM proposal_acceptance_tokens WHERE proposal_id=%s AND status='accepted' ORDER BY accepted_at DESC LIMIT 1", (proposal_id,)).fetchone()
             if selected and selected["revision_id"]:
                 payload = json.loads(selected["payload_json"])
                 client_name = selected["client_company"] or selected["client_name"] or "Cliente removido"
                 payload["client_company"] = client_name
                 st.write(f"**Status:** {selected['status']} · **Revisão atual:** {selected['revision_number']} · **Cliente:** {client_name}")
+                if editable:
+                    with st.form(f"proposal_template_form_{proposal_id}"):
+                        is_template = st.checkbox("Manter esta proposta como modelo reutilizável", value=bool(selected["is_template"]), help="Modelos enviados/aceitos aparecem em Criar proposta. O uso cria um novo rascunho; não altera nem reenvia esta proposta.")
+                        save_template = st.form_submit_button("Salvar configuração do modelo")
+                    if save_template:
+                        try:
+                            set_proposal_template(db, proposal_id, is_template, user["username"], user_id, now(), audit_event, user=user)
+                        except (ValueError, PermissionError) as exc:
+                            st.error(str(exc))
+                        else:
+                            st.success("Configuração do modelo salva. A proposta original não foi alterada.")
+                            st.rerun()
                 pdf_bytes = build_proposal_pdf(payload, bytes(selected["logo_png"]) if selected["logo_png"] else None)
                 st.download_button("Baixar PDF da revisão atual", data=pdf_bytes, file_name=f"proposta-{proposal_id}-r{selected['revision_number']}.pdf", mime="application/pdf", key=f"proposal_pdf_{proposal_id}_{selected['revision_id']}")
                 if revisions:
@@ -772,7 +834,7 @@ def render_proposals_page(st, db, user, clients, company_label, audit_event, now
                             st.warning("Configure PUBLIC_APP_URL com HTTPS público antes de enviar links de aceite.")
                         if send:
                             try:
-                                digest = send_proposal_email(db, proposal_id, int(selected["revision_id"]), recipients[recipient_label], smtp_config, public_url, email_sender, user["username"], user_id, now(), audit_event)
+                                digest = send_proposal_email(db, proposal_id, int(selected["revision_id"]), recipients[recipient_label], smtp_config, public_url, email_sender, user["username"], user_id, now(), audit_event, user=user)
                             except (ValueError, PermissionError, RuntimeError) as exc:
                                 st.error(str(exc))
                             else:
@@ -787,7 +849,7 @@ def render_proposals_page(st, db, user, clients, company_label, audit_event, now
                         if save_revision:
                             try:
                                 new_payload = _snapshot_payload(db, int(selected["client_id"]), company_label, revision_data, provider_settings, logo_bytes)
-                                new_revision_id = create_proposal_revision(db, proposal_id, new_payload, logo_bytes, user["username"], user_id, now(), audit_event)
+                                new_revision_id = create_proposal_revision(db, proposal_id, new_payload, logo_bytes, user["username"], user_id, now(), audit_event, user=user)
                             except (ValueError, PermissionError) as exc:
                                 st.error(str(exc))
                             else:

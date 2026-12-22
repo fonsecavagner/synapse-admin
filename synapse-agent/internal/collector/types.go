@@ -1,22 +1,32 @@
+// Copyright (C) 2026 Vagner Fonseca / Synapse Admin Project.
+// SPDX-License-Identifier: AGPL-3.0-only; see LICENSE for the full text.
+
 package collector
 
 // Payload is the complete telemetry snapshot serialized to JSON and encrypted before push.
 type Payload struct {
-	AgentVersion   string            `json:"agent_version"`
-	OS             string            `json:"os"`
-	Arch           string            `json:"arch"`
-	CollectedAt    string            `json:"collected_at"`
-	UptimeSeconds  uint64            `json:"uptime_seconds"`
-	CPU            CPUMetrics        `json:"cpu"`
-	Memory         MemoryMetrics     `json:"memory"`
-	Disks          []DiskMetric      `json:"disks"`
-	Network        NetworkMetrics    `json:"network"`
-	TCPConnections TCPMetrics        `json:"tcp_connections"`
-	Services       []ServiceMetric   `json:"services"`
-	Processes      ProcessMetrics    `json:"processes"`
-	Hardware       *HardwareInfo     `json:"hardware,omitempty"`
-	SNMPResults    []SNMPResult      `json:"snmp_results,omitempty"`
-	LocalPlugins   []PluginResult    `json:"local_plugins,omitempty"`
+	AgentVersion     string            `json:"agent_version"`
+	OS               string            `json:"os"`
+	Arch             string            `json:"arch"`
+	CollectedAt      string            `json:"collected_at"`
+	UptimeSeconds    uint64            `json:"uptime_seconds"`
+	CPU              CPUMetrics        `json:"cpu"`
+	Memory           MemoryMetrics     `json:"memory"`
+	Disks            []DiskMetric      `json:"disks"`
+	Network          NetworkMetrics    `json:"network"`
+	TCPConnections   TCPMetrics        `json:"tcp_connections"`
+	Services         []ServiceMetric   `json:"services"`
+	Processes        ProcessMetrics    `json:"processes"`
+	Hardware         *HardwareInfo     `json:"hardware,omitempty"`
+	SNMPResults      []SNMPResult      `json:"snmp_results,omitempty"`
+	LocalPlugins     []PluginResult    `json:"local_plugins,omitempty"`
+	CollectorMetrics *CollectorMetrics `json:"collector_metrics,omitempty"`
+}
+
+type CollectorMetrics struct {
+	Goroutines int   `json:"goroutines,omitempty"`
+	NumChecks  int   `json:"num_checks,omitempty"`
+	DurationMs int64 `json:"duration_ms,omitempty"`
 }
 
 type CPUMetrics struct {
@@ -128,28 +138,30 @@ type HardwareNICInfo struct {
 }
 
 type SNMPInterface struct {
-	Index      int    `json:"index"`
-	Name       string `json:"name"`
-	OperStatus string `json:"oper_status"`
-	SpeedMbps  uint64 `json:"speed_mbps"`
-	InOctets   uint64 `json:"in_octets"`
-	OutOctets  uint64 `json:"out_octets"`
+	Index          int    `json:"index"`
+	Name           string `json:"name"`
+	OperStatus     string `json:"oper_status"`
+	SpeedMbps      uint64 `json:"speed_mbps"`
+	InOctets       uint64 `json:"in_octets"`
+	OutOctets      uint64 `json:"out_octets"`
+	InCounterBits  int    `json:"in_counter_bits,omitempty"`
+	OutCounterBits int    `json:"out_counter_bits,omitempty"`
 }
 
 type SNMPResult struct {
-	TargetMachineID  int               `json:"target_machine_id,omitempty"`
-	Name             string            `json:"name"`
-	Host             string            `json:"host"`
-	Version          string            `json:"version"`
-	Status           string            `json:"status"` // OK, WARN, CRIT
-	Error            string            `json:"error,omitempty"`
-	SysName          string            `json:"sys_name,omitempty"`
-	SysDescr         string            `json:"sys_descr,omitempty"`
-	SysUptimeSeconds uint64            `json:"sys_uptime_seconds"`
-	CPUPercent       *float64          `json:"cpu_percent,omitempty"`
-	RAMPercent       *float64          `json:"ram_percent,omitempty"`
-	Interfaces       []SNMPInterface   `json:"interfaces,omitempty"`
-	ExtraOIDs        map[string]any    `json:"extra_oids,omitempty"`
+	TargetMachineID  int             `json:"target_machine_id,omitempty"`
+	Name             string          `json:"name"`
+	Host             string          `json:"host"`
+	Version          string          `json:"version"`
+	Status           string          `json:"status"` // OK, WARN, CRIT
+	Error            string          `json:"error,omitempty"`
+	SysName          string          `json:"sys_name,omitempty"`
+	SysDescr         string          `json:"sys_descr,omitempty"`
+	SysUptimeSeconds uint64          `json:"sys_uptime_seconds"`
+	CPUPercent       *float64        `json:"cpu_percent,omitempty"`
+	RAMPercent       *float64        `json:"ram_percent,omitempty"`
+	Interfaces       []SNMPInterface `json:"interfaces,omitempty"`
+	ExtraOIDs        map[string]any  `json:"extra_oids,omitempty"`
 }
 
 type PluginMetric struct {

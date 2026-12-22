@@ -1,4 +1,7 @@
-"""Utilities for deterministic client-domain triage and read-only IMAP intake."""
+# Copyright (C) 2026 Vagner Fonseca / Synapse Admin Project.
+# SPDX-License-Identifier: AGPL-3.0-only; see LICENSE for the full text.
+
+"""Utilities for deterministic email triage, IMAP intake and post-commit mailbox processing."""
 from __future__ import annotations
 
 import email
@@ -13,10 +16,12 @@ from email.utils import parseaddr
 from urllib.parse import urlsplit
 
 from finance_integrations import _fetch_oauth_access_token
+from ticket_history import ticket_is_read_only
 
-MAX_MESSAGE_BYTES = 1_000_000
+MAX_MESSAGE_BYTES = 16 * 1024 * 1024
 MAX_BODY_CHARS = 8_000
 MAX_EMAILS_PER_SYNC = 100
+PROCESSED_MAILBOX_FOLDER = "Chamados Processados"
 
 
 def normalize_domain(value: str) -> str:
@@ -77,6 +82,226 @@ def match_client_domain(sender: str, clients: list[dict]) -> tuple[int | None, s
     return None, "Sem categorização"
 
 
+CLASSIFICATION_RULE_TYPES = {
+    "email_exact",
+    "email_regex",
+    "domain",
+    "domain_regex",
+    "subject_exact",
+    "subject_contains",
+    "subject_regex",
+    "body_exact",
+    "body_contains",
+    "body_regex",
+}
+
+
+def _validate_safe_regex(pattern: str) -> str:
+    """Allow a deliberately small, linear-time regex subset (one quantifier; no groups/alternation)."""
+    if len(pattern) > 256 or any(ord(ch) < 32 for ch in pattern):
+        raise ValueError("Regex deve ter até 256 caracteres e não pode conter controles.")
+    if any(ch in pattern for ch in "()|"):
+        raise ValueError("Regex não aceita grupos nem alternância; use uma expressão simples.")
+    quantifiers = 0
+    escaped = False
+    in_class = False
+    for index, char in enumerate(pattern):
+        if escaped:
+            escaped = False
+            continue
+        if char == "\\":
+            escaped = True
+            continue
+        if char == "[":
+            in_class = True
+        elif char == "]":
+            in_class = False
+        elif not in_class and char in "*+?{":
+            quantifiers += 1
+            if quantifiers > 1:
+                raise ValueError("Regex aceita no máximo um quantificador para evitar padrões lentos.")
+            if char == "{":
+                close = pattern.find("}", index + 1)
+                if close < 0 or not re.fullmatch(r"\d{1,4}(?:,\d{0,4})?", pattern[index + 1:close]):
+                    raise ValueError("Quantificador de regex inválido ou sem limite.")
+                bounds = [int(item) for item in pattern[index + 1:close].split(",") if item]
+                if any(bound > 1000 for bound in bounds):
+                    raise ValueError("Limite de repetição regex deve ser no máximo 1000.")
+        elif not in_class and char == "}":
+            continue
+    if escaped or in_class:
+        raise ValueError("Regex incompleta.")
+    try:
+        re.compile(pattern, re.IGNORECASE)
+    except re.error as exc:
+        raise ValueError("Regex inválida.") from exc
+    return pattern
+
+
+def _normalize_classification_condition(condition: dict) -> dict:
+    if not isinstance(condition, dict):
+        raise ValueError("Cada critério precisa ser um objeto.")
+    match_type = str(condition.get("match_type") or "").strip()
+    value = str(condition.get("value") or "").strip()
+    if match_type not in CLASSIFICATION_RULE_TYPES:
+        raise ValueError("Critério de classificação inválido.")
+    if not value:
+        raise ValueError("Informe um valor para cada critério da regra.")
+    if len(value) > 1000:
+        raise ValueError("Cada valor de comparação deve ter até 1.000 caracteres.")
+    if match_type.endswith("_regex"):
+        value = _validate_safe_regex(value)
+        return {"match_type": match_type, "value": value}
+    if match_type == "email_exact":
+        sender_name, address = parseaddr(value)
+        if sender_name or address.casefold() != value.casefold() or address.count("@") != 1:
+            raise ValueError("Informe um endereço de e-mail completo válido.")
+        local, domain = address.rsplit("@", 1)
+        if not local or len(local) > 64:
+            raise ValueError("Informe um endereço de e-mail completo válido.")
+        value = f"{local.casefold()}@{normalize_domain(domain)}"
+    elif match_type == "domain":
+        value = normalize_domain(value)
+    else:
+        value = value.casefold()
+    return {"match_type": match_type, "value": value}
+
+
+def validate_email_classification_rule(rule: dict) -> dict:
+    """Normalize one rule; all its conditions must match (legacy single criteria remain valid)."""
+    if not isinstance(rule, dict):
+        raise ValueError("A regra de classificação deve ser um objeto.")
+    rule_id = str(rule.get("id") or "").strip()[:80]
+    name = str(rule.get("name") or "").strip()[:100]
+    raw_conditions = rule.get("conditions")
+    if raw_conditions is None:
+        raw_conditions = [{"match_type": rule.get("match_type"), "value": rule.get("value")}]
+    if not isinstance(raw_conditions, list) or not 1 <= len(raw_conditions) <= 10:
+        raise ValueError("A regra deve conter de 1 a 10 critérios de comparação.")
+    conditions = [_normalize_classification_condition(condition) for condition in raw_conditions]
+    try:
+        client_id = int(rule.get("client_id"))
+        sort_order = int(rule.get("sort_order", 0))
+    except (TypeError, ValueError):
+        raise ValueError("Selecione um cliente válido para a regra.") from None
+    if not rule_id or not name:
+        raise ValueError("Informe um identificador e um nome para a regra.")
+    if client_id < 1:
+        raise ValueError("Selecione um cliente válido para a regra.")
+    first_condition = conditions[0]
+    return {
+        "id": rule_id,
+        "name": name,
+        "match_type": first_condition["match_type"],
+        "value": first_condition["value"],
+        "conditions": conditions,
+        "client_id": client_id,
+        "sort_order": max(0, min(sort_order, 10000)),
+        "enabled": bool(rule.get("enabled", True)),
+    }
+
+
+def classify_client_by_email_rules(message: dict, clients: list[dict], rules: list[dict]) -> tuple[int | None, str, str]:
+    """Apply enabled rules; conflicting client targets remain unclassified for manual review."""
+    client_ids = {int(client["id"]) for client in clients if client.get("id") is not None}
+    valid_rules = []
+    for raw_rule in rules if isinstance(rules, list) else []:
+        try:
+            rule = validate_email_classification_rule(raw_rule)
+        except (TypeError, ValueError):
+            continue
+        if rule["enabled"] and rule["client_id"] in client_ids:
+            valid_rules.append(rule)
+
+    sender = str(message.get("sender_email") or "").strip()
+    _, parsed_sender = parseaddr(sender)
+    parsed_sender = parsed_sender.casefold()
+    domain = sender_domain(sender)
+    subject = str(message.get("subject") or "").strip().casefold()
+    body = str(message.get("body") or "")[:MAX_BODY_CHARS].strip().casefold()
+    matches = []
+    for rule in sorted(valid_rules, key=lambda item: (item["sort_order"], item["id"])):
+        matched = True
+        for condition in rule["conditions"]:
+            kind, value = condition["match_type"], condition["value"]
+            condition_matched = (
+                parsed_sender == value if kind == "email_exact" else
+                _safe_regex_search(value, parsed_sender) if kind == "email_regex" else
+                (domain == value or domain.endswith("." + value)) if kind == "domain" else
+                _safe_regex_search(value, domain) if kind == "domain_regex" else
+                subject == value if kind == "subject_exact" else
+                value in subject if kind == "subject_contains" else
+                _safe_regex_search(value, str(message.get("subject") or "")[:200]) if kind == "subject_regex" else
+                body == value if kind == "body_exact" else
+                value in body if kind == "body_contains" else
+                _safe_regex_search(value, str(message.get("body") or "")[:MAX_BODY_CHARS]) if kind == "body_regex" else False
+            )
+            if not condition_matched:
+                matched = False
+                break
+        if matched:
+            matches.append(rule)
+
+    target_ids = {rule["client_id"] for rule in matches}
+    if len(target_ids) == 1:
+        return next(iter(target_ids)), "Automática por regra", "Regra administrativa de classificação aplicada."
+    if len(target_ids) > 1:
+        return None, "Ambígua", "Regras correspondentes apontam para clientes diferentes; classifique manualmente."
+    if not valid_rules:
+        client_id, status = match_client_domain(sender, clients)
+        if client_id is not None:
+            return client_id, status, "Domínio cadastrado no cliente aplicado como regra legada."
+        if status == "Ambígua":
+            return None, status, "O domínio corresponde a mais de um cliente; classifique manualmente."
+    return None, "Sem categorização", "Nenhuma regra correspondeu; classifique manualmente."
+
+
+def _safe_regex_search(pattern: str, text: str) -> bool:
+    # Patterns were restricted/compiled during validation; bound data sizes too.
+    try:
+        return re.search(pattern, str(text)[:MAX_BODY_CHARS], re.IGNORECASE) is not None
+    except re.error:
+        return False
+
+
+def normalize_email_subject(value: str) -> str:
+    subject = " ".join(str(value or "").casefold().split())
+    while True:
+        stripped = re.sub(
+            r"^(?:(?:re|fw|fwd)\s*:\s*|\[[^\]]{1,40}\]\s*|atualiza[cç][aã]o\s+do\s+chamado\s+#\d+\s*:\s*)",
+            "", subject, count=1, flags=re.IGNORECASE,
+        )
+        if stripped == subject:
+            break
+        subject = stripped.strip()
+    return subject[:200]
+
+
+def format_ticket_reply_subject(ticket_id: int, subject: str) -> str:
+    """Keep the stable ticket token at the start, even for long subjects."""
+    prefix = f"[Chamado #{int(ticket_id)}] "
+    return prefix + str(subject or "").strip()[: max(0, 250 - len(prefix))]
+
+
+def extract_ticket_id_from_subject(subject: str) -> int | None:
+    """Extract only explicit ticket tokens in current or legacy subject formats."""
+    text = str(subject or "")[:2000]
+    patterns = (
+        r"\[\s*chamado\s*#(\d{1,18})\s*\]",
+        r"\batualiza[cç][aã]o\s+do\s+chamado\s*#(\d{1,18})\b",
+        r"\bchamado\s*#(\d{1,18})\b",
+    )
+    found = {int(match.group(1)) for pattern in patterns for match in re.finditer(pattern, text, re.IGNORECASE)}
+    return next(iter(found)) if len(found) == 1 else None
+
+
+def _looks_like_reply_subject(value: str) -> bool:
+    return bool(re.match(
+        r"^\s*(?:(?:re|fw|fwd)\s*:|\[[^\]]{1,40}\]\s*re\s*:|atualiza[cç][aã]o\s+do\s+chamado\s+#\d+\s*:)\s*",
+        str(value or ""), re.IGNORECASE,
+    ))
+
+
 def _safe_message_id(value, *, limit=500) -> str:
     """Accept one bounded RFC-style message identifier; reject header injection/noise."""
     raw = str(value or "").strip()
@@ -88,75 +313,214 @@ def _safe_message_id(value, *, limit=500) -> str:
     return "<" + match.group(1) + ">"
 
 
-def persist_incoming_tickets(conn, messages: list[dict], mailbox_key: str, clients: list[dict], timestamp: str, actor: str, audit_callback, movement_audit_callback=None) -> dict:
+_REPLY_QUOTE_MARKERS = re.compile(
+    r"^\s*(?:-{2,}\s*(?:original message|forwarded message|mensagem original|mensagem encaminhada)\s*-{2,}|"
+    r"(?:on|em)\s+.{1,240}\s+(?:wrote|escreveu):|"
+    r"(?:from|de|sent|enviado|to|para|subject|assunto):.*|_{5,})\s*$",
+    re.IGNORECASE,
+)
+
+
+def _reply_text_key(value: str) -> str:
+    return re.sub(r"\s+", " ", (value or "").replace("\u00a0", " ")).strip().casefold()
+
+
+def extract_new_reply_content(body: str, previously_processed: list[str] | tuple[str, ...] = ()) -> str:
+    """Keep only new reply text, removing common quote blocks and known repeats.
+
+    The parser is deliberately conservative: it recognizes common mail-client
+    quote separators, RFC-style quoted lines, and exact paragraphs already in
+    the ticket description/history. It never alters the source message or stores
+    a quote when no new content remains.
+    """
+    text = str(body or "")[:MAX_BODY_CHARS].replace("\r\n", "\n").replace("\r", "\n")
+    kept = []
+    for line in text.split("\n"):
+        if _REPLY_QUOTE_MARKERS.match(line):
+            break
+        if re.match(r"^\s*>+", line):
+            continue
+        kept.append(line.rstrip())
+    text = "\n".join(kept).strip()
+    if not text:
+        return ""
+
+    prior_keys = set()
+    for prior in previously_processed:
+        prior = str(prior or "").strip()
+        if not prior:
+            continue
+        prior_keys.add(_reply_text_key(prior))
+        for paragraph in re.split(r"\n\s*\n|\n", prior):
+            key = _reply_text_key(paragraph)
+            if len(key) >= 3:
+                prior_keys.add(key)
+
+    # Remove exact previously stored lines/paragraphs even if the sender's
+    # client omitted a visible quote header. Keep line breaks between new text.
+    pieces = re.split(r"(\n\s*\n|\n)", text)
+    filtered = []
+    for piece in pieces:
+        if piece.strip() and _reply_text_key(piece) in prior_keys:
+            continue
+        filtered.append(piece)
+    text = "".join(filtered).strip()
+    if _reply_text_key(text) in prior_keys:
+        return ""
+    return re.sub(r"\n{3,}", "\n\n", text)[:MAX_BODY_CHARS].strip()
+
+
+def persist_incoming_tickets(conn, messages: list[dict], mailbox_key: str, clients: list[dict], timestamp: str, actor: str, audit_callback, movement_audit_callback=None, classification_rules=None) -> dict:
     """Persist parsed email as tickets in the caller's transaction; do not expose message bodies to audit."""
     if len(messages) > MAX_EMAILS_PER_SYNC:
         raise ValueError(f"A sincronização aceita no máximo {MAX_EMAILS_PER_SYNC} mensagens por execução.")
-    created = duplicates = moved = 0
+    created = duplicates = moved = empty_replies = 0
     created_tickets = []
     movements = []
-    history_columns = {row[1] for row in conn.execute("PRAGMA table_info(ticket_history)")}
+    history_columns = {row["column_name"] for row in conn.execute("SELECT column_name FROM information_schema.columns WHERE table_schema=current_schema() AND table_name=%s", ("ticket_history",))}
     has_entry_kind = "entry_kind" in history_columns
-    ticket_columns = {row[1] for row in conn.execute("PRAGMA table_info(tickets)")}
+    ticket_columns = {row["column_name"] for row in conn.execute("SELECT column_name FROM information_schema.columns WHERE table_schema=current_schema() AND table_name=%s", ("tickets",))}
     has_updated_at = "updated_at" in ticket_columns
     for message in messages:
         message_id = _safe_message_id(message.get("message_id"), limit=500) or str(message.get("message_id", "")).strip()
         if not message_id:
             raise ValueError("Mensagem sem identificador para deduplicação.")
-        if conn.execute("SELECT 1 FROM ticket_email_messages WHERE mailbox_key=? AND message_id=?", (mailbox_key, message_id)).fetchone():
+        if conn.execute("SELECT 1 FROM ticket_email_messages WHERE mailbox_key=%s AND message_id=%s", (mailbox_key, message_id)).fetchone():
             duplicates += 1
             continue
-        # Only identifiers already indexed in this mailbox can establish a thread.
+        # Message-ID ancestry is authoritative. Subject matching is only a
+        # conservative fallback, and is never used when it yields a conflict.
         ancestors = []
-        candidate_ids = []
+        possible_subject_ticket_ids: list[int] = []
+        subject_header_conflict = False
         in_reply_to = _safe_message_id(message.get("in_reply_to"))
-        if in_reply_to:
-            candidate_ids.append(in_reply_to)
         refs = message.get("references", [])
         if isinstance(refs, (list, tuple)):
-            candidate_ids.extend(_safe_message_id(item) for item in refs[:20])
+            reference_ids = [_safe_message_id(item) for item in refs[:20]]
         elif isinstance(refs, str):
-            candidate_ids.extend(_safe_message_id(item) for item in re.findall(r"<[^<>\s]{1,500}>", refs)[:20])
-        for candidate in dict.fromkeys(item for item in candidate_ids if item):
-            row = conn.execute("SELECT ticket_id FROM ticket_email_messages WHERE mailbox_key=? AND message_id=?", (mailbox_key, candidate)).fetchone()
-            if row:
-                ancestors.append(int(row[0]))
+            reference_ids = [_safe_message_id(item) for item in re.findall(r"<[^<>\s]{1,500}>", refs)[:20]]
+        else:
+            reference_ids = []
+        # In-Reply-To is the immediate parent and takes precedence over older
+        # References, which may point to tickets closed before a follow-up was
+        # split into a new ticket.
+        direct_parent = conn.execute("SELECT ticket_id FROM ticket_email_messages WHERE mailbox_key=%s AND message_id=%s", (mailbox_key, in_reply_to)).fetchone() if in_reply_to else None
+        if direct_parent:
+            ancestors.append(int(direct_parent[0]))
+        else:
+            for candidate in dict.fromkeys(item for item in reference_ids if item):
+                row = conn.execute("SELECT ticket_id FROM ticket_email_messages WHERE mailbox_key=%s AND message_id=%s", (mailbox_key, candidate)).fetchone()
+                if row:
+                    ancestors.append(int(row[0]))
         ancestor_tickets = set(ancestors)
+        subject_ticket_id = extract_ticket_id_from_subject(str(message.get("subject") or ""))
+        subject_ticket_row = None
+        if subject_ticket_id is not None:
+            subject_ticket_row = conn.execute(
+                "SELECT id,description,status,requester_email FROM tickets WHERE id=%s",
+                (subject_ticket_id,),
+            ).fetchone()
+            if subject_ticket_row:
+                sender_address = parseaddr(str(message.get("sender_email") or ""))[1].casefold()
+                ticket_sender = parseaddr(str(subject_ticket_row.get("requester_email") or ""))[1].casefold()
+                sender_matches = bool(sender_address and ticket_sender and sender_address == ticket_sender)
+                if ancestor_tickets and subject_ticket_id not in ancestor_tickets:
+                    # Conflicting RFC ancestry and subject token must never be
+                    # guessed into a ticket; create a reviewable new ticket.
+                    subject_header_conflict = True
+                    possible_subject_ticket_ids = list(dict.fromkeys([*ancestor_tickets, subject_ticket_id]))
+                    ancestor_tickets.clear()
+                elif not ancestor_tickets and sender_matches:
+                    # Stable ticket ID is the fallback when headers are missing
+                    # or point to an unrecognized Message-ID.
+                    ancestor_tickets = {subject_ticket_id}
+                elif not ancestor_tickets:
+                    possible_subject_ticket_ids = [subject_ticket_id]
+        if not ancestor_tickets and not subject_header_conflict and not in_reply_to and not reference_ids and not (subject_ticket_row and subject_ticket_id is not None):
+            sender_address = parseaddr(str(message.get("sender_email") or ""))[1].casefold()
+            normalized_subject = normalize_email_subject(str(message.get("subject") or ""))
+            if sender_address and normalized_subject:
+                recent = conn.execute(
+                    "SELECT id,subject,status FROM tickets WHERE lower(requester_email)=lower(%s) AND source='E-mail' ORDER BY created_at DESC,id DESC LIMIT 100",
+                    (sender_address,),
+                ).fetchall()
+                possible_subject_ticket_ids = [
+                    int(row["id"]) for row in recent
+                    if normalize_email_subject(str(row["subject"] or "")) == normalized_subject
+                ]
+                open_candidates = [
+                    row for row in recent
+                    if int(row["id"]) in possible_subject_ticket_ids
+                    and not ticket_is_read_only(row["status"])
+                ]
+                # A reply prefix plus exactly one still-open candidate is
+                # sufficient for automatic association. All weaker signals
+                # remain a manual-review suggestion on the new ticket.
+                if _looks_like_reply_subject(str(message.get("subject") or "")) and len(open_candidates) == 1:
+                    ancestor_tickets = {int(open_candidates[0]["id"])}
+        terminal_parent_reply = None
         if len(ancestor_tickets) == 1:
             ticket_id = next(iter(ancestor_tickets))
-            body = str(message.get("body", ""))[:MAX_BODY_CHARS]
-            conn.execute("INSERT INTO ticket_email_messages(mailbox_key,message_id,ticket_id,received_at) VALUES(?,?,?,?)", (mailbox_key, message_id[:500], ticket_id, timestamp))
-            if has_entry_kind:
-                conn.execute("INSERT INTO ticket_history(ticket_id,event_type,old_value,new_value,actor,created_at,entry_kind) VALUES(?,'Comentário','',?,?,?,'comment')", (ticket_id, body, actor, timestamp))
+            ticket_row = conn.execute("SELECT description,status FROM tickets WHERE id=%s", (ticket_id,)).fetchone()
+            prior_content = [str(ticket_row["description"] or "")] if ticket_row else []
+            comment_query = "SELECT new_value FROM ticket_history WHERE ticket_id=%s AND entry_kind='comment' ORDER BY id"
+            if not has_entry_kind:
+                comment_query = "SELECT new_value FROM ticket_history WHERE ticket_id=%s AND event_type IN ('Comentário','Comentário recebido por e-mail','Resposta por e-mail') ORDER BY id"
+            prior_content.extend(str(row["new_value"] or "") for row in conn.execute(comment_query, (ticket_id,)).fetchall())
+            body = extract_new_reply_content(str(message.get("body", "")), prior_content)
+            if ticket_row and ticket_is_read_only(ticket_row["status"]):
+                if not body:
+                    conn.execute("INSERT INTO ticket_email_messages(mailbox_key,message_id,ticket_id,received_at) VALUES(%s,%s,%s,%s)", (mailbox_key, message_id[:500], ticket_id, timestamp))
+                    empty_replies += 1
+                    continue
+                # Do not append to a terminal ticket. A new issue is created
+                # below using only the new, non-quoted reply text.
+                terminal_parent_reply = body
+                ancestor_tickets.clear()
             else:
-                conn.execute("INSERT INTO ticket_history(ticket_id,event_type,old_value,new_value,actor,created_at) VALUES(?,'Comentário','',?,?,?)", (ticket_id, body, actor, timestamp))
-            if has_updated_at:
-                # Preserva status, resolved_at e arquivamento; atualiza apenas a marca de movimentação.
-                conn.execute("UPDATE tickets SET updated_at=? WHERE id=?", (timestamp, ticket_id))
-            mid_hash = hashlib.sha256(message_id.encode("utf-8")).hexdigest()[:16]
-            if movement_audit_callback:
-                movement_audit_callback(ticket_id, mid_hash, len(body))
-            movements.append({"ticket_id": ticket_id})
-            moved += 1
-            continue
-        client_id, categorization = match_client_domain(message.get("sender_email", ""), clients)
+                conn.execute("INSERT INTO ticket_email_messages(mailbox_key,message_id,ticket_id,received_at) VALUES(%s,%s,%s,%s)", (mailbox_key, message_id[:500], ticket_id, timestamp))
+                if not body:
+                    empty_replies += 1
+                    continue
+                if has_entry_kind:
+                    conn.execute("INSERT INTO ticket_history(ticket_id,event_type,old_value,new_value,actor,created_at,entry_kind) VALUES(%s,'Comentário recebido por e-mail','',%s,%s,%s,'comment')", (ticket_id, body, actor, timestamp))
+                else:
+                    conn.execute("INSERT INTO ticket_history(ticket_id,event_type,old_value,new_value,actor,created_at) VALUES(%s,'Comentário recebido por e-mail','',%s,%s,%s)", (ticket_id, body, actor, timestamp))
+                if has_updated_at:
+                    # Preserva status, resolved_at e arquivamento; atualiza apenas a marca de movimentação.
+                    conn.execute("UPDATE tickets SET updated_at=%s WHERE id=%s", (timestamp, ticket_id))
+                mid_hash = hashlib.sha256(message_id.encode("utf-8")).hexdigest()[:16]
+                if movement_audit_callback:
+                    movement_audit_callback(ticket_id, mid_hash, len(body))
+                movements.append({"ticket_id": ticket_id})
+                moved += 1
+                continue
+        client_id, categorization, categorization_note = classify_client_by_email_rules(
+            message, clients, classification_rules or []
+        )
         ancestry_conflict = len(ancestor_tickets) > 1
-        if ancestry_conflict:
+        if subject_header_conflict or ancestry_conflict:
             client_id, categorization = None, "Ambígua"
+            categorization_note = "Conflito entre ID explícita no assunto e headers de thread; vínculo automático não realizado." if subject_header_conflict else "Conflito entre chamados ancestrais indexados."
+        elif possible_subject_ticket_ids:
+            candidate_text = ", ".join(f"#{ticket_id}" for ticket_id in possible_subject_ticket_ids[:5])
+            if not _looks_like_reply_subject(str(message.get("subject") or "")) or len(possible_subject_ticket_ids) != 1:
+                client_id, categorization = None, "Ambígua"
+                categorization_note = f"Possível resposta relacionada ao(s) chamado(s) {candidate_text}; vínculo não automático por ambiguidade. Revise manualmente."
         subject = str(message.get("subject", "(sem assunto)")).strip()[:200] or "(sem assunto)"
-        body = str(message.get("body", ""))[:MAX_BODY_CHARS]
+        body = (terminal_parent_reply or str(message.get("body", "")))[:MAX_BODY_CHARS]
         ticket = conn.execute("""INSERT INTO tickets(client_id,requester_name,requester_email,subject,description,status,priority,source,categorization,categorization_note,created_by,created_at,updated_at)
-            VALUES(?,?,?,?,?,'Novo','Normal','E-mail',?,?,?, ?,?)""", (client_id, str(message.get("sender_name", ""))[:200], str(message.get("sender_email", ""))[:320], subject, body, categorization, "Conflito entre chamados ancestrais indexados." if ancestry_conflict else "Correspondência ambígua entre domínios cadastrados." if categorization == "Ambígua" else "", "email", timestamp, timestamp))
-        ticket_id = ticket.lastrowid
-        conn.execute("INSERT INTO ticket_email_messages(mailbox_key,message_id,ticket_id,received_at) VALUES(?,?,?,?)", (mailbox_key, message_id[:500], ticket_id, timestamp))
+            VALUES(%s,%s,%s,%s,%s,'Novo','Normal','E-mail',%s,%s,%s, %s,%s) RETURNING id""", (client_id, str(message.get("sender_name", ""))[:200], str(message.get("sender_email", ""))[:320], subject, body, categorization, categorization_note, "email", timestamp, timestamp))
+        ticket_id = ticket.fetchone()["id"]
+        conn.execute("INSERT INTO ticket_email_messages(mailbox_key,message_id,ticket_id,received_at) VALUES(%s,%s,%s,%s)", (mailbox_key, message_id[:500], ticket_id, timestamp))
         if has_entry_kind:
-            conn.execute("INSERT INTO ticket_history(ticket_id,event_type,old_value,new_value,actor,created_at,entry_kind) VALUES(?,'Criação','',?,?,?,'system')", (ticket_id, f"Chamado recebido por e-mail; categorização: {categorization}", actor, timestamp))
+            conn.execute("INSERT INTO ticket_history(ticket_id,event_type,old_value,new_value,actor,created_at,entry_kind) VALUES(%s,'Criação','',%s,%s,%s,'system')", (ticket_id, f"Chamado recebido por e-mail; categorização: {categorization}", actor, timestamp))
         else:
-            conn.execute("INSERT INTO ticket_history(ticket_id,event_type,old_value,new_value,actor,created_at) VALUES(?,'Criação','',?,?,?)", (ticket_id, f"Chamado recebido por e-mail; categorização: {categorization}", actor, timestamp))
+            conn.execute("INSERT INTO ticket_history(ticket_id,event_type,old_value,new_value,actor,created_at) VALUES(%s,'Criação','',%s,%s,%s)", (ticket_id, f"Chamado recebido por e-mail; categorização: {categorization}", actor, timestamp))
         audit_callback(ticket_id, client_id, categorization, hashlib.sha256(message_id.encode("utf-8")).hexdigest()[:16])
         created_tickets.append({"ticket_id": ticket_id})
         created += 1
-    return {"created": created, "duplicates": duplicates, "tickets": created_tickets, "movements": movements, "moved": moved}
+    return {"created": created, "duplicates": duplicates, "empty_replies": empty_replies, "tickets": created_tickets, "movements": movements, "moved": moved}
 
 
 def _decode_part(part) -> str:
@@ -184,7 +548,7 @@ def _message_body(message) -> str:
 
 def parse_email(raw: bytes) -> dict:
     if not raw or len(raw) > MAX_MESSAGE_BYTES:
-        raise ValueError("Mensagem vazia ou maior que o limite de 1 MB.")
+        raise ValueError("Mensagem vazia ou maior que o limite de 16 MiB.")
     message = email.message_from_bytes(raw, policy=policy.default)
     sender_name, sender_address = parseaddr(str(message.get("From", "")))
     subject = str(message.get("Subject", "")).strip()[:200] or "(sem assunto)"
@@ -342,7 +706,7 @@ def fetch_recent_emails(config: dict, *, limit: int = MAX_EMAILS_PER_SYNC, timeo
         status, _ = client.select(folder, readonly=True)
         if status != "OK":
             raise RuntimeError("Não foi possível abrir a pasta IMAP configurada em modo somente leitura.")
-        status, data = client.uid("search", None, "ALL")
+        status, data = client.uid("search", None, "UNDELETED")
         if status != "OK" or not data or not data[0]:
             return []
         uids = data[0].split()[-limit:]
@@ -351,13 +715,116 @@ def fetch_recent_emails(config: dict, *, limit: int = MAX_EMAILS_PER_SYNC, timeo
             status, fetched = client.uid("fetch", uid, "(BODY.PEEK[] RFC822.SIZE)")
             if status != "OK":
                 continue
+            # RFC822.SIZE is returned in FETCH metadata before BODY; skip oversized
+            # messages without transferring their full payload to the application.
+            metadata = b" ".join(item[0] for item in fetched if isinstance(item, tuple) and isinstance(item[0], bytes))
+            size_match = re.search(rb"RFC822\.SIZE\s+(\d+)", metadata, re.I)
+            if size_match and int(size_match.group(1)) > MAX_MESSAGE_BYTES:
+                continue
             raw = next((item[1] for item in fetched if isinstance(item, tuple) and isinstance(item[1], bytes)), None)
             if raw is None:
                 continue
-            results.append({**parse_email(raw), "uid": uid.decode("ascii", "ignore")})
+            try:
+                results.append({**parse_email(raw), "uid": uid.decode("ascii", "ignore")})
+            except (ValueError, email.errors.MessageError, UnicodeError):
+                # A malformed/oversized single message must not abort the sync batch.
+                continue
         return results
     except (imaplib.IMAP4.error, OSError, ssl.SSLError) as exc:
         raise RuntimeError("Não foi possível ler a caixa IMAP. Confira rede, servidor, pasta e autenticação.") from exc
+    finally:
+        try:
+            client.logout()
+        except Exception:
+            pass
+
+
+def move_processed_emails(config: dict, messages: list[dict], *, timeout: int = 20) -> dict[str, int]:
+    """Mark persisted messages as read and move them out of the source folder.
+
+    The caller must invoke this only after the ticket transaction commits. The
+    standard MOVE command is preferred; COPY plus UID EXPUNGE is used when the
+    server advertises UIDPLUS. On older servers, messages are copied and marked
+    deleted without a global EXPUNGE, which could otherwise delete unrelated
+    messages another mail client had marked for deletion.
+    """
+    source_folder = str(config.get("folder", "INBOX")).strip() or "INBOX"
+    if source_folder.casefold() == PROCESSED_MAILBOX_FOLDER.casefold():
+        raise ValueError("A pasta de origem não pode ser a pasta Chamados Processados.")
+    uids = list(dict.fromkeys(
+        str(message.get("uid", "")).strip()
+        for message in messages
+        if isinstance(message, dict) and re.fullmatch(r"[0-9]{1,20}", str(message.get("uid", "")).strip())
+    ))
+    if not uids:
+        return {"moved": 0, "copied": 0, "deferred": 0}
+
+    client = _connect(config, timeout)
+    moved = copied = deferred = 0
+    try:
+        status, _ = client.select(source_folder, readonly=False)
+        if status != "OK":
+            raise RuntimeError("Não foi possível abrir a pasta IMAP de origem para processar mensagens.")
+
+        status, folders = client.list()
+        if status != "OK":
+            raise RuntimeError("Não foi possível listar as pastas IMAP.")
+        target_bytes = PROCESSED_MAILBOX_FOLDER.encode("ascii")
+        target_exists = any(
+            isinstance(row, bytes)
+            and (row.rstrip().endswith(b'"' + target_bytes + b'"') or row.rstrip().endswith(b" " + target_bytes))
+            for row in (folders or [])
+        )
+        if not target_exists:
+            create_status, _ = client.create(client._quote(PROCESSED_MAILBOX_FOLDER))
+            if create_status != "OK":
+                check_status, check_folders = client.list()
+                target_exists = check_status == "OK" and any(
+                    isinstance(row, bytes)
+                    and (row.rstrip().endswith(b'"' + target_bytes + b'"') or row.rstrip().endswith(b" " + target_bytes))
+                    for row in (check_folders or [])
+                )
+                if not target_exists:
+                    raise RuntimeError("Não foi possível criar a pasta Chamados Processados.")
+
+        capabilities = {
+            item.decode("ascii", "ignore").upper() if isinstance(item, bytes) else str(item).upper()
+            for item in getattr(client, "capabilities", ())
+        }
+        destination = client._quote(PROCESSED_MAILBOX_FOLDER)
+        for uid in uids:
+            seen_status, _ = client.uid("store", uid, "+FLAGS.SILENT", r"(\Seen)")
+            if seen_status != "OK":
+                deferred += 1
+                continue
+            if "MOVE" in capabilities:
+                move_status, _ = client.uid("move", uid, destination)
+                if move_status == "OK":
+                    moved += 1
+                    continue
+
+            copy_status, _ = client.uid("copy", uid, destination)
+            if copy_status != "OK":
+                deferred += 1
+                continue
+            copied += 1
+            delete_status, _ = client.uid("store", uid, "+FLAGS.SILENT", r"(\Deleted)")
+            if delete_status != "OK":
+                deferred += 1
+                continue
+            if "UIDPLUS" in capabilities:
+                expunge_status, _ = client.uid("expunge", uid)
+                if expunge_status == "OK":
+                    moved += 1
+                else:
+                    deferred += 1
+            else:
+                # Do not call global EXPUNGE: it can permanently remove mail
+                # deleted by another client in this same source folder.
+                deferred += 1
+        return {"moved": moved, "copied": copied, "deferred": deferred}
+    except (imaplib.IMAP4.error, OSError, ssl.SSLError) as exc:
+        raise RuntimeError("Não foi possível organizar as mensagens processadas na caixa IMAP.") from exc
     finally:
         try:
             client.logout()

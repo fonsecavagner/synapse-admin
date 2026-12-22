@@ -1,3 +1,6 @@
+# Copyright (C) 2026 Vagner Fonseca / Synapse Admin Project.
+# SPDX-License-Identifier: AGPL-3.0-only; see LICENSE for the full text.
+
 from __future__ import annotations
 
 import json
@@ -5,7 +8,7 @@ import re
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Any
-from client_scope import get_allowed_client_ids, sql_client_filter
+from client_scope import client_selector_options, get_allowed_client_ids, sql_client_filter
 
 CRM_STAGES = ("Novo", "Qualificação", "Proposta", "Negociação", "Ganho", "Perdido")
 CRM_STAGE_PROBABILITY = {
@@ -189,7 +192,7 @@ def validate_activity(data: dict[str, Any]) -> dict[str, Any]:
 def crm_user_can_edit(connection, user_id: int) -> bool:
     """Fail closed if the account is absent, inactive, or lacks CRM edit access."""
     row = connection.execute(
-        "SELECT role,active,module_permissions FROM users WHERE id=?",
+        "SELECT role,active,module_permissions FROM users WHERE id=%s",
         (user_id,),
     ).fetchone()
     if not row or not row["active"]:
@@ -201,6 +204,20 @@ def crm_user_can_edit(connection, user_id: int) -> bool:
     except (TypeError, json.JSONDecodeError):
         permissions = {}
     return bool(isinstance(permissions, dict) and permissions.get("crm") == "edit")
+
+
+
+def is_client_id_allowed(conn, user, client_id: int | None) -> bool:
+    """Re-check current client scope; restricted users cannot access unlinked records."""
+    allowed = get_allowed_client_ids(conn, user)
+    if allowed is None:
+        return True
+    if client_id is None:
+        return False
+    try:
+        return int(client_id) in allowed
+    except (TypeError, ValueError):
+        return False
 
 
 def _display_date(value: str) -> str:
@@ -225,10 +242,10 @@ def _level_for_user(user: Any) -> str:
 
 
 def render_crm_page(st, db, user, clients, company_label, audit_event, now, currency) -> None:
-    """Render the CRM workspace. Writes re-check fresh permissions inside SQLite."""
+    """Render the CRM workspace. Writes re-check fresh permissions inside PostgreSQL."""
     user_id = int(user["id"])
     with db() as conn:
-        fresh_user = conn.execute("SELECT role,active,module_permissions FROM users WHERE id=?", (user_id,)).fetchone()
+        fresh_user = conn.execute("SELECT role,active,module_permissions FROM users WHERE id=%s", (user_id,)).fetchone()
         level = _level_for_user(fresh_user) if fresh_user else "none"
         allowed_client_ids = get_allowed_client_ids(conn, user)
     if level == "none":
@@ -238,13 +255,11 @@ def render_crm_page(st, db, user, clients, company_label, audit_event, now, curr
     st.subheader("CRM · Oportunidades")
     st.caption("Pipeline inspirado no Odoo. Leads podem existir sem cliente; vincule um cliente cadastrado quando houver correspondência. E-mails de atividade são apenas registros, não são enviados.")
 
-    client_options = {"Lead / prospecto sem cliente cadastrado": None}
-    for client in clients:
-        client_options[f"{company_label(client)} (#{client['id']})"] = int(client["id"])
+    client_options = {"Lead / prospecto sem cliente cadastrado": None, **client_selector_options(clients)}
     client_label_by_id = {value: label for label, value in client_options.items() if value is not None}
 
     with db() as conn:
-        active_users = conn.execute("SELECT id,username,full_name,role,active,module_permissions FROM users WHERE active=1 ORDER BY full_name COLLATE NOCASE").fetchall()
+        active_users = conn.execute("SELECT id,username,full_name,role,active,module_permissions FROM users WHERE active=1 ORDER BY lower(full_name)").fetchall()
     assignee_options = {"Sem responsável": None}
     for candidate in active_users:
         if _level_for_user(candidate) != "none":
@@ -281,10 +296,10 @@ def render_crm_page(st, db, user, clients, company_label, audit_event, now, curr
     elif archive_filter == "Arquivadas":
         where_parts.append("o.is_archived=1")
     if stage_filter != "Todas":
-        where_parts.append("o.stage=?")
+        where_parts.append("o.stage=%s")
         query_params.append(stage_filter)
     if search_query.strip():
-        where_parts.append("(instr(lower(o.title),lower(?))>0 OR instr(lower(o.company_name),lower(?))>0 OR instr(lower(o.contact_name),lower(?))>0 OR instr(lower(o.contact_email),lower(?))>0)")
+        where_parts.append("(POSITION(lower(%s) IN lower(o.title))>0 OR POSITION(lower(%s) IN lower(o.company_name))>0 OR POSITION(lower(%s) IN lower(o.contact_name))>0 OR POSITION(lower(%s) IN lower(o.contact_email))>0)")
         query_params.extend([search_query.strip()] * 4)
     o_scope_clause, o_scope_params = sql_client_filter("o.client_id", allowed_client_ids)
     if o_scope_clause:
@@ -342,7 +357,9 @@ def render_crm_page(st, db, user, clients, company_label, audit_event, now, curr
                     company_snapshot = company_name.strip()
                     if linked_client_id:
                         with db() as conn:
-                            linked = conn.execute("SELECT id,name,company FROM clients WHERE id=?", (linked_client_id,)).fetchone()
+                            linked = conn.execute("SELECT id,name,company FROM clients WHERE id=%s", (linked_client_id,)).fetchone()
+                            if not is_client_id_allowed(conn, user, linked_client_id):
+                                raise PermissionError("O cliente selecionado não está autorizado para esta conta.")
                         if not linked:
                             raise ValueError("O cliente selecionado não existe mais. Atualize a página e tente novamente.")
                         company_snapshot = (linked["company"] or linked["name"]).strip()
@@ -365,12 +382,14 @@ def render_crm_page(st, db, user, clients, company_label, audit_event, now, curr
                     with db() as conn:
                         if not crm_user_can_edit(conn, user_id):
                             raise PermissionError("Sua permissão de edição do CRM foi revogada. Atualize a página.")
+                        if not is_client_id_allowed(conn, user, data["client_id"]):
+                            raise PermissionError("O cliente selecionado não está autorizado para esta conta.")
                         cursor = conn.execute(
                             """INSERT INTO crm_opportunities(title,company_name,client_id,contact_name,contact_email,contact_phone,source,stage,probability,expected_value_cents,expected_close_date,assigned_to,notes,lost_reason,created_at,updated_at,created_by)
-                               VALUES(?,?,?,?,?,?,?,'Novo',?,?,?,?,?,'',?,?,?)""",
+                               VALUES(%s,%s,%s,%s,%s,%s,%s,'Novo',%s,%s,%s,%s,%s,'',%s,%s,%s) RETURNING id""",
                             (data["title"], data["company_name"], data["client_id"], data["contact_name"], data["contact_email"], data["contact_phone"], data["source"], data["probability"], data["expected_value_cents"], data["expected_close_date"], data["assigned_to"], data["notes"], stamp, stamp, user["username"]),
                         )
-                        audit_event("CREATE_CRM_OPPORTUNITY", "crm_opportunity", cursor.lastrowid, {"client_id": data["client_id"], "stage": "Novo", "source": data["source"], "estimated_value_cents": data["expected_value_cents"]}, connection=conn)
+                        audit_event("CREATE_CRM_OPPORTUNITY", "crm_opportunity", cursor.fetchone()["id"], {"client_id": data["client_id"], "stage": "Novo", "source": data["source"], "estimated_value_cents": data["expected_value_cents"]}, connection=conn)
                     st.success("Oportunidade criada.")
                     st.rerun()
                 except (ValueError, PermissionError) as exc:
@@ -386,6 +405,10 @@ def render_crm_page(st, db, user, clients, company_label, audit_event, now, curr
         shown_rows = [row for row in shown_rows if int(row["id"]) == selected_opportunity_id]
 
     for row in shown_rows:
+        with db() as conn:
+            current_scope = conn.execute("SELECT client_id FROM crm_opportunities WHERE id=%s", (row["id"],)).fetchone()
+            if not current_scope or not is_client_id_allowed(conn, user, current_scope["client_id"]):
+                continue
         linked_company = row["linked_client_company"] or row["linked_client_name"] or row["company_name"]
         expander_label = f"#{row['id']} · {row['stage']} · {row['title']} · {linked_company}" + (" · Arquivada" if row["is_archived"] else "")
         with st.expander(expander_label, expanded=False):
@@ -415,7 +438,9 @@ def render_crm_page(st, db, user, clients, company_label, audit_event, now, curr
                         company_snapshot = edit_company_name.strip()
                         if edit_client_id:
                             with db() as conn:
-                                linked = conn.execute("SELECT id,name,company FROM clients WHERE id=?", (edit_client_id,)).fetchone()
+                                linked = conn.execute("SELECT id,name,company FROM clients WHERE id=%s", (edit_client_id,)).fetchone()
+                                if not is_client_id_allowed(conn, user, edit_client_id):
+                                    raise PermissionError("O cliente selecionado não está autorizado para esta conta.")
                             if not linked:
                                 raise ValueError("O cliente selecionado não existe mais. Atualize a página e tente novamente.")
                             company_snapshot = (linked["company"] or linked["name"]).strip()
@@ -441,8 +466,11 @@ def render_crm_page(st, db, user, clients, company_label, audit_event, now, curr
                         with db() as conn:
                             if not crm_user_can_edit(conn, user_id):
                                 raise PermissionError("Sua permissão de edição do CRM foi revogada. Atualize a página.")
+                            old_scoped = conn.execute("SELECT client_id FROM crm_opportunities WHERE id=%s", (row["id"],)).fetchone()
+                            if not old_scoped or not is_client_id_allowed(conn, user, old_scoped["client_id"]) or not is_client_id_allowed(conn, user, data["client_id"]):
+                                raise PermissionError("A oportunidade ou o novo cliente não está autorizado para esta conta.")
                             conn.execute(
-                                """UPDATE crm_opportunities SET title=?,company_name=?,client_id=?,contact_name=?,contact_email=?,contact_phone=?,source=?,stage=?,probability=?,expected_value_cents=?,expected_close_date=?,assigned_to=?,notes=?,lost_reason=?,updated_at=? WHERE id=? AND is_archived=0""",
+                                """UPDATE crm_opportunities SET title=%s,company_name=%s,client_id=%s,contact_name=%s,contact_email=%s,contact_phone=%s,source=%s,stage=%s,probability=%s,expected_value_cents=%s,expected_close_date=%s,assigned_to=%s,notes=%s,lost_reason=%s,updated_at=%s WHERE id=%s AND is_archived=0""",
                                 (data["title"], data["company_name"], data["client_id"], data["contact_name"], data["contact_email"], data["contact_phone"], data["source"], data["stage"], data["probability"], data["expected_value_cents"], data["expected_close_date"], data["assigned_to"], data["notes"], data["lost_reason"], stamp, row["id"]),
                             )
                             audit_event("UPDATE_CRM_OPPORTUNITY", "crm_opportunity", row["id"], {"previous": old_values, "new": new_values, "lost_reason_chars": len(data["lost_reason"])}, connection=conn)
@@ -456,7 +484,10 @@ def render_crm_page(st, db, user, clients, company_label, audit_event, now, curr
                         if not crm_user_can_edit(conn, user_id):
                             st.error("Sua permissão de edição do CRM foi revogada.")
                             st.stop()
-                        conn.execute("UPDATE crm_opportunities SET is_archived=1,archived_at=?,archived_by=?,updated_at=? WHERE id=? AND is_archived=0", (stamp, user["username"], stamp, row["id"]))
+                        scoped = conn.execute("SELECT client_id FROM crm_opportunities WHERE id=%s", (row["id"],)).fetchone()
+                        if not scoped or not is_client_id_allowed(conn, user, scoped["client_id"]):
+                            raise PermissionError("A oportunidade não está autorizada para esta conta.")
+                        conn.execute("UPDATE crm_opportunities SET is_archived=1,archived_at=%s,archived_by=%s,updated_at=%s WHERE id=%s AND is_archived=0", (stamp, user["username"], stamp, row["id"]))
                         audit_event("ARCHIVE_CRM_OPPORTUNITY", "crm_opportunity", row["id"], {"stage": row["stage"]}, connection=conn)
                     st.rerun()
             elif row["is_archived"] and editable:
@@ -466,7 +497,10 @@ def render_crm_page(st, db, user, clients, company_label, audit_event, now, curr
                         if not crm_user_can_edit(conn, user_id):
                             st.error("Sua permissão de edição do CRM foi revogada.")
                             st.stop()
-                        conn.execute("UPDATE crm_opportunities SET is_archived=0,archived_at='',archived_by='',updated_at=? WHERE id=? AND is_archived=1", (stamp, row["id"]))
+                        scoped = conn.execute("SELECT client_id FROM crm_opportunities WHERE id=%s", (row["id"],)).fetchone()
+                        if not scoped or not is_client_id_allowed(conn, user, scoped["client_id"]):
+                            raise PermissionError("A oportunidade não está autorizada para esta conta.")
+                        conn.execute("UPDATE crm_opportunities SET is_archived=0,archived_at='',archived_by='',updated_at=%s WHERE id=%s AND is_archived=1", (stamp, row["id"]))
                         audit_event("RESTORE_CRM_OPPORTUNITY", "crm_opportunity", row["id"], {"stage": row["stage"]}, connection=conn)
                     st.rerun()
             else:
@@ -476,7 +510,12 @@ def render_crm_page(st, db, user, clients, company_label, audit_event, now, curr
                     st.write(row["notes"])
 
             with db() as conn:
-                activities = conn.execute("SELECT a.*,u.full_name AS assignee_name FROM crm_activities a LEFT JOIN users u ON u.id=a.assigned_to WHERE a.opportunity_id=? ORDER BY CASE a.status WHEN 'Pendente' THEN 0 ELSE 1 END,COALESCE(NULLIF(a.due_date,''),'9999-12-31'),a.id DESC LIMIT 100", (row["id"],)).fetchall()
+                current_parent = conn.execute("SELECT client_id,is_archived FROM crm_opportunities WHERE id=%s", (row["id"],)).fetchone()
+                can_read_current = bool(current_parent and is_client_id_allowed(conn, user, current_parent["client_id"]))
+                activities = conn.execute("SELECT a.*,u.full_name AS assignee_name FROM crm_activities a LEFT JOIN users u ON u.id=a.assigned_to WHERE a.opportunity_id=%s ORDER BY CASE a.status WHEN 'Pendente' THEN 0 ELSE 1 END,COALESCE(NULLIF(a.due_date,''),'9999-12-31'),a.id DESC LIMIT 100", (row["id"],)).fetchall() if can_read_current else []
+            if not can_read_current:
+                st.info("A oportunidade não está mais autorizada para esta conta.")
+                continue
             st.markdown("**Atividades e notas**")
             if editable and not row["is_archived"]:
                 with st.form(f"crm_activity_create_{row['id']}"):
@@ -499,10 +538,13 @@ def render_crm_page(st, db, user, clients, company_label, audit_event, now, curr
                         with db() as conn:
                             if not crm_user_can_edit(conn, user_id):
                                 raise PermissionError("Sua permissão de edição do CRM foi revogada. Atualize a página.")
-                            if not conn.execute("SELECT 1 FROM crm_opportunities WHERE id=? AND is_archived=0", (row["id"],)).fetchone():
+                            parent = conn.execute("SELECT client_id FROM crm_opportunities WHERE id=%s AND is_archived=0", (row["id"],)).fetchone()
+                            if not parent:
                                 raise ValueError("A oportunidade foi arquivada ou removida; atualize a página.")
-                            cursor = conn.execute("INSERT INTO crm_activities(opportunity_id,activity_type,summary,details,due_date,assigned_to,status,created_at,created_by) VALUES(?,?,?,?,?,?,'Pendente',?,?)", (row["id"], activity["activity_type"], activity["summary"], activity["details"], activity["due_date"], activity["assigned_to"], stamp, user["username"]))
-                            audit_event("CREATE_CRM_ACTIVITY", "crm_opportunity", row["id"], {"activity_id": cursor.lastrowid, "activity_type": activity["activity_type"], "due_date": activity["due_date"], "assigned_to": activity["assigned_to"], "summary_chars": len(activity["summary"]), "details_chars": len(activity["details"])}, connection=conn)
+                            if not is_client_id_allowed(conn, user, parent["client_id"]):
+                                raise PermissionError("A oportunidade não está autorizada para esta conta.")
+                            cursor = conn.execute("INSERT INTO crm_activities(opportunity_id,activity_type,summary,details,due_date,assigned_to,status,created_at,created_by) VALUES(%s,%s,%s,%s,%s,%s,'Pendente',%s,%s) RETURNING id", (row["id"], activity["activity_type"], activity["summary"], activity["details"], activity["due_date"], activity["assigned_to"], stamp, user["username"]))
+                            audit_event("CREATE_CRM_ACTIVITY", "crm_opportunity", row["id"], {"activity_id": cursor.fetchone()["id"], "activity_type": activity["activity_type"], "due_date": activity["due_date"], "assigned_to": activity["assigned_to"], "summary_chars": len(activity["summary"]), "details_chars": len(activity["details"])}, connection=conn)
                         st.success("Atividade registrada.")
                         st.rerun()
                     except (ValueError, PermissionError) as exc:
@@ -520,7 +562,10 @@ def render_crm_page(st, db, user, clients, company_label, audit_event, now, curr
                                 if not crm_user_can_edit(conn, user_id):
                                     st.error("Sua permissão de edição do CRM foi revogada.")
                                     st.stop()
-                                updated = conn.execute("UPDATE crm_activities SET status='Concluída',completed_at=? WHERE id=? AND status='Pendente'", (stamp, activity["id"])).rowcount
+                                parent = conn.execute("SELECT o.client_id FROM crm_activities a JOIN crm_opportunities o ON o.id=a.opportunity_id WHERE a.id=%s", (activity["id"],)).fetchone()
+                                if not parent or not is_client_id_allowed(conn, user, parent["client_id"]):
+                                    raise PermissionError("A atividade não está autorizada para esta conta.")
+                                updated = conn.execute("UPDATE crm_activities SET status='Concluída',completed_at=%s WHERE id=%s AND status='Pendente'", (stamp, activity["id"])).rowcount
                                 if updated:
                                     audit_event("COMPLETE_CRM_ACTIVITY", "crm_activity", activity["id"], {"opportunity_id": row["id"], "activity_type": activity["activity_type"]}, connection=conn)
                             st.rerun()

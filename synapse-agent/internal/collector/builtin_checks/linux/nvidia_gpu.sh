@@ -1,4 +1,7 @@
 #!/bin/sh
+# Copyright (C) 2026 Vagner Fonseca / Synapse Admin Project.
+# SPDX-License-Identifier: AGPL-3.0-only; see LICENSE for the full text.
+
 # Synapse Builtin Check: NVIDIA GPU Telemetry
 command -v nvidia-smi >/dev/null 2>&1 || exit 0
 OUT=$(nvidia-smi --query-gpu=temperature.gpu,utilization.gpu,memory.used,memory.total --format=csv,noheader,nounits 2>/dev/null) || exit 0

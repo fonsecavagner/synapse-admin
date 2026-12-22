@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Vagner Fonseca / Synapse Admin Project.
+// SPDX-License-Identifier: AGPL-3.0-only; see LICENSE for the full text.
+
 package daemon
 
 import (
@@ -5,6 +8,8 @@ import (
 	"errors"
 	"log"
 	"math/rand/v2"
+	"runtime"
+	"strings"
 	"sync"
 	"time"
 
@@ -12,6 +17,8 @@ import (
 
 	"synapse-agent/internal/collector"
 	"synapse-agent/internal/config"
+	"synapse-agent/internal/localresults"
+	"synapse-agent/internal/spool"
 	"synapse-agent/internal/transport"
 )
 
@@ -63,7 +70,7 @@ func (p *Program) Stop(_ service.Service) error {
 	return nil
 }
 
-// RunOnce executes a single collection + encrypted push cycle and updates config.json atomically.
+// RunOnce executes one monitoring collection + encrypted push cycle and applies the server policy.
 func RunOnce(ctx context.Context, configPath string, col *collector.Collector, forceHardware bool, logger *log.Logger) (*transport.ServerPolicy, error) {
 	cfg, err := config.Load(configPath)
 	if err != nil {
@@ -82,34 +89,126 @@ func RunOnce(ctx context.Context, configPath string, col *collector.Collector, f
 	if cfg.ManagedPluginsDir == "" {
 		cfg.ManagedPluginsDir = collector.DefaultManagedPluginsDir(configPath)
 	}
-
-	payload := col.Collect(ctx, cfg, forceHardware)
-	policy, err := client.Ingest(ctx, cfg, payload)
+	queue, err := spool.New(configPath)
 	if err != nil {
-		if errors.Is(err, transport.ErrRevoked) {
-			_ = config.Save(configPath, cfg)
-			if logger != nil {
-				logger.Printf("AVISO: chaves do agente revogadas pelo servidor (%s). Reemita o token no Synapse Admin e execute 'synapse-agent enroll'.", cfg.RevokedReason)
-			}
-		}
 		return nil, err
 	}
-
-	// Apply server-pushed policy (including updated interval, monitored services/processes, SNMP targets and MIB OIDs).
-	if policy != nil {
-		if policy.Config.IntervalSeconds >= 15 && policy.Config.IntervalSeconds <= 3600 {
-			cfg.IntervalSeconds = policy.Config.IntervalSeconds
-		}
-		cfg.MonitoredServices = policy.Config.MonitoredServices
-		cfg.MonitoredProcesses = policy.Config.MonitoredProcesses
-		cfg.SNMPEnabled = policy.Config.SNMPEnabled
-		cfg.ServerSNMPTargets = policy.Config.SNMPTargets
-		cfg.ServerPlugins = policy.Config.RemotePlugins
+	payload := col.Collect(ctx, cfg, forceHardware)
+	if err := localresults.Save(configPath, payload, cfg); err != nil && logger != nil {
+		logger.Printf("AVISO: não foi possível salvar o relatório local dos checks: %v", err)
 	}
-	if saveErr := config.Save(configPath, cfg); saveErr != nil && logger != nil {
-		logger.Printf("erro ao persistir configuração atualizada: %v", saveErr)
+	if _, err := queue.Enqueue(payload); err != nil {
+		return nil, err
+	}
+	items, err := queue.PendingBatch(spool.DefaultBatchSize)
+	if err != nil {
+		return nil, err
+	}
+	if len(items) > 20 {
+		items = items[:20]
+	}
+	var policy *transport.ServerPolicy
+	var snmpTestRequest *transport.SNMPTestRequest
+	for _, item := range items {
+		policy, err = client.Ingest(ctx, cfg, item.Payload)
+		if err != nil {
+			if errors.Is(err, transport.ErrRevoked) {
+				_ = config.Save(configPath, cfg)
+				if logger != nil {
+					logger.Printf("AVISO: chaves do agente revogadas pelo servidor (%s). Reemita o token no Synapse Admin e execute 'synapse-agent enroll'.", cfg.RevokedReason)
+				}
+			}
+			return nil, err
+		}
+		if policy != nil {
+			if policy.Config.SNMPTestRequest != nil {
+				snmpTestRequest = policy.Config.SNMPTestRequest
+			}
+			if policy.Config.IntervalSeconds >= 60 && policy.Config.IntervalSeconds <= 3600 {
+				cfg.IntervalSeconds = policy.Config.IntervalSeconds
+			}
+			cfg.MonitoredServices = policy.Config.MonitoredServices
+			cfg.MonitoredProcesses = policy.Config.MonitoredProcesses
+			cfg.SNMPEnabled = policy.Config.SNMPEnabled
+			cfg.ServerSNMPTargets = policy.Config.SNMPTargets
+			cfg.DisabledPluginNames = append([]string(nil), policy.Config.DisabledPluginNames...)
+			// The server policy is authoritative; stale local targets must not keep
+			// querying devices removed from the centrally managed collector list.
+			cfg.AllowLocalSNMP = false
+			pluginReconcileResults := applyRemotePluginPolicy(cfg, policy.Config.RemotePlugins, cfg.ManagedPluginsDir)
+			cfg.ServerRESTAPIChecks = policy.Config.RESTAPIChecks
+			if logger != nil {
+				logger.Printf("política SNMP aplicada: habilitado=%t, alvos_centrais=%d", cfg.SNMPEnabled, len(cfg.ServerSNMPTargets))
+			}
+			for _, result := range pluginReconcileResults {
+				if logger != nil {
+					logger.Printf("reconciliação de plugin remoto: %s (%s)", result.Status, result.Summary)
+				}
+			}
+		}
+		if saveErr := config.Save(configPath, cfg); saveErr != nil {
+			return nil, saveErr
+		}
+		if err := queue.Ack(item.Filename); err != nil {
+			return nil, err
+		}
+		if policy != nil && policy.Config.AgentUpdate != nil {
+			if updateErr := applyRequestedAgentUpdate(ctx, client, policy.Config.AgentUpdate, configPath); updateErr != nil && !errors.Is(updateErr, ErrUpdateScheduled) {
+				if logger != nil {
+					logger.Printf("atualização solicitada não foi aplicada; a identidade e config.json foram preservados: %v", updateErr)
+				}
+			}
+		}
+	}
+	if snmpTestRequest != nil {
+		if err := runSNMPTestRequest(ctx, client, cfg, snmpTestRequest, configPath); err != nil && logger != nil {
+			logger.Printf("teste SNMP temporário não concluído (%s): %v", snmpTestRequest.ID, err)
+		}
 	}
 	return policy, nil
+}
+
+func runSNMPTestRequest(ctx context.Context, client *transport.Client, cfg *config.Config, request *transport.SNMPTestRequest, configPath string) error {
+	if request == nil || strings.TrimSpace(request.ID) == "" || len(request.ID) > 100 {
+		return errors.New("pedido de teste SNMP inválido")
+	}
+	target, err := config.NormalizeSNMPTarget(request.Target)
+	if err != nil {
+		return errors.New("alvo SNMP temporário inválido")
+	}
+	testCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	results := collector.CollectSNMP(testCtx, []config.SNMPTarget{target})
+	if len(results) != 1 {
+		return errors.New("coletor SNMP não retornou resultado")
+	}
+	payload := map[string]any{
+		"snmp_test_only":    true,
+		"snmp_test_id":      request.ID,
+		"snmp_test_success": strings.EqualFold(results[0].Status, "OK"),
+		"agent_version":     config.AgentVersion,
+		"os":                runtime.GOOS,
+		"arch":              runtime.GOARCH,
+		"collected_at":      time.Now().UTC().Format(time.RFC3339),
+	}
+	if _, err := client.Ingest(testCtx, cfg, payload); err != nil {
+		return errors.New("confirmação autenticada do teste SNMP não chegou ao servidor")
+	}
+	return config.Save(configPath, cfg)
+}
+
+// applyRemotePluginPolicy stores the latest authenticated policy and reconciles files without
+// executing code. A local emergency veto overrides any assignment delivered by the server.
+func applyRemotePluginPolicy(cfg *config.Config, plugins []config.RemotePluginSpec, managedDir string) []collector.PluginResult {
+	if cfg == nil {
+		return nil
+	}
+	cfg.ServerPlugins = plugins
+	cfg.AllowRemotePlugins = len(plugins) > 0 && !cfg.BlockRemotePlugins
+	if cfg.BlockRemotePlugins {
+		cfg.ServerPlugins = nil
+	}
+	return collector.ReconcileRemotePluginFiles(cfg, managedDir)
 }
 
 func (p *Program) runLoop(ctx context.Context) {
@@ -119,8 +218,8 @@ func (p *Program) runLoop(ctx context.Context) {
 
 	for {
 		interval := config.DefaultIntervalSeconds
-		if cfg, err := config.Load(p.ConfigPath); err == nil && cfg.IntervalSeconds > 0 {
-			interval = cfg.IntervalSeconds
+		if cfg, err := config.Load(p.ConfigPath); err == nil {
+			interval = safePolicyInterval(cfg.IntervalSeconds)
 		}
 
 		policy, err := RunOnce(ctx, p.ConfigPath, col, firstRun, p.Logger)
@@ -135,9 +234,7 @@ func (p *Program) runLoop(ctx context.Context) {
 		} else {
 			firstRun = false
 			if policy != nil {
-				if policy.Config.IntervalSeconds > 0 {
-					interval = policy.Config.IntervalSeconds
-				}
+				interval = safePolicyInterval(policy.Config.IntervalSeconds)
 				if p.Logger != nil {
 					p.Logger.Printf("telemetria aceita (status=%s, proximo_envio=%ds)", policy.OverallStatus, interval)
 				}
@@ -173,4 +270,12 @@ func nextCycleDelay(interval, maxJitter time.Duration, draw func(int64) int64) t
 		jitterMillis = 0
 	}
 	return interval + time.Duration(jitterMillis)*time.Millisecond
+}
+
+// safePolicyInterval bounds both persisted and server-provided values to a safe cadence.
+func safePolicyInterval(seconds int) int {
+	if seconds < 60 || seconds > 3600 {
+		return config.DefaultIntervalSeconds
+	}
+	return seconds
 }

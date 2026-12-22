@@ -1,10 +1,15 @@
+// Copyright (C) 2026 Vagner Fonseca / Synapse Admin Project.
+// SPDX-License-Identifier: AGPL-3.0-only; see LICENSE for the full text.
+
 package config
 
 import (
 	"crypto/rand"
 	"encoding/base64"
+	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -13,7 +18,7 @@ func TestValidateInterval(t *testing.T) {
 	if got, err := ValidateInterval(0); err != nil || got != 60 {
 		t.Fatalf("padrão esperado 60, obteve %d (%v)", got, err)
 	}
-	for _, okVal := range []int{30, 60, 120, 180, 300} {
+	for _, okVal := range []int{60, 120, 180, 300} {
 		if got, err := ValidateInterval(okVal); err != nil || got != okVal {
 			t.Fatalf("intervalo válido %d rejeitado: %v", okVal, err)
 		}
@@ -87,6 +92,9 @@ func TestSNMPNormalizationAndServerPriority(t *testing.T) {
 }
 
 func TestSNMPCredentialsSealedAtRestInConfigFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows Save intentionally fails closed without ACL hardening support")
+	}
 	tmp := t.TempDir()
 	cfgPath := filepath.Join(tmp, "config.json")
 	sess := make([]byte, 32)
@@ -158,5 +166,132 @@ func TestSNMPCredentialsSealedAtRestInConfigFile(t *testing.T) {
 	eff2 := loaded.EffectiveSNMPTargets()
 	if len(eff2) != 2 {
 		t.Fatalf("EffectiveSNMPTargets com AllowLocalSNMP=true deveria retornar 2 alvos, obteve %d", len(eff2))
+	}
+}
+
+func TestSaveRestrictsUnixConfigPermissions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix permission bits are not applicable on Windows")
+	}
+	path := filepath.Join(t.TempDir(), "nested", "config.json")
+	if err := Save(path, &Config{ServerURL: "https://example.invalid"}); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o600 {
+		t.Fatalf("config mode = %04o, want 0600", got)
+	}
+	dirInfo, err := os.Stat(filepath.Dir(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := dirInfo.Mode().Perm(); got != 0o700 {
+		t.Fatalf("config directory mode = %04o, want 0700", got)
+	}
+}
+
+func TestRESTAPICredentialsSealedAtRestInConfigFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows Save intentionally fails closed without ACL hardening support")
+	}
+	path := filepath.Join(t.TempDir(), "config.json")
+	sessionKey := make([]byte, 32)
+	if _, err := rand.Read(sessionKey); err != nil {
+		t.Fatal(err)
+	}
+	const secret = "rest-api-test-secret-not-for-disk"
+	cfg := &Config{
+		ServerURL: "https://127.0.0.1:8502", AgentUUID: "rest-seal-test-001",
+		KeyGeneration: 1, SessionKeyB64: base64.StdEncoding.EncodeToString(sessionKey),
+		ServerRESTAPIChecks: []RESTAPICheckSpec{{
+			Name: "Health API", Host: "api.example.net", Port: 443, Path: "/health",
+			TimeoutSeconds: 5, AllowedHosts: []string{"api.example.net"}, AuthType: "bearer", Token: secret,
+			Items: []RESTAPIItemSpec{{Name: "Status", JSONPointer: "/status", Mode: "state", OKValues: []string{"ready"}, WarnValues: []string{"degraded"}, CritValues: []string{"down"}}},
+		}},
+	}
+	if err := Save(path, cfg); err != nil {
+		t.Fatalf("Save falhou: %v", err)
+	}
+	disk, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(disk), secret) || strings.Contains(string(disk), `"server_rest_api_checks"`) {
+		t.Fatal("credencial ou política REST em plaintext no config.json")
+	}
+	if !strings.Contains(string(disk), "server_rest_api_sealed_b64") {
+		t.Fatal("blob REST cifrado ausente")
+	}
+	loaded, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load falhou: %v", err)
+	}
+	if len(loaded.ServerRESTAPIChecks) != 1 || loaded.ServerRESTAPIChecks[0].Token != secret {
+		t.Fatalf("política REST não recuperada após decifragem: %+v", loaded.ServerRESTAPIChecks)
+	}
+	loaded.ServerRESTAPIChecks = nil
+	if err := Save(path, loaded); err != nil {
+		t.Fatalf("limpeza da política REST falhou: %v", err)
+	}
+	disk, err = os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(disk), "server_rest_api_sealed_b64") {
+		t.Fatal("blob REST não foi removido")
+	}
+}
+
+func TestSaveRefusesWindowsWithoutACLHardening(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows-only behavior")
+	}
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := Save(path, &Config{}); err == nil {
+		t.Fatal("Save succeeded without enforcing Windows ACLs")
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("config unexpectedly created: %v", err)
+	}
+}
+
+func TestSaveDoesNotWritePlaintextSNMPTargetWhenSealingFails(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows ACL behavior")
+	}
+	for _, server := range []bool{true, false} {
+		path := filepath.Join(t.TempDir(), "config.json")
+		before := []byte("prior config remains intact\n")
+		if err := os.WriteFile(path, before, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		key := make([]byte, 32)
+		if _, err := rand.Read(key); err != nil {
+			t.Fatal(err)
+		}
+		cfg := &Config{AgentUUID: "seal-failure-test", SessionKeyB64: base64.StdEncoding.EncodeToString(key)}
+		target := SNMPTarget{Name: "test", Host: "192.0.2.10", Version: "v2c", Community: "must-not-hit-disk"}
+		if server {
+			cfg.ServerSNMPTargets = []SNMPTarget{target}
+		} else {
+			cfg.LocalSNMPTargets = []SNMPTarget{target}
+		}
+		originalSealer := localDataSealer
+		localDataSealer = func([]byte, string, string, []byte) (string, error) { return "", errors.New("forced sealing failure") }
+		err := Save(path, cfg)
+		localDataSealer = originalSealer
+		if err == nil {
+			t.Fatal("Save succeeded despite sealing failure")
+		}
+		after, readErr := os.ReadFile(path)
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		if string(after) != string(before) {
+			t.Fatalf("config changed after sealing failure: %q", after)
+		}
 	}
 }

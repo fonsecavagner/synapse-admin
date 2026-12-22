@@ -1,3 +1,6 @@
+# Copyright (C) 2026 Vagner Fonseca / Synapse Admin Project.
+# SPDX-License-Identifier: AGPL-3.0-only; see LICENSE for the full text.
+
 """Worker independente de ingestão IMAP contínua para chamados.
 
 O módulo não importa app.py e nunca cria schema. A configuração esperada é
@@ -10,20 +13,21 @@ import argparse
 import hashlib
 import json
 import os
-import sqlite3
+from database import connect, default_database_target
 import sys
 import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from threading import Event, Thread
-from typing import Callable
+from typing import Any, Callable
 
 from cryptography.fernet import Fernet, InvalidToken
 from dotenv import load_dotenv
+from ticket_retention import delete_expired_tickets, validate_retention_config
 
 # Valores de intervalo aceitos pela caixa de e-mail.
-ALLOWED_INTERVALS = {1, 5, 10, 15, 30}
+ALLOWED_INTERVALS = {2, 5, 10, 15, 20}
 _background_thread: Thread | None = None
 _background_stop: Event | None = None
 
@@ -39,8 +43,8 @@ def _load_environment() -> None:
 
 def _db_path(db_path=None) -> str:
     _load_environment()
-    configured = db_path or os.environ.get("DATABASE_PATH") or (_project_dir() / "dados_clientes.sqlite3")
-    return str(Path(configured).expanduser())
+    configured = db_path or default_database_target()
+    return str(configured)
 
 
 def _key() -> Fernet:
@@ -52,17 +56,13 @@ def _key() -> Fernet:
         raise RuntimeError("Chave de criptografia da integração inválida ou ausente.") from None
 
 
-def _connect(path: str) -> sqlite3.Connection:
-    conn = sqlite3.connect(path, timeout=10)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys=ON")
-    conn.execute("PRAGMA busy_timeout=10000")
-    return conn
+def _connect(path: str):
+    return connect(path, timeout=10, schema="app")
 
 
-def _load_mailbox(conn: sqlite3.Connection) -> dict | None:
+def _load_mailbox(conn: Any) -> dict | None:
     row = conn.execute(
-        "SELECT value_encrypted FROM integration_settings WHERE setting_key=?",
+        "SELECT value_encrypted FROM integration_settings WHERE setting_key=%s",
         ("ticket_imap",),
     ).fetchone()
     if row is None:
@@ -79,7 +79,68 @@ def _load_mailbox(conn: sqlite3.Connection) -> dict | None:
     return config
 
 
-def _read_clients(conn: sqlite3.Connection) -> list[dict]:
+def _load_ticket_retention(conn: Any) -> dict:
+    row = conn.execute(
+        "SELECT value_encrypted FROM integration_settings WHERE setting_key=%s",
+        ("ticket_retention",),
+    ).fetchone()
+    if row is None:
+        return {"enabled": False, "period": "1_year"}
+    try:
+        value = row["value_encrypted"]
+        raw = value.encode("ascii") if isinstance(value, str) else bytes(value)
+        decoded = json.loads(_key().decrypt(raw).decode("utf-8"))
+        if not isinstance(decoded, dict):
+            raise ValueError
+    except (InvalidToken, ValueError, TypeError, UnicodeError, json.JSONDecodeError):
+        # Fail closed without stopping unrelated mailbox ingestion.
+        return {"enabled": False, "period": "1_year"}
+    return validate_retention_config(decoded)
+
+
+def _run_ticket_retention(path: str, retention: dict) -> int:
+    """Purge only under an enabled, validated admin policy; logs counts only."""
+    policy = validate_retention_config(retention)
+    if not policy["enabled"]:
+        return 0
+    conn = _connect(path)
+    try:
+        result = delete_expired_tickets(conn, policy["period"])
+        _audit(
+            conn,
+            action="TICKET_RETENTION_PURGE",
+            details={"period": result["period"], "cutoff": result["cutoff"], "deleted_count": result["deleted"]},
+            timestamp=_now(),
+        )
+        conn.commit()
+        return int(result["deleted"])
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def _load_classification_rules(conn: Any) -> list[dict]:
+    row = conn.execute(
+        "SELECT value_encrypted FROM integration_settings WHERE setting_key=%s",
+        ("ticket_email_classification_rules",),
+    ).fetchone()
+    if row is None:
+        return []
+    try:
+        from ticket_email import validate_email_classification_rule
+        value = row["value_encrypted"]
+        raw = value.encode("ascii") if isinstance(value, str) else bytes(value)
+        decoded = json.loads(_key().decrypt(raw).decode("utf-8"))
+        if not isinstance(decoded, dict) or not isinstance(decoded.get("rules", []), list):
+            raise ValueError
+        return [validate_email_classification_rule(rule) for rule in decoded.get("rules", [])]
+    except (InvalidToken, ValueError, TypeError, UnicodeError, json.JSONDecodeError):
+        raise RuntimeError("Regras de classificação de e-mail cifradas inválidas ou ilegíveis.") from None
+
+
+def _read_clients(conn: Any) -> list[dict]:
     clients = []
     for row in conn.execute("SELECT id, client_domains FROM clients ORDER BY id"):
         domains_value = row["client_domains"]
@@ -93,9 +154,9 @@ def _read_clients(conn: sqlite3.Connection) -> list[dict]:
     return clients
 
 
-def _audit(conn: sqlite3.Connection, *, action: str, details: dict, timestamp: str) -> None:
+def _audit(conn: Any, *, action: str, details: dict, timestamp: str) -> None:
     """Insere nos nomes comuns de audit_logs sem incluir dados de mensagem/segredos."""
-    columns = {row["name"] for row in conn.execute("PRAGMA table_info(audit_logs)")}
+    columns = {row["column_name"] for row in conn.execute("SELECT column_name FROM information_schema.columns WHERE table_schema=%s AND table_name=%s", ("app", "audit_logs"))}
     values = {
         "username": "ticket-worker",
         "actor": "ticket-worker",
@@ -111,7 +172,7 @@ def _audit(conn: sqlite3.Connection, *, action: str, details: dict, timestamp: s
     if not selected:
         raise RuntimeError("Tabela de auditoria incompatível.")
     names = ",".join('"' + name.replace('"', '""') + '"' for name, _ in selected)
-    placeholders = ",".join("?" for _ in selected)
+    placeholders = ",".join("%s" for _ in selected)
     conn.execute(f"INSERT INTO audit_logs ({names}) VALUES ({placeholders})", [v for _, v in selected])
 
 
@@ -152,12 +213,13 @@ def poll_once(db_path=None, *, fetcher=None, notifier=None, movement_notifier=No
     try:
         config = _load_mailbox(conn)
         if not config or not config.get("enabled"):
-            return {"enabled": False, "fetched": 0, "created": 0, "duplicates": 0, "ticket_ids": [], "movements": []}
+            return {"enabled": False, "fetched": 0, "created": 0, "duplicates": 0, "empty_replies": 0, "ticket_ids": [], "movements": []}
+        classification_rules = _load_classification_rules(conn)
     finally:
         conn.close()
 
     # Validar estrutura/credenciais localmente antes da chamada IMAP.
-    from ticket_email import validate_mailbox_settings, fetch_recent_emails, persist_incoming_tickets
+    from ticket_email import validate_mailbox_settings, fetch_recent_emails, move_processed_emails, persist_incoming_tickets
     try:
         validate_mailbox_settings(config, require_credentials=True)
     except Exception:
@@ -176,7 +238,7 @@ def poll_once(db_path=None, *, fetcher=None, notifier=None, movement_notifier=No
     mailbox_key = _mailbox_key(config)
     conn = _connect(path)
     try:
-        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("BEGIN")
         clients = _read_clients(conn)
 
         def audit_created(ticket_id, client_id, categorization, message_hash):
@@ -194,13 +256,21 @@ def poll_once(db_path=None, *, fetcher=None, notifier=None, movement_notifier=No
                 "body_length": int(body_length),
             }, timestamp=timestamp)
 
-        result = persist_incoming_tickets(conn, messages, mailbox_key, clients, timestamp, "ticket-worker", audit_created, audit_movement)
+        result = persist_incoming_tickets(conn, messages, mailbox_key, clients, timestamp, "ticket-worker", audit_created, audit_movement, classification_rules=classification_rules)
         conn.commit()
     except Exception:
         conn.rollback()
         raise RuntimeError("Falha ao persistir mensagens de e-mail.") from None
     finally:
         conn.close()
+
+    try:
+        mailbox_processing = move_processed_emails(config, messages)
+    except Exception as exc:
+        # Ticket persistence is already committed. Leave source messages for a
+        # retry and never log addresses, subject, body, or provider error text.
+        print(f"Chamados persistidos; organização da caixa IMAP falhou ({type(exc).__name__}).", file=sys.stderr)
+        mailbox_processing = {"moved": 0, "copied": 0, "deferred": len(messages)}
 
     ticket_ids = [int(item["ticket_id"]) for item in result.get("tickets", [])]
     movement_ids = [int(item["ticket_id"]) for item in result.get("movements", [])]
@@ -215,7 +285,18 @@ def poll_once(db_path=None, *, fetcher=None, notifier=None, movement_notifier=No
             movement_notifier(ticket_id)
         else:
             dispatch_movement_notification(ticket_id, db_path=path)
-    return {"enabled": True, "fetched": len(messages), "created": int(result["created"]), "duplicates": int(result["duplicates"]), "ticket_ids": ticket_ids, "movements": movement_ids}
+    return {
+        "enabled": True,
+        "fetched": len(messages),
+        "created": int(result["created"]),
+        "duplicates": int(result["duplicates"]),
+        "empty_replies": int(result.get("empty_replies", 0)),
+        "ticket_ids": ticket_ids,
+        "movements": movement_ids,
+        "mail_moved": int(mailbox_processing.get("moved", 0)),
+        "mail_copied": int(mailbox_processing.get("copied", 0)),
+        "mail_deferred": int(mailbox_processing.get("deferred", 0)),
+    }
 
 
 def _interval(config: dict | None) -> int:
@@ -235,20 +316,30 @@ def run_forever(db_path=None, *, stop_event=None, poller=poll_once) -> None:
     """
     stop_event = stop_event or Event()
     path = _db_path(db_path)
+    last_retention_run = None
     while not stop_event.is_set():
         try:
             conn = _connect(path)
             try:
                 config = _load_mailbox(conn)
+                retention = _load_ticket_retention(conn)
             finally:
                 conn.close()
         except Exception as exc:
             # The app may be bootstrapping its schema or the DB may be briefly
             # locked during backup/restore. Keep the daemon alive without
             # writing exception text that could include operational details.
-            print(f"Worker aguardando configuração/SQLite ({type(exc).__name__}).", file=sys.stderr)
+            print(f"Worker aguardando configuração do banco ({type(exc).__name__}).", file=sys.stderr)
             stop_event.wait(30)
             continue
+        if retention.get("enabled") and (last_retention_run is None or time.monotonic() - last_retention_run >= 24 * 60 * 60):
+            try:
+                deleted = _run_ticket_retention(path, retention)
+                last_retention_run = time.monotonic()
+                if deleted:
+                    print(f"Retenção de chamados executada; registros removidos: {deleted}.", file=sys.stderr)
+            except Exception as exc:
+                print(f"Falha temporária no expurgo de chamados ({type(exc).__name__}); nova tentativa no próximo ciclo.", file=sys.stderr)
         if not config or not config.get("enabled"):
             stop_event.wait(30)
             continue
@@ -296,10 +387,10 @@ def _create_internal_ticket_alert(path: str, ticket_id: int, dedupe_key: str, ti
     conn = None
     try:
         conn = _connect(path)
-        tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        tables = {row["table_name"] for row in conn.execute("SELECT table_name FROM information_schema.tables WHERE table_schema=%s AND table_type='BASE TABLE'", ("app",))}
         if not {"users", "user_notifications"}.issubset(tables):
             return
-        user_columns = {row["name"] for row in conn.execute("PRAGMA table_info(users)")}
+        user_columns = {row["column_name"] for row in conn.execute("SELECT column_name FROM information_schema.columns WHERE table_schema=%s AND table_name=%s", ("app", "users"))}
         if not {"id", "role", "active"}.issubset(user_columns):
             return
         has_module_perms = "module_permissions" in user_columns
@@ -315,7 +406,7 @@ def _create_internal_ticket_alert(path: str, ticket_id: int, dedupe_key: str, ti
                 allowed = isinstance(permissions, dict) and permissions.get("tickets") in ("view", "edit")
             if allowed:
                 conn.execute(
-                    "INSERT OR IGNORE INTO user_notifications(user_id,dedupe_key,title,body,target_page,created_at,last_reminded_on) VALUES(?,?,?,?,?,?,?)",
+                    "INSERT INTO user_notifications(user_id,dedupe_key,title,body,target_page,created_at,last_reminded_on) VALUES(%s,%s,%s,%s,%s,%s,%s)",
                     (account["id"], dedupe_key[:180], title[:200], body[:1000], "Chamados", stamp, stamp[:10]),
                 )
         conn.commit()
@@ -335,19 +426,19 @@ def _dispatch_ticket_notification(ticket_id, event_type: str, details: str, conf
         path = _db_path(db_path)
         conn = _connect(path)
         try:
-            ticket_columns = {row["name"] for row in conn.execute("PRAGMA table_info(tickets)")}
+            ticket_columns = {row["column_name"] for row in conn.execute("SELECT column_name FROM information_schema.columns WHERE table_schema=%s AND table_name=%s", ("app", "tickets"))}
             ticket_fields = [name for name in ("id", "subject", "status", "assigned_to") if name in ticket_columns]
-            ticket_row = conn.execute(f"SELECT {','.join(ticket_fields)} FROM tickets WHERE id=?", (ticket_id,)).fetchone()
+            ticket_row = conn.execute(f"SELECT {','.join(ticket_fields)} FROM tickets WHERE id=%s", (ticket_id,)).fetchone()
             if not ticket_row:
                 return None
             ticket = dict(ticket_row)
             ticket["assignee_email"] = ""
             ticket["assignee_telegram_chat_id"] = ""
             if ticket.get("assigned_to"):
-                user_columns = {row["name"] for row in conn.execute("PRAGMA table_info(users)")}
+                user_columns = {row["column_name"] for row in conn.execute("SELECT column_name FROM information_schema.columns WHERE table_schema=%s AND table_name=%s", ("app", "users"))}
                 select_cols = [col for col in ("email", "telegram_chat_id") if col in user_columns]
                 if select_cols:
-                    row = conn.execute(f"SELECT {','.join(select_cols)} FROM users WHERE id=? AND active=1", (ticket["assigned_to"],)).fetchone()
+                    row = conn.execute(f"SELECT {','.join(select_cols)} FROM users WHERE id=%s AND active=1", (ticket["assigned_to"],)).fetchone()
                     if row:
                         ticket["assignee_email"] = row["email"] if "email" in select_cols else ""
                         ticket["assignee_telegram_chat_id"] = row["telegram_chat_id"] if "telegram_chat_id" in select_cols else ""
@@ -430,40 +521,25 @@ def dispatch_movement_notification(ticket_id, config_loader=None, db_path=None):
 
 @contextmanager
 def _worker_lock(database_path: str):
-    lock_path = database_path + ".ticket-worker.lock"
-    handle = open(lock_path, "a+b")
-    if os.name != "nt":
-        os.chmod(lock_path, 0o600)
+    conn = _connect(database_path)
+    lock_key = 0x53594E41505345
     try:
-        try:
-            if os.name == "nt":
-                import msvcrt
-                handle.seek(0)
-                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except (ImportError, OSError):
-            raise RuntimeError("Já existe um worker ativo ou o lock de arquivo não está disponível.") from None
+        row = conn.execute("SELECT pg_try_advisory_lock(%s) AS locked", (lock_key,)).fetchone()
+        if not row or not row["locked"]:
+            raise RuntimeError("Já existe um worker de chamados ativo para este banco PostgreSQL.")
         yield
     finally:
         try:
-            if os.name == "nt":
-                import msvcrt
-                handle.seek(0)
-                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
-        except (ImportError, OSError):
+            conn.execute("SELECT pg_advisory_unlock(%s)", (lock_key,))
+        except Exception:
             pass
-        handle.close()
+        conn.close()
 
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Worker de ingestão de chamados por e-mail")
     parser.add_argument("--once", action="store_true", help="executa uma checagem e encerra")
-    parser.add_argument("--db", dest="db_path", help="caminho do SQLite (ou DATABASE_PATH)")
+    parser.add_argument("--db", dest="db_path", help="PostgreSQL connection string")
     args = parser.parse_args(argv)
     path = _db_path(args.db_path)
     try:

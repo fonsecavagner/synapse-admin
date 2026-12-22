@@ -9,6 +9,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+if ($Insecure) { throw "-Insecure foi removido: a verificação TLS é obrigatória; configure HTTPS e use -CaCert com a CA confiável para PKI privada/autoassinada." }
 if (-not (Test-Path $BinaryPath)) {
     throw "Binário não encontrado: $BinaryPath"
 }
@@ -87,7 +88,6 @@ if ($Interval -eq 0) {
 
 $argsList = @("enroll", "--server", $ServerUrl, "--token", $Token, "--interval", "$Interval", "--config", $ConfigPath)
 if ($CaCert) { $argsList += @("--ca-cert", $CaCert) }
-if ($Insecure) { $argsList += "--insecure" }
 
 & $TargetBin @argsList
 & $TargetBin install-service --config $ConfigPath

@@ -1,4 +1,7 @@
 #!/bin/sh
+# Copyright (C) 2026 Vagner Fonseca / Synapse Admin Project.
+# SPDX-License-Identifier: AGPL-3.0-only; see LICENSE for the full text.
+
 # Synapse Builtin Check: Systemd Failed Units
 command -v systemctl >/dev/null 2>&1 || exit 0
 [ -d /run/systemd/system ] || exit 0

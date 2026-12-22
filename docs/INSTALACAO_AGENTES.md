@@ -17,7 +17,7 @@ Como o agente é um binário estático autossuficiente, **não é necessário in
   - OpenBSD (`amd64`)
   - macOS (`amd64` ou `arm64`)
 - **Privilégio administrativo na instalação:** `root`/`sudo` (Linux, BSD e macOS) ou PowerShell como **Administrador** (Windows), para registrar o serviço nativo e consultar serviços, logs e hardware do sistema.
-- **Saída de rede até o servidor:** acesso TCP de saída (HTTPS/HTTP) da máquina cliente até `<URL-do-servidor>:8766` (ou a porta configurada em `SYNAPSE_AGENT_API_PORT`). **Nenhuma porta de entrada precisa ser aberta no cliente.**
+- **Saída de rede até o servidor:** acesso TCP de saída HTTPS da máquina cliente até `<URL-do-servidor>:8766` (ou a porta configurada em `SYNAPSE_AGENT_API_PORT`). **Nenhuma porta de entrada precisa ser aberta no cliente.**
 - **Relógio sincronizado:** diferença máxima de ±5 minutos entre cliente e servidor (exigência da proteção criptográfica anti-replay).
 - **Espaço em disco:** aproximadamente 15 MB livres.
 
@@ -51,6 +51,7 @@ Checks específicos de hardware só emitem resultados quando a ferramenta de dia
 | Linux | x86_64 (`amd64`) | `synapse-agent-linux-amd64` |
 | Linux | ARM64 (`arm64`) | `synapse-agent-linux-arm64` |
 | Windows | x86_64 (`amd64`) | `synapse-agent-windows-amd64.exe` |
+| Windows | ARM64 (`arm64`) | `synapse-agent-windows-arm64.exe` |
 | FreeBSD | x86_64 (`amd64`) | `synapse-agent-freebsd-amd64` |
 | FreeBSD | ARM64 (`arm64`) | `synapse-agent-freebsd-arm64` |
 | OpenBSD | x86_64 (`amd64`) | `synapse-agent-openbsd-amd64` |
@@ -65,6 +66,8 @@ make test
 make build-all
 ```
 
+O alvo `build-all` gera também `dist/release-manifest.json`, com versão, tamanho e SHA-256 por plataforma. Para publicar atualização automática, copie os binários e o manifesto completos para `synapse-agent/dist/` no servidor (ou para o diretório definido em `SYNAPSE_AGENT_UPDATE_DIR`) e reinicie a API de agentes para recarregar o manifesto. A API expõe somente os assets declarados e validados; ela não publica configuração, chaves ou código-fonte.
+
 ---
 
 ## 3. Passo comum no servidor antes de instalar em qualquer SO
@@ -76,11 +79,19 @@ Antes de instalar na máquina cliente, prepare o cadastro no servidor Synapse Ad
 3. Em **Cadastrar → Máquinas**, certifique-se de que a máquina existe e marque o modo de monitoramento como **Monitorada via Agente Synapse (Go)** (ou marque também como **Agente Coletor SNMP** se ela for consultar switches/firewalls/impressoras daquela rede).
 4. Abra **Monitoramento → Agentes, Chaves e SNMP**, selecione o cliente e a máquina, clique em **Habilitar / Gerar token de pareamento** e copie o **token único** exibido (ele expira automaticamente após o prazo configurado e só pode ser usado uma vez).
 
+Depois de instalado, um administrador pode selecionar o host na mesma aba e usar **Solicitar atualização segura**. A ação aparece somente para agentes ativos, conectados recentemente e com asset compatível no manifesto; requer confirmação na interface. O agente valida a política assinada, o caminho fixo, tamanho e SHA-256 do binário. A atualização substitui apenas o executável e conserva `config.json`, identidade e chaves. O pedido pode ser cancelado antes do próximo contato.
+
+### Buffer local e limite de offline
+
+Se a API ficar indisponível, cada coleta é gravada primeiro em `telemetry-spool/` junto ao `config.json`, cifrada com AES-256-GCM e protegida pelas permissões da conta de serviço. Ao reconectar, o agente envia a fila na ordem de coleta; `collected_at` original é preservado e o banco mantém a série histórica. Registros só são removidos depois de uma resposta autenticada e da gravação local da sequência/configuração atual. Um identificador estável por amostra permite repetir com segurança o envio quando a resposta se perde após o servidor gravar os dados.
+
+Não apague nem copie separadamente os arquivos da fila ou `.spool-key`: perder a chave torna as amostras pendentes irrecuperáveis. A fila pode crescer durante interrupções longas; monitore o espaço livre na partição do agente. No painel, **Offline após (minutos)** aceita valores a partir de 1 minuto; um novo envio válido reativa o agente como online mesmo após esse limite.
+
 ### Sobre certificado TLS no pareamento (`--ca-cert` vs `--insecure`)
 
 - **Certificado confiável (Let's Encrypt / CA pública):** não precisa de flag extra.
 - **CA corporativa interna:** copie o arquivo PEM da CA para o cliente e informe `--ca-cert /caminho/da/ca.pem`.
-- **Certificado autoassinado gerado pelo próprio Synapse Admin:** informe `--ca-cert /caminho/para/server.crt` (preferível, pois fixa a confiança no certificado do servidor) ou use `--insecure` apenas em rede interna/VPN confiável.
+- **Certificado autoassinado gerado pelo próprio Synapse Admin:** informe `--ca-cert /caminho/para/server.crt` para confiar explicitamente no certificado; a validação TLS não pode ser desativada.
 
 ---
 
@@ -97,7 +108,7 @@ chmod +x install_linux.sh synapse-agent-linux-amd64
 sudo ./install_linux.sh ./synapse-agent-linux-amd64
 ```
 
-O script pergunta a URL do servidor (ex.: `https://monitor.suaempresa.com:8766`), o token único, o intervalo (`30s`, `1 min`, `2 min`, `3 min` ou `5 min`), a opção de certificado TLS, realiza o pareamento (`enroll`) e registra/inicia o serviço `systemd`.
+O script pergunta a URL do servidor (ex.: `https://monitor.suaempresa.com:8766`), o token único, o intervalo (`30s`, `1 min`, `2 min`, `3 min` ou `5 min`), a opção de certificado TLS, realiza o pareamento (`enroll`) e registra/inicia o serviço systemd **`SynapseAgent.service`**.
 
 #### Opção B — Instalação manual (automação / Ansible / SSH)
 
@@ -110,7 +121,7 @@ sudo /usr/local/bin/synapse-agent enroll \
   --token "SEU_TOKEN_UNICO" \
   --interval 60 \
   --config /etc/synapse-agent/config.json \
-  --ca-cert /etc/synapse-agent/server.crt   # omita se usar CA pública, ou troque por --insecure
+  --ca-cert /etc/synapse-agent/server.crt   # omita se usar uma CA pública já confiável
 
 sudo /usr/local/bin/synapse-agent install-service --config /etc/synapse-agent/config.json
 sudo /usr/local/bin/synapse-agent start-service --config /etc/synapse-agent/config.json
@@ -119,9 +130,9 @@ sudo /usr/local/bin/synapse-agent start-service --config /etc/synapse-agent/conf
 Verificação no Linux:
 
 ```bash
-sudo systemctl status synapse-agent
+sudo systemctl status SynapseAgent.service
 sudo /usr/local/bin/synapse-agent status --config /etc/synapse-agent/config.json
-sudo journalctl -u synapse-agent -n 50 --no-pager
+sudo journalctl -u SynapseAgent.service -n 50 --no-pager
 ```
 
 ---
@@ -193,34 +204,34 @@ chmod 0700 /usr/local/etc/synapse-agent
   --config /usr/local/etc/synapse-agent/config.json
 ```
 
-Crie o script de serviço `/usr/local/etc/rc.d/synapse_agent`:
+O serviço nativo instalado pelo agente no FreeBSD chama-se **`SynapseAgent`**. Se criar manualmente o script rc.d abaixo, use o mesmo nome no arquivo e nas variáveis:
 
 ```sh
 #!/bin/sh
-# PROVIDE: synapse_agent
+# PROVIDE: SynapseAgent
 # REQUIRE: NETWORKING
 # KEYWORD: shutdown
 
 . /etc/rc.subr
 
-name="synapse_agent"
-rcvar="synapse_agent_enable"
+name="SynapseAgent"
+rcvar="SynapseAgent_enable"
 pidfile="/var/run/${name}.pid"
 command="/usr/sbin/daemon"
 command_args="-P ${pidfile} -r -f -T synapse-agent /usr/local/bin/synapse-agent run --config /usr/local/etc/synapse-agent/config.json"
 
 load_rc_config $name
-: ${synapse_agent_enable:="NO"}
+: ${SynapseAgent_enable:="NO"}
 run_rc_command "$1"
 ```
 
 Habilite e inicie o serviço:
 
 ```sh
-chmod 0755 /usr/local/etc/rc.d/synapse_agent
-sysrc synapse_agent_enable="YES"
-service synapse_agent start
-service synapse_agent status
+chmod 0755 /usr/local/etc/rc.d/SynapseAgent
+sysrc SynapseAgent_enable="YES"
+service SynapseAgent start
+service SynapseAgent status
 ```
 
 ---
@@ -241,7 +252,7 @@ chmod 0700 /etc/synapse-agent
   --config /etc/synapse-agent/config.json
 ```
 
-Crie o script de serviço `/etc/rc.d/synapse_agent`:
+No OpenBSD, o nome do serviço rc.d manual é **`synapse_agent`**. Ele é diferente do identificador `SynapseAgent` usado no Linux, Windows, FreeBSD e macOS:
 
 ```sh
 #!/bin/ksh
@@ -274,12 +285,13 @@ chmod +x install_macos.sh synapse-agent-darwin-arm64
 sudo ./install_macos.sh ./synapse-agent-darwin-arm64
 ```
 
-O script instala o binário em `/usr/local/bin/synapse-agent`, salva a configuração em `/Library/Application Support/SynapseAgent/config.json` (permissão `0700`) e registra o daemon via `launchd`.
+O script instala o binário em `/usr/local/bin/synapse-agent`, salva a configuração em `/Library/Application Support/SynapseAgent/config.json` (permissão `0700`) e registra no `launchd` o label **`SynapseAgent`**, em `/Library/LaunchDaemons/SynapseAgent.plist`.
 
 Verificação no macOS:
 
 ```bash
 sudo /usr/local/bin/synapse-agent status --config "/Library/Application Support/SynapseAgent/config.json"
+sudo launchctl list | grep SynapseAgent
 ```
 
 ---
@@ -307,6 +319,8 @@ Cada agente instalado na rede do cliente pode coletar **SNMP v1, v2c ou v3** de 
 2. Cadastre os equipamentos de rede como máquinas do mesmo cliente com modo **Monitorada via SNMP (via Agente Coletor)**, ou cadastre alvos SNMP avulsos na aba **Agentes, Chaves e SNMP**.
 3. O servidor envia a lista de alvos, credenciais SNMP e OIDs de MIB dentro da resposta cifrada e assinada do `ingest`. No disco do cliente, todas as comunidades e senhas SNMP são salvas cifradas (`server_snmp_sealed_b64`).
 
+> Uma máquina cadastrada como alvo **SNMP** continua sendo um host do cliente para escopo, dashboards e relatórios, mas não instala agente nem recebe token próprio. O token pertence ao agente coletor que consulta os dispositivos. Plugins locais são executados somente no agente coletor atribuído; o equipamento SNMP não executa scripts.
+
 Opcionalmente, para redes isoladas que precisem cadastrar alvos localmente pela CLI do agente:
 
 ```bash
@@ -315,21 +329,19 @@ synapse-agent snmp add --name "Switch Core" --host 192.168.10.2 --version v2c --
 synapse-agent snmp list
 ```
 
-### 6.2 Plugins remotos assinados (opt-in explícito)
+### 6.2 Plugins locais gerenciados e entregues pelo servidor
 
-Por segurança, nenhum agente executa scripts enviados pelo servidor sem autorização local prévia (`allow_remote_plugins: false`). Para habilitar em um host específico:
+O administrador revisa e habilita o plugin no catálogo e o atribui explicitamente a uma ou mais máquinas com agente em **Monitoramento → Agentes, Chaves e SNMP**. Essa atribuição é o opt-in administrativo por máquina. Na próxima comunicação autenticada, o servidor envia a política criptografada/assinada; o agente verifica a assinatura Ed25519 e o SHA-256, grava o script em `managed_plugins/` com permissões restritas e o executa localmente no host, sem sandbox. Desabilitar, desatribuir ou excluir o plugin faz a política deixar de anunciá-lo; no próximo contato autenticado, o agente interrompe futuras execuções e remove o arquivo local. Enquanto o agente estiver offline, a mudança fica pendente até que ele reconecte.
+
+Não é necessário instalar `bubblewrap` nem configurar sandbox. O agente mantém opt-in, veto local, política autenticada, verificação de assinatura/hash, timeout, limite de saída e controle de processos; esses mecanismos não isolam o script dos recursos disponíveis ao usuário do serviço.
+
+Se a política local da máquina precisar bloquear plugins atribuídos pelo servidor, o administrador local pode ativar o bloqueio de emergência. Isso apaga os arquivos gerenciados e impede a execução mesmo que o servidor continue atribuindo plugins, até o bloqueio ser removido localmente:
 
 ```bash
-# Linux / BSD / macOS
-sudo synapse-agent plugins mode --allow-remote=true
-
-# Windows (PowerShell Administrador)
-& "$env:ProgramFiles\SynapseAgent\synapse-agent.exe" plugins mode --allow-remote=true
+sudo /usr/local/bin/synapse-agent plugins mode --allow-remote=false
 ```
 
-Mesmo habilitado, o agente verifica obrigatoriamente a **assinatura Ed25519 do servidor** e o **hash SHA-256** de cada script antes de gravá-lo em `managed_plugins/` (`0700`) e executá-lo.
-
-> **Aviso sobre pacotes `.mkp` (`exchange.checkmk.com`):** a importação de pacotes `.mkp` na interface web é uma função **experimental** e pode não funcionar com todos os plugins de terceiros. Teste sempre em uma máquina de homologação antes de distribuir em produção.
+Plugins Synapse e scripts personalizados são código executável com os privilégios do serviço do agente. Use uma conta de serviço dedicada com privilégios mínimos, restrinja arquivos/segredos acessíveis, revise e homologue o código em host descartável e atribua somente aos hosts necessários. A triagem estática não garante detecção de todo código nocivo; sem sandbox, uma falha pode afetar o host.
 
 ---
 

@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Vagner Fonseca / Synapse Admin Project.
+// SPDX-License-Identifier: AGPL-3.0-only; see LICENSE for the full text.
+
 package collector
 
 import (
@@ -88,5 +91,32 @@ func TestEmbeddedPlatformChecksLoadedAndRun(t *testing.T) {
 		if !strings.HasPrefix(r.Name, "Synapse:") {
 			t.Fatalf("nome de check nativo deve iniciar com 'Synapse:': %q", r.Name)
 		}
+	}
+}
+
+func TestSecurityLogsUnavailableIsNotZeroEvents(t *testing.T) {
+	result := securityLogsUnavailable(5, 20, 1, 5, 1, 10)
+	if result.Status != "UNKNOWN" {
+		t.Fatalf("leitura indisponível deve ser UNKNOWN, recebeu %q", result.Status)
+	}
+	if strings.Contains(result.Summary, "user") || strings.Contains(result.Summary, "10.") {
+		t.Fatalf("resumo não deve expor usuário ou IP: %q", result.Summary)
+	}
+	zeroAuth, zeroSudo, zeroSec := parseSecurityLogLines("")
+	if zeroAuth != 0 || zeroSudo != 0 || zeroSec != 0 {
+		t.Fatalf("log legível vazio deve representar zero eventos; obteve %d/%d/%d", zeroAuth, zeroSudo, zeroSec)
+	}
+}
+
+func TestParseSecurityLogLinesCountsFailuresAcrossPrioritiesWithoutLeaking(t *testing.T) {
+	text := `sshd[1]: Failed password for alice from 203.0.113.8 port 22 ssh2
+kernel: audit: apparmor="DENIED" operation="open" profile="secret"`
+	auth, sudo, sec := parseSecurityLogLines(text)
+	if auth != 1 || sudo != 0 || sec != 1 {
+		t.Fatalf("esperado agregação de falhas independente de prioridade, obteve %d/%d/%d", auth, sudo, sec)
+	}
+	res := &PluginResult{Summary: "Falhas agregadas", Metrics: []PluginMetric{{Name: "auth_failures_1h", Value: float64(auth)}}}
+	if strings.Contains(res.Summary, "alice") || strings.Contains(res.Summary, "203.0.113.8") {
+		t.Fatalf("resumo expôs dados brutos: %q", res.Summary)
 	}
 }

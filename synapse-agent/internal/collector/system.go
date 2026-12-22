@@ -1,9 +1,13 @@
+// Copyright (C) 2026 Vagner Fonseca / Synapse Admin Project.
+// SPDX-License-Identifier: AGPL-3.0-only; see LICENSE for the full text.
+
 package collector
 
 import (
 	"context"
 	"math"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"sort"
 	"strings"
@@ -23,17 +27,26 @@ import (
 
 // Collector maintains delta state (network counters and cached hardware inventory).
 type Collector struct {
-	mu              sync.Mutex
-	lastNetTime     time.Time
-	lastRxBytes     uint64
-	lastTxBytes     uint64
-	lastHardwareAt  time.Time
-	cachedHardware  *HardwareInfo
+	mu                sync.Mutex
+	lastNetTime       time.Time
+	lastRxBytes       uint64
+	lastTxBytes       uint64
+	lastHardwareAt    time.Time
+	cachedHardware    *HardwareInfo
+	lastSNMPAt        time.Time
+	cachedSNMP        []SNMPResult
+	cachedSNMPTargets []config.SNMPTarget
 }
 
 // New creates a new stateful multi-platform system collector.
 func New() *Collector {
 	return &Collector{}
+}
+
+func (c *Collector) snmpPollDue(now time.Time, targets []config.SNMPTarget) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.lastSNMPAt.IsZero() || now.Sub(c.lastSNMPAt) >= time.Minute || !reflect.DeepEqual(targets, c.cachedSNMPTargets)
 }
 
 // Collect builds a complete telemetry Payload for one push cycle.
@@ -42,6 +55,7 @@ func (c *Collector) Collect(
 	cfg *config.Config,
 	forceHardware bool,
 ) Payload {
+	collectStarted := time.Now()
 	now := time.Now().UTC()
 	p := Payload{
 		AgentVersion: config.AgentVersion,
@@ -76,7 +90,20 @@ func (c *Collector) Collect(
 
 	targets := cfg.EffectiveSNMPTargets()
 	if len(targets) > 0 {
-		p.SNMPResults = CollectSNMP(ctx, targets)
+		due := c.snmpPollDue(now, targets)
+		c.mu.Lock()
+		cached := append([]SNMPResult(nil), c.cachedSNMP...)
+		c.mu.Unlock()
+		if due {
+			results := CollectSNMP(ctx, targets)
+			c.mu.Lock()
+			c.lastSNMPAt = now
+			c.cachedSNMP = append([]SNMPResult(nil), results...)
+			c.cachedSNMPTargets = append([]config.SNMPTarget(nil), targets...)
+			cached = results
+			c.mu.Unlock()
+		}
+		p.SNMPResults = cached
 	}
 
 	allPlugins := make([]PluginResult, 0)
@@ -84,18 +111,43 @@ func (c *Collector) Collect(
 	if strings.TrimSpace(cfg.PluginsDir) != "" {
 		allPlugins = append(allPlugins, CollectLocalPlugins(ctx, cfg.PluginsDir)...)
 	}
-	if cfg.AllowRemotePlugins && len(cfg.ServerPlugins) > 0 {
-		managedDir := strings.TrimSpace(cfg.ManagedPluginsDir)
-		if managedDir == "" {
-			managedDir = DefaultManagedPluginsDir(config.DefaultConfigPath())
-		}
-		allPlugins = append(allPlugins, SyncAndCollectRemotePlugins(ctx, cfg, managedDir)...)
+	managedDir := strings.TrimSpace(cfg.ManagedPluginsDir)
+	if managedDir == "" {
+		managedDir = DefaultManagedPluginsDir(config.DefaultConfigPath())
 	}
+	allPlugins = append(allPlugins, SyncAndCollectRemotePlugins(ctx, cfg, managedDir)...)
+	restAPIResults := CollectRESTAPIChecks(ctx, cfg.ServerRESTAPIChecks)
+	allPlugins = append(allPlugins, restAPIResults...)
+	allPlugins = filterDisabledPluginResults(allPlugins, cfg.DisabledPluginNames)
 	if len(allPlugins) > 0 {
 		p.LocalPlugins = allPlugins
 	}
+	p.CollectorMetrics = &CollectorMetrics{
+		Goroutines: runtime.NumGoroutine(), NumChecks: len(restAPIResults),
+		DurationMs: time.Since(collectStarted).Milliseconds(),
+	}
 
 	return p
+}
+
+func filterDisabledPluginResults(results []PluginResult, disabledNames []string) []PluginResult {
+	disabled := make(map[string]struct{}, len(disabledNames))
+	for _, name := range disabledNames {
+		key := strings.ToLower(strings.TrimSpace(name))
+		if key != "" {
+			disabled[key] = struct{}{}
+		}
+	}
+	if len(disabled) == 0 {
+		return results
+	}
+	filtered := make([]PluginResult, 0, len(results))
+	for _, result := range results {
+		if _, isDisabled := disabled[strings.ToLower(strings.TrimSpace(result.Name))]; !isDisabled {
+			filtered = append(filtered, result)
+		}
+	}
+	return filtered
 }
 
 func collectCPU(ctx context.Context) CPUMetrics {

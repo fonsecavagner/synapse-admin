@@ -1,4 +1,7 @@
 #!/bin/sh
+# Copyright (C) 2026 Vagner Fonseca / Synapse Admin Project.
+# SPDX-License-Identifier: AGPL-3.0-only; see LICENSE for the full text.
+
 # Synapse Builtin Check: CARP High Availability (FreeBSD/OpenBSD)
 command -v ifconfig >/dev/null 2>&1 || exit 0
 OUT=$(ifconfig 2>/dev/null | grep -i 'carp:') || exit 0

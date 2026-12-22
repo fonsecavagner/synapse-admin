@@ -1,58 +1,48 @@
-# Avisos de Software de Terceiros (Third-Party Notices)
+# Avisos de software de terceiros
 
-O **Synapse Admin** e o **Synapse Agent** são licenciados sob a **GNU Affero General Public License v3.0 (GNU AGPL-3.0)** ([LICENSE](LICENSE)).
+O Synapse Admin e o Synapse Agent são distribuídos sob a GNU Affero General Public License, versão 3 (GNU AGPL-3.0). O texto integral está em [`LICENSE`](LICENSE). O projeto declara copyright © 2026 Vagner Fonseca — Synapse Admin, conforme o `README.md`.
 
-Todo o código-fonte do servidor, do agente Go (`synapse-agent/`), dos 77 checks padrão embarcados (`synapse-agent/internal/collector/builtin_checks/`) e dos modelos prontos de plugins (`BUILTIN_SYNAPSE_PLUGIN_TEMPLATES` em `telemetry.py`) é original deste projeto e não incorpora código proprietário nem arquivos copiados de outros projetos de monitoramento. Os perfis básicos de SNMP (`BUILTIN_MIB_TEMPLATES`) contêm apenas identificadores numéricos públicos (OIDs) de protocolo SNMP, sem redistribuir arquivos MIB proprietários de fabricantes.
+## Resultado da inspeção do código incluído
 
-Este arquivo reúne os avisos de copyright e licenças das bibliotecas de código aberto utilizadas pelo agente Go (incluídas nos binários estáticos em `synapse-agent/dist/`) e pelo servidor Python, em cumprimento às cláusulas de atribuição das licenças BSD, MIT, Apache-2.0 e zlib. Todas as dependências abaixo são compatíveis com a **GNU AGPL-3.0**.
+Na inspeção do repositório em 15 de dezembro de 2026, não foram encontrados cabeçalhos de copyright, avisos de licença proprietária ou arquivos de licença proprietária nos fontes próprios do servidor, do agente ou dos checks embutidos. Os nomes de produtos como Microsoft, Oracle e Veeam aparecem como alvos consultados pelos checks, não como código desses produtos. Essa varredura de arquivos e metadados não autentica a autoria histórica de cada linha; os titulares do projeto devem conservar a procedência e as autorizações de contribuições externas.
 
----
+O repositório e os pacotes de fonte não incluem código de plugins de terceiros. A interface distribui modelos Synapse originais e scripts próprios aprovados pelo administrador; cabe ao responsável conservar a procedência e verificar a licença de qualquer código que inclua manualmente.
 
-## 1. Dependências do Synapse Agent (Go — `synapse-agent/go.mod`)
+## Bibliotecas vinculadas aos binários do agente Go
 
-### Dependências diretas
+A lista abaixo foi comparada com os metadados `go version -m` dos binários presentes em `synapse-agent/dist/`. Os textos integrais das licenças e avisos dos módulos estão em [`THIRD_PARTY_LICENSES/`](THIRD_PARTY_LICENSES/).
 
-| Pacote | Versão | Licença | Aviso de Copyright |
-|---|---|---|---|
-| `github.com/gosnmp/gosnmp` | `v1.47.0` | BSD-3-Clause | Copyright 2012-2020 The GoSNMP Authors |
-| `github.com/kardianos/service` | `v1.3.0` | Zlib | Copyright (c) 2015 Daniel Theophanes |
-| `github.com/shirou/gopsutil/v4` | `v4.26.11` | BSD-3-Clause | Copyright (c) 2014 WAKAYAMA Shirou |
+| Módulo | Versão | Licença declarada pelo upstream | Copyright/atribuição |
+|---|---:|---|---|
+| `github.com/ebitengine/purego` | `v0.11.3` | Apache-2.0 | Ebitengine Authors |
+| `github.com/go-ole/go-ole` | `v1.2.6` | MIT | Yasuhiro Matsumoto, 2013–2017 |
+| `github.com/gosnmp/gosnmp` | `v1.47.0` | BSD-3-Clause | The GoSNMP Authors, 2012–2020 |
+| `github.com/kardianos/service` | `v1.3.0` | Zlib | Daniel Theophanes, 2015 |
+| `github.com/shirou/gopsutil/v4` | `v4.26.11` | BSD-3-Clause | WAKAYAMA Shirou, 2014 |
+| `github.com/tklauser/go-sysconf` | `v0.4.0` | BSD-3-Clause | Tobias Klauser, 2018–2022 |
+| `github.com/tklauser/numcpus` | `v0.12.0` | Apache-2.0 | Tobias Klauser |
+| `github.com/yusufpapurcu/wmi` | `v1.2.4` | MIT | Stack Exchange, 2013 |
+| `golang.org/x/crypto` | `v0.62.0` | BSD-3-Clause | The Go Authors, 2009 |
+| `golang.org/x/sys` | `v0.51.0` | BSD-3-Clause | The Go Authors, 2009 |
 
-### Dependências indiretas (transitivas)
+Os binários também contêm a biblioteca padrão Go, sob BSD-3-Clause; seu texto e aviso estão em [`THIRD_PARTY_LICENSES/go_standard_library_LICENSE.txt`](THIRD_PARTY_LICENSES/go_standard_library_LICENSE.txt). O `go.mod` lista módulos transitivos adicionais necessários apenas a outras combinações/plataformas ou testes; eles não aparecem como dependências vinculadas nos binários auditados. As licenças desses módulos continuam indicadas nas respectivas origens upstream e devem ser verificadas se a matriz de builds mudar.
 
-| Pacote | Versão | Licença | Aviso de Copyright |
-|---|---|---|---|
-| `github.com/ebitengine/purego` | `v0.11.3` | Apache-2.0 | Copyright Ebitengine Authors |
-| `github.com/go-ole/go-ole` | `v1.2.6` | MIT | Copyright (c) 2013-2017 Yasuhiro Matsumoto |
-| `github.com/lufia/plan9stats` | `v0.0.0-20211012122336-39d0f177ccd0` | BSD-3-Clause | Copyright (c) 2019 KADOTA Kyohei |
-| `github.com/power-devops/perfstat` | `v0.0.0-20260916203055-22a1a467d9f0` | MIT | Copyright (c) 2020 Power DevOps |
-| `github.com/tklauser/go-sysconf` | `v0.4.0` | BSD-3-Clause | Copyright (c) 2018-2022 Tobias Klauser |
-| `github.com/tklauser/numcpus` | `v0.12.0` | Apache-2.0 | Copyright Tobias Klauser |
-| `github.com/yusufpapurcu/wmi` | `v1.2.4` | MIT | Copyright (c) 2013 Stack Exchange |
-| `golang.org/x/sys` | `v0.50.0` | BSD-3-Clause | Copyright (c) 2009 The Go Authors |
+As bibliotecas listadas usam licenças permissivas compatíveis com a redistribuição junto a software AGPL-3.0, desde que seus avisos e condições sejam preservados. Os arquivos de licença copiados para `THIRD_PARTY_LICENSES/` são os textos disponibilizados pelos próprios projetos upstream.
 
-### Biblioteca padrão Go
+## Dependências Python declaradas
 
-Os binários em `synapse-agent/dist/` também vinculam a biblioteca padrão da linguagem **Go**, distribuída sob licença **BSD-3-Clause** (Copyright (c) 2009 The Go Authors).
+O repositório contém as faixas de versão em `requirements.txt` e um lock reproduzível com hashes em `requirements.lock`; não distribui os pacotes Python instalados. As licenças upstream das dependências diretas declaradas são permissivas:
 
----
+| Pacote | Versão em `requirements.lock` | Licença upstream indicada |
+|---|---|---|
+| `streamlit` | `1.68.0` | Apache-2.0 |
+| `cryptography` | `50.0.2` | Apache-2.0 OR BSD-3-Clause |
+| `pandas` | `2.3.3` | BSD-3-Clause |
+| `python-dotenv` | `1.2.4` | BSD-3-Clause |
+| `reportlab` | `4.5.1` | BSD-3-Clause |
+| `Pillow` | `13.0.0` | MIT-CMU |
+| `streamlit-cookies-controller` | `0.0.4` | MIT |
+| `qrcode` | `8.3.1` | BSD-3-Clause |
+| `plotly` | `6.9.0` | MIT |
 
-## 2. Dependências do Servidor Synapse Admin (Python — `requirements.txt`)
-
-| Pacote | Licença |
-|---|---|
-| `streamlit` | Apache-2.0 |
-| `cryptography` | Apache-2.0 OR BSD-3-Clause |
-| `pandas` | BSD-3-Clause |
-| `python-dotenv` | BSD-3-Clause |
-| `reportlab` | BSD-3-Clause |
-| `Pillow` | MIT-CMU |
-| `streamlit-cookies-controller` | MIT |
-| `qrcode` | BSD-3-Clause |
-| `plotly` | MIT |
-
----
-
-## 3. Plugins externos importados pelo usuário (`.mkp`)
-
-O Synapse Admin **não inclui** nenhum pacote `.mkp` de terceiros no repositório nem no pacote distributivo. A função experimental de importação de `.mkp` (`exchange.checkmk.com`) apenas lê arquivos enviados voluntariamente pelo administrador do ambiente. Cabe ao administrador verificar e respeitar a licença de cada plugin de terceiro antes de importá-lo ou executá-lo em sua infraestrutura.
+Os textos upstream das licenças dessas dependências estão em [`THIRD_PARTY_LICENSES/python/`](THIRD_PARTY_LICENSES/python/) e os nomes dos arquivos registram as versões fixadas no lock. Para instalação reproduzível, use `requirements.lock`; quem instalar somente por `requirements.txt` pode resolver versões diferentes e deve conferir os avisos correspondentes. As dependências transitivas também estão fixadas no lock. Distribuições binárias ou espelhos privados devem conservar os avisos exigidos por cada pacote; reavalie a árvore de dependências quando atualizar os arquivos de requisitos.

@@ -16,8 +16,10 @@ Agente próprio multiplataforma escrito em Go (**Linux**, **FreeBSD**, **OpenBSD
   - **BSD / macOS (`builtin_checks/bsd/` — 12 checks):** ZFS Pools, HAProxy, BSD pkg/syspatch updates, PF Firewall, GEOM Mirror, FreeBSD Jails, CARP HA, Inodes BSD, S.M.A.R.T., SSHD config, Active Logins e NTP.
   - **Windows (`builtin_checks/windows/` — 22 checks):** AD Replication, IIS App Pools, Hyper-V VMs, MSSQL (`.vbs`), MS Exchange, Windows Update WUA (`.vbs`), Scheduled Tasks, Veeam Backup, Arcserve Backup, Citrix Farm, RDS Licenses (`.vbs`), Windows DHCP Pools, Windows License, Windows Printers, NIC Teaming/Bonding, MPIO Multipath (`.vbs`), Antivírus Defender, Hardware RAID (`.bat`), NVIDIA GPU, MySQL, Oracle DB e MS Office License.
   - **Multiplataforma (`builtin_checks/common/` — 12 checks Python):** Apache `server-status`, Nginx `stub_status`, PostgreSQL, MySQL/MariaDB, Redis, MongoDB, DNS Resolver, JVM Jolokia, Crash Files, System Logwatch, Kernel TCP Sockets e Gateway Latency.
+  - **Checks locais adicionais de containers/VMs:** Podman por `podman ps --all --format json`, libvirt/KVM por `virsh --readonly` com URI explícita e LXC por `lxc-ls --defined`; execução sem shell, allowlist fechada de argumentos, timeout de 2 s, saída limitada a 256 KiB e cache de 5 min. Docker e Hyper-V já possuem checks próprios. Proxmox e Kubernetes têm detecção de serviços no catálogo nativo. Nutanix Prism, APIs de cluster Kubernetes/Proxmox e QEMU QMP direto não são consultados automaticamente: exigem configuração explícita de identidade/credenciais, versões e ACLs, ou socket QMP restrito. Veja [`docs/AGENTE_CHECKS_PLATAFORMAS.md`](../docs/AGENTE_CHECKS_PLATAFORMAS.md) para a cobertura, limites e requisitos por plataforma.
 
 ## Compilação (cross-compile)
+
 
 Requer Go 1.24+:
 
@@ -46,6 +48,27 @@ Os binários estáticos são gerados em `dist/`:
    - **Windows (PowerShell Administrador):** `.\scripts\install_windows.ps1 -BinaryPath .\dist\synapse-agent-windows-amd64.exe`
    - **macOS:** `sudo ./scripts/install_macos.sh ./dist/synapse-agent-darwin-arm64`
 
+## Consultar localmente os resultados dos checks
+
+O agente salva o snapshot completo mais recente ao lado do arquivo de configuração: métricas do sistema, discos, interfaces, processos e serviços; resultados SNMP; checks de API REST; e plugins embarcados Synapse, locais e remotos, incluindo resumo, estado e métricas. O relatório é substituído a cada coleta, cifrado com AES-256-GCM usando a chave individual do agente e protegido por permissões restritas (`0600` em Unix; ACL protegida no Windows). As credenciais de configuração não fazem parte do snapshot.
+
+```bash
+# Exibição legível no terminal
+sudo synapse-agent checks results --config /etc/synapse-agent/config.json
+
+# Para automação ou integração com ferramentas locais
+sudo synapse-agent checks results --config /etc/synapse-agent/config.json --json
+
+# Forçar uma coleta imediata antes de consultar (também tenta enviar ao servidor)
+sudo synapse-agent once --config /etc/synapse-agent/config.json
+```
+
+O caminho do relatório cifrado é `<caminho-do-config>.check-results.json`, por exemplo `/etc/synapse-agent/config.json.check-results.json`; não abra ou altere o arquivo diretamente. O comando o autentica e decifra localmente. Se ainda não houver uma coleta, informa isso. O relatório contém somente o último ciclo e não substitui o histórico armazenado pelo servidor. A opção `--json` inclui o snapshot completo e pode conter inventário e nomes de processos; proteja a saída ao redirecioná-la para arquivo.
+
+## Transporte seguro e certificados
+
+O pareamento e toda comunicação do agente exigem HTTPS com validação normal do certificado; URLs `http://` são recusadas antes de qualquer envio do token. Para certificados emitidos por uma CA privada ou autoassinados, forneça o caminho PEM dessa CA com `synapse-agent enroll --ca-cert /caminho/ca.pem` (o instalador Linux também solicita esse caminho). Não use `--insecure`: essa opção não existe. Configurações com `insecure_skip_verify` precisam removê-lo e configurar uma CA confiável antes de executar o agente.
+
 ## Configuração de SNMP (centralizada pela web vs. local opcional)
 
 **Recomendação de segurança:** gerencie todos os alvos SNMP, vinculações de máquinas SNMP ao agente coletor e perfis de MIB diretamente pela **interface web do Synapse Admin**. Por padrão, o agente opera com `allow_local_snmp: false` (modo gerenciado pelo servidor), ignorando alvos locais na coleta e evitando deriva de configuração.
@@ -70,17 +93,20 @@ synapse-agent snmp list
 synapse-agent snmp remove --name "Switch Core"
 ```
 
-## Plugins Synapse e pacotes externos `.mkp` (`exchange.checkmk.com`) — opt-in seguro
+## Plugins Synapse e scripts aprovados — opt-in seguro
 
-Os administradores podem usar modelos prontos do Synapse, cadastrar scripts próprios ou importar pacotes `.mkp` externos do `exchange.checkmk.com` (**função experimental**, que pode não funcionar com todos os plugins de terceiros) diretamente pela interface web do Synapse Admin. Os scripts são distribuídos exclusivamente dentro da resposta criptografada (AES-256-GCM) e **assinada com Ed25519 pelo servidor**, com verificação obrigatória de **SHA-256** antes da gravação em `managed_plugins/` (`0700`) e da execução.
+Os administradores podem usar modelos prontos Synapse ou cadastrar scripts próprios, revisados e aprovados explicitamente, pela interface web do Synapse Admin. Os scripts são distribuídos exclusivamente dentro da resposta criptografada (AES-256-GCM) e **assinada com Ed25519 pelo servidor**, com verificação obrigatória de **SHA-256**. O agente executa os scripts diretamente no host, sem exigir sandbox.
 
-Por segurança, a execução de plugins remotos vem **desabilitada por padrão** (`allow_remote_plugins: false`). Para autorizar um host a executar plugins enviados pelo servidor:
+O opt-in por host é feito pelo administrador no Synapse Admin: habilitar o plugin no catálogo e atribuí-lo explicitamente à máquina com agente. A política criptografada e assinada é sincronizada com o agente; `allow_remote_plugins` representa a política recebida, não exige uma segunda autorização local. Um bloqueio local persistente pode, entretanto, vetar a execução mesmo com atribuição no servidor.
 
-Na interface web, scripts importados de MKP e scripts personalizados passam por pré-teste estático de sintaxe, sem executar código de terceiros no servidor. Scripts externos entram inativos no catálogo; habilitação e atribuição exigem revisão explícita. O pré-teste não comprova segurança ou funcionamento no host: PowerShell, cmd e VBScript precisam de validação no SO de destino. A execução remota continua exigindo opt-in local no agente.
+Na interface web, scripts personalizados passam por pré-teste estático de sintaxe e triagem de indicadores conhecidos, sem executar o código no servidor. A habilitação e atribuição exigem revisão e confirmação explícitas do administrador. O pré-teste não comprova segurança ou funcionamento no host e pode ter falsos positivos ou deixar passar conteúdo nocivo. A execução usa a identidade e os privilégios do serviço do agente, com timeout, limite de saída, controle de processos e validação de integridade; esses controles não isolam o script nem limitam os arquivos, processos e credenciais que a conta de serviço pode alcançar.
+
+**Risco operacional:** scripts podem alterar o host, acessar dados e credenciais disponíveis ao usuário do agente, ou afetar serviços. Execute o agente sob uma conta de serviço dedicada com privilégios mínimos, limite permissões de arquivos e segredos, revise o código e teste em host descartável antes de habilitar e atribuir plugins. Não instale `bubblewrap` como requisito para essa funcionalidade; não há isolamento de sandbox.
 
 ```bash
-# Habilitar ou desabilitar plugins remotos assinados
+# Remover o veto local; isso não cria atribuições no servidor
 sudo synapse-agent plugins mode --allow-remote=true
+# Bloqueio local de emergência (apaga arquivos gerenciados; prevalece sobre o servidor)
 sudo synapse-agent plugins mode --allow-remote=false
 
 # Listar plugins sincronizados e hashes SHA-256

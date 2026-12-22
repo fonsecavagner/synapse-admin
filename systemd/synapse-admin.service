@@ -1,0 +1,21 @@
+[Unit]
+Description=Synapse Admin (Web, Workers e API de Agentes)
+After=network-online.target
+Wants=network-online.target synapse-backup-worker.service
+
+[Service]
+Type=simple
+User=synapse
+Group=synapse
+WorkingDirectory=/opt/Synapse
+ExecStart=/opt/Synapse/run_https.sh
+ExecStop=/bin/kill -TERM $MAINPID
+KillSignal=SIGTERM
+KillMode=control-group
+TimeoutStopSec=60
+Restart=on-failure
+RestartSec=5
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

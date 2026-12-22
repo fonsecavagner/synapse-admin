@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Copyright (C) 2026 Vagner Fonseca / Synapse Admin Project.
+# SPDX-License-Identifier: AGPL-3.0-only; see LICENSE for the full text.
+
 set -euo pipefail
 
 if [[ $EUID -ne 0 ]]; then
@@ -15,8 +18,27 @@ fi
 
 TARGET_BIN="/usr/local/bin/synapse-agent"
 CFG="/etc/synapse-agent/config.json"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+SERVICE_SRC="${SCRIPT_DIR}/systemd/SynapseAgent.service"
+SERVICE_DEST="/etc/systemd/system/SynapseAgent.service"
 mkdir -p /etc/synapse-agent
 chmod 0700 /etc/synapse-agent
+
+start_agent_service() {
+  local action="${1:-start}"
+  if [[ -f "$SERVICE_SRC" ]] && command -v systemctl >/dev/null 2>&1; then
+    install -m 0644 "$SERVICE_SRC" "$SERVICE_DEST"
+    systemctl daemon-reload
+    systemctl enable SynapseAgent.service >/dev/null
+    if [[ "$action" == "restart" ]]; then
+      systemctl restart SynapseAgent.service
+    else
+      systemctl start SynapseAgent.service
+    fi
+  else
+    "$TARGET_BIN" start-service --config "$CFG"
+  fi
+}
 
 if [[ -f "$CFG" && ! -x "$TARGET_BIN" ]]; then
   echo "Configuração de agente existente, mas binário instalado ausente; abortando para não sobrescrever identidade/chaves." >&2
@@ -34,15 +56,27 @@ if [[ -f "$CFG" && -x "$TARGET_BIN" ]]; then
     echo "Não foi possível parar o serviço; atualização cancelada sem alterar o binário ou config.json." >&2
     exit 1
   fi
+  ROLLBACK_ACTIVE=1
+  rollback_upgrade() {
+    local rc=$?
+    if [[ ${ROLLBACK_ACTIVE:-0} -eq 1 ]]; then
+      "$TARGET_BIN" stop-service --config "$CFG" >/dev/null 2>&1 || true
+      if [[ -f "$BACKUP_BIN" ]]; then
+        mv -f "$BACKUP_BIN" "$TARGET_BIN"
+        start_agent_service >/dev/null 2>&1 || true
+      fi
+      rm -f "${TEMP_BIN:-}"
+      echo "Atualização falhou; binário anterior restaurado e config.json preservado." >&2
+    fi
+    exit "$rc"
+  }
+  trap rollback_upgrade ERR INT TERM
   install -m 0755 "$BIN_SRC" "$TEMP_BIN"
   mv -f "$TEMP_BIN" "$TARGET_BIN"
-  if ! "$TARGET_BIN" status --config "$CFG" >/dev/null || ! "$TARGET_BIN" start-service --config "$CFG"; then
-    "$TARGET_BIN" stop-service --config "$CFG" >/dev/null 2>&1 || true
-    mv -f "$BACKUP_BIN" "$TARGET_BIN"
-    "$TARGET_BIN" start-service --config "$CFG" >/dev/null 2>&1 || true
-    echo "Atualização falhou; binário anterior restaurado e config.json preservado." >&2
-    exit 1
-  fi
+  "$TARGET_BIN" status --config "$CFG" >/dev/null
+  start_agent_service restart
+  ROLLBACK_ACTIVE=0
+  trap - ERR INT TERM
   rm -f "$BACKUP_BIN"
   echo "Agente atualizado sem novo pareamento; identidade, token/chaves e config.json foram preservados."
   exit 0
@@ -51,7 +85,12 @@ fi
 install -m 0755 "$BIN_SRC" "$TARGET_BIN"
 
 read -rp "URL do servidor Synapse (ex.: https://monitor.empresa.com:8766): " SERVER_URL
-read -rp "Token único de pareamento: " TOKEN
+if [[ -t 0 ]]; then
+  read -rsp "Token único de pareamento: " TOKEN
+  printf '\n'
+else
+  read -rp "Token único de pareamento: " TOKEN
+fi
 echo "Intervalo de atualização:"
 echo "  1) 30 segundos"
 echo "  2) 1 minuto (padrão)"
@@ -72,20 +111,13 @@ read -rp "Caminho do certificado CA PEM (Enter para padrão do sistema): " CA_CE
 EXTRA_ARGS=()
 if [[ -n "$CA_CERT" ]]; then
   EXTRA_ARGS+=(--ca-cert "$CA_CERT")
-else
-  read -rp "Ignorar verificação TLS (apenas certificado autoassinado)? [s/N]: " INSEC
-  if [[ "${INSEC,,}" == "s" || "${INSEC,,}" == "y" ]]; then
-    EXTRA_ARGS+=(--insecure)
-  fi
 fi
 
-/usr/local/bin/synapse-agent enroll \
-  --server "$SERVER_URL" \
-  --token "$TOKEN" \
-  --interval "$INTERVAL" \
-  --config /etc/synapse-agent/config.json \
+# stdin is consumed by the agent's interactive reader; token is absent from argv/env/logs.
+printf '%s\n%s\n' "$TOKEN" "$INTERVAL" | /usr/local/bin/synapse-agent enroll \
+  --server "$SERVER_URL" --interactive --config /etc/synapse-agent/config.json \
   "${EXTRA_ARGS[@]}"
+unset TOKEN
 
-/usr/local/bin/synapse-agent install-service --config /etc/synapse-agent/config.json || true
-/usr/local/bin/synapse-agent start-service --config /etc/synapse-agent/config.json
+start_agent_service
 echo "SynapseAgent instalado e iniciado como serviço systemd."

@@ -1,4 +1,7 @@
 #!/bin/sh
+# Copyright (C) 2026 Vagner Fonseca / Synapse Admin Project.
+# SPDX-License-Identifier: AGPL-3.0-only; see LICENSE for the full text.
+
 # Synapse Builtin Check: Hardware RAID (StorCLI / MegaCLI)
 BIN=""
 command -v storcli64 >/dev/null 2>&1 && BIN="storcli64"

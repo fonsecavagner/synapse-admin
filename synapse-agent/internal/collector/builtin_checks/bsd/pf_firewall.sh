@@ -1,4 +1,7 @@
 #!/bin/sh
+# Copyright (C) 2026 Vagner Fonseca / Synapse Admin Project.
+# SPDX-License-Identifier: AGPL-3.0-only; see LICENSE for the full text.
+
 # Synapse Builtin Check: PF Firewall (FreeBSD/OpenBSD/macOS)
 command -v pfctl >/dev/null 2>&1 || exit 0
 OUT=$(pfctl -s info 2>/dev/null) || exit 0

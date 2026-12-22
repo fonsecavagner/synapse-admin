@@ -1,5 +1,8 @@
 //go:build linux
 
+// Copyright (C) 2026 Vagner Fonseca / Synapse Admin Project.
+// SPDX-License-Identifier: AGPL-3.0-only; see LICENSE for the full text.
+
 package collector
 
 import (
@@ -30,13 +33,13 @@ func CollectServices(ctx context.Context, monitored []string) []ServiceMetric {
 			if len(fields) > 4 {
 				desc = strings.Join(fields[4:], " ")
 			}
-				byName[strings.ToLower(unit)] = ServiceMetric{
-					Name:        unit,
-					DisplayName: desc,
-					Status:      status,
-				}
+			byName[strings.ToLower(unit)] = ServiceMetric{
+				Name:        unit,
+				DisplayName: desc,
+				Status:      status,
 			}
 		}
+	}
 
 	// Also detect installed unit files for well-known Linux services that may currently be stopped/disabled.
 	ufCtx, ufCancel := context.WithTimeout(ctx, 4*time.Second)

@@ -1,3 +1,6 @@
+# Copyright (C) 2026 Vagner Fonseca / Synapse Admin Project.
+# SPDX-License-Identifier: AGPL-3.0-only; see LICENSE for the full text.
+
 """Small dependency-free MFA primitives for Synapse Admin.
 
 TOTP follows RFC 6238 with HMAC-SHA1, six digits and a 30-second step.

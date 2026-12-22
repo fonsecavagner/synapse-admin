@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 Vagner Fonseca / Synapse Admin Project.
+# SPDX-License-Identifier: AGPL-3.0-only; see LICENSE for the full text.
+
 # Synapse Builtin Check: MySQL / MariaDB Availability (Multiplataforma)
 import shutil, socket, sys
 if not (shutil.which("mysql") or shutil.which("mariadb") or shutil.which("mysqladmin")):

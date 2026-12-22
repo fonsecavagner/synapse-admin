@@ -1,22 +1,43 @@
+# Copyright (C) 2026 Vagner Fonseca / Synapse Admin Project.
+# SPDX-License-Identifier: AGPL-3.0-only; see LICENSE for the full text.
+
 """Interactive Monitoring, Configurable Grafana-style Dashboards, NagVis Maps, SNMP & Asymmetric Agent Keys UI."""
 from __future__ import annotations
 
 import html
+import hashlib
 import json
+import logging
+import re
+import time
 import uuid
+import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import plotly.graph_objects as go
 
+from agent_release import find_agent_release_asset, load_agent_release
+from agent_downloads import available_agent_assets, render_agent_downloads_ui
 from dashboard_components import get_grafana_grid_component, get_nagvis_map_component
+from client_dashboard import FULLSCREEN_ASPECT_RATIOS
+from client_dashboard_ui import render_client_dashboard
 from monitoring_reports import render_monitoring_reports_ui
+from monitoring_ticket_bridge import apply_monitoring_transition
+from monitoring_helpers import format_uptime as _format_uptime, proc_mem_pct as _proc_mem_pct
+from client_scope import client_selector_options
+from monitoring_check_ui import render_rest_api_checks_ui
+from monitoring_discovery_ui import discovery_host_pairs, filter_discovered_entities, filter_unmonitored_entities
+from server_time import format_server_datetime, parse_timestamp, server_now
 from monitoring_notifications import (
+    DEFAULT_MONITORING_ALERT_CONFIG,
     dispatch_monitoring_alerts,
     list_available_telegram_configs,
     load_monitoring_alert_config,
     load_smtp_config,
+    resolve_monitoring_alert_config,
     save_monitoring_alert_config,
+    snmp_generic_item_rule_key,
 )
 from telemetry import (
     AGENT_INTERVAL_LABELS,
@@ -31,11 +52,26 @@ from telemetry import (
     SNMP_V3_PRIV_PROTOCOLS,
     SNMP_V3_SECURITY_LEVELS,
     SNMP_VERSIONS,
+    SNMP_DASHBOARD_FIELDS,
+    SNMP_DEVICE_DASHBOARD_PRESETS,
+    SNMP_DEVICE_TYPES,
+    MACHINE_DASHBOARD_FIELDS,
+    MACHINE_DASHBOARD_DEFAULT_FIELDS,
     SYSTEM_METRIC_CATALOG,
     VALID_PLUGIN_INTERPRETERS,
     VALID_PLUGIN_OS,
     WIDGET_TYPES,
+    apply_builtin_plugin_thresholds,
     build_default_grid_layout,
+    acquire_client_dashboard_edit_lock,
+    get_client_dashboard_edit_lock,
+    load_client_dashboard_draft,
+    release_client_dashboard_edit_lock,
+    save_client_dashboard_draft,
+    acknowledge_security_alert_event,
+    cancel_agent_update_request,
+    configure_machine_monitoring,
+    deactivate_orphan_snmp_targets,
     create_client_dashboard,
     decrypt_snmp_targets,
     delete_agent_plugin,
@@ -47,22 +83,39 @@ from telemetry import (
     format_bytes_human,
     format_hardware_disks_display,
     get_plugin_machine_ids,
+    get_snmp_dashboard_preferences,
+    get_machine_dashboard_preferences,
+    save_machine_dashboard_preferences,
     list_agent_plugins,
     list_client_dashboards,
+    list_discovered_entities,
+    list_machines_requiring_agent_pairing,
+    list_monitored_machines,
+    list_security_alert_events,
+    list_snmp_collector_agents,
     list_mib_profiles,
+    remove_inactive_snmp_messages,
+    prune_discovered_entities,
+    resolve_effective_collector_snmp_targets_batch,
     normalize_dashboard_layout,
     normalize_monitoring_rules,
+    normalize_snmp_monitoring_policy,
     normalize_nagvis_markers,
     normalize_thresholds,
     open_telemetry_db,
-    parse_checkmk_mkp_package,
     parse_mib_file,
     provision_agent_registration,
     reissue_agent_enrollment,
+    request_agent_update,
     resolve_critical_disk,
     resolve_effective_collector_snmp_targets,
+    sanitize_snmp_targets_for_agent,
     revoke_agent_keys,
     set_plugin_machines,
+    set_discovered_entity_status,
+    save_snmp_dashboard_preferences,
+    set_machine_monitoring_panels_visible,
+    scan_machines_with_monitoring_flags,
     update_agent_policy,
     update_client_dashboard,
     update_machine_monitoring_preferences,
@@ -71,6 +124,7 @@ from telemetry import (
     validate_background_image,
     validate_agent_plugin_script,
 )
+from plugin_security import list_agent_plugin_scan_events, scan_agent_plugin_content
 
 STATUS_META = {
     "OK": ("Saudável", "#22C55E", "#14532D"),
@@ -87,9 +141,212 @@ WINDOW_OPTIONS = {
     "Últimas 24 horas": 24,
     "Últimos 7 dias": 24 * 7,
     "Últimos 30 dias": 24 * 30,
+    "Últimos 60 dias": 24 * 60,
+    "Últimos 120 dias": 24 * 120,
+    "Últimos 365 dias": 24 * 365,
 }
 
 ROTATION_OPTIONS = (10, 15, 30, 60, 120, 300)
+_MONITORING_LOAD_LOGGER = logging.getLogger(__name__)
+
+
+def _build_non_ok_cause_rows(alerts: Any, collected_at: Any) -> list[dict[str, str]]:
+    """Return only current WARN/CRIT causes and their reported result/value."""
+    if not isinstance(alerts, list):
+        return []
+    return [
+        {
+            "Estado": str(alert.get("level") or "").upper(),
+            "Item monitorado": str(alert.get("code") or "Condição de monitoração").replace(":", " · "),
+            "Valor / resultado": str(alert.get("message") or "Resultado sem detalhe informado."),
+            "Coletado em (hora do sistema)": _format_local_datetime(collected_at),
+        }
+        for alert in alerts
+        if isinstance(alert, dict) and str(alert.get("level") or "").upper() in {"WARN", "CRIT"}
+    ][:100]
+
+
+def _log_monitoring_load_metrics(duration_seconds: float, registration_count: int, snmp_count: int) -> None:
+    """Log aggregate load duration and cardinalities only; never include identifiers or payloads."""
+    _MONITORING_LOAD_LOGGER.info(
+        "monitoring_data_load duration_seconds=%.6f registration_count=%d snmp_count=%d",
+        max(0.0, float(duration_seconds)),
+        max(0, int(registration_count)),
+        max(0, int(snmp_count)),
+    )
+
+
+def _build_agent_editor_machine_entries(
+    management_enriched: list[dict[str, Any]],
+    snmp_rows: list[dict[str, Any]],
+    selected_client: str | None = None,
+) -> tuple[list[str], dict[str, dict[str, Any]]]:
+    """Build scoped editor choices for registered agents and their monitored SNMP targets."""
+    collector_by_id = {int(machine["machine_id"]): machine for machine in management_enriched}
+    client_labels = {str(machine.get("client_label") or "Cliente") for machine in management_enriched}
+    for snmp_row in snmp_rows:
+        collector = collector_by_id.get(int(snmp_row.get("collector_machine_id") or 0))
+        if collector:
+            client_labels.add(str(collector.get("client_label") or "Cliente"))
+
+    entries: dict[str, dict[str, Any]] = {}
+    for machine in management_enriched:
+        client_label = str(machine.get("client_label") or "Cliente")
+        if selected_client is not None and client_label != selected_client:
+            continue
+        machine_id = int(machine["machine_id"])
+        entries[f"agent:{machine_id}"] = {
+            "kind": "agent", "machine_id": machine_id,
+            "label": f"{client_label} · {machine['machine_name']} · Agente · {machine['effective_status']}",
+        }
+    for snmp_row in snmp_rows:
+        collector_id = int(snmp_row.get("collector_machine_id") or 0)
+        collector = collector_by_id.get(collector_id)
+        if not collector:
+            continue
+        client_label = str(collector.get("client_label") or "Cliente")
+        if selected_client is not None and client_label != selected_client:
+            continue
+        target_name = str(snmp_row.get("target_name") or snmp_row.get("target_host") or "Dispositivo SNMP")
+        target_host = str(snmp_row.get("target_host") or "")
+        target_identity = str(snmp_row.get("id") or f"{target_name.casefold()}:{target_host.casefold()}")
+        entries[f"snmp:{collector_id}:{target_identity}"] = {
+            "kind": "snmp", "machine_id": collector_id, "snmp": snmp_row,
+            "label": f"{client_label} · {target_name} ({target_host}) · SNMP via {collector.get('machine_name')}",
+        }
+    return sorted(client_labels, key=str.casefold), entries
+
+
+def _build_notification_rule_item_options(
+    discovered_catalog: list[dict[str, Any]],
+    scope: str,
+    selected_host_id: int,
+    snmp_target_lookup: dict[tuple[int, str], dict[str, Any]],
+    selected_host_ids: set[int] | None = None,
+    selected_snmp_targets: set[tuple[int, str, str]] | None = None,
+) -> tuple[dict[str, str], dict[str, list[str]], dict[str, str]]:
+    """Build rule choices and stored keys; All-host choices are generic by item name."""
+    selected_host_ids = {int(value) for value in (selected_host_ids or set())}
+    options: dict[str, str] = {}
+    storage_keys: dict[str, list[str]] = {}
+    stored_to_option: dict[str, str] = {}
+    for entry in discovered_catalog:
+        mid = int(entry.get("machine_id") or 0)
+        if selected_host_ids and mid not in selected_host_ids:
+            continue
+        if selected_host_id and mid != int(selected_host_id):
+            continue
+        category = str(entry.get("category") or "")
+        if scope == "item":
+            if category.startswith("snmp_") or not mid:
+                continue
+            source_key = str(entry.get("source_key") or "")
+            if category == "system_metric":
+                item_key = {
+                    "cpu_percent": "metric|cpu", "ram_percent": "metric|ram",
+                    "tcp_total": "metric|tcp",
+                }.get(source_key, f"metric|{source_key}")
+            elif category == "disk":
+                item_key = f"disk|{source_key}"
+            elif category == "service":
+                item_key = f"service|{source_key}"
+            elif category == "process":
+                item_key = f"process|{source_key.split('|', 1)[0]}"
+            elif category == "local_plugin":
+                item_key = f"plugin|{source_key}"
+            elif category == "local_plugin_metric":
+                item_key = f"plugin|{source_key.split('::', 1)[0]}"
+            elif category == "net_interface":
+                item_key = f"network|{source_key}"
+            else:
+                continue
+            host_scoped = bool(selected_host_id or selected_host_ids)
+            option_key = f"host|{mid}|{item_key}" if host_scoped else item_key
+            display_parts = [str(entry.get("category_label") or category), str(entry.get("item_name") or source_key)]
+            if host_scoped:
+                display_parts.insert(0, str(entry.get("target_label") or f"Host {mid}"))
+                current_display = str(entry.get("current_display") or "").strip()
+                if current_display:
+                    display_parts[-1] += f" — {current_display}"
+            options.setdefault(option_key, " · ".join(display_parts))
+            storage_keys.setdefault(option_key, [option_key])
+            stored_to_option[option_key] = option_key
+            if host_scoped:
+                stored_to_option[item_key] = option_key
+            else:
+                stored_to_option[f"host|{mid}|{item_key}"] = option_key
+            continue
+
+        if scope != "snmp" or not category.startswith("snmp_"):
+            continue
+        target_name = str(entry.get("snmp_target_name") or "")
+        target_row = snmp_target_lookup.get((mid, target_name.casefold()))
+        if not target_row:
+            continue
+        if selected_snmp_targets and mid not in selected_host_ids and (mid, target_name.casefold(), str(target_row.get("target_host") or "").casefold()) not in selected_snmp_targets:
+            continue
+        target_label = f"{target_name} ({target_row.get('target_host') or ''})"
+        target_key = f"snmp|{mid}|{target_label}"
+        uid = str(entry.get("uid") or entry.get("source_key") or category)
+        stored_key = f"{target_key}::{uid}"
+        item_name = str(entry.get("item_name") or entry.get("source_key") or category)
+        category_label = str(entry.get("category_label") or category)
+        current_display = str(entry.get("current_display") or "").strip()
+        host_scoped = bool(selected_host_id or selected_host_ids or selected_snmp_targets)
+        if host_scoped and selected_host_id:
+            option_key = stored_key
+            display = f"{entry.get('target_label') or target_label} · {category_label} · {item_name}"
+            if current_display:
+                display += f" — {current_display}"
+        elif host_scoped and selected_snmp_targets:
+            option_key = stored_key
+            display = f"{entry.get('target_label') or target_label} · {category_label} · {item_name}"
+            if current_display:
+                display += f" — {current_display}"
+        else:
+            option_key = snmp_generic_item_rule_key(category, item_name)
+            display = f"{category_label} · {item_name}"
+        options.setdefault(option_key, display)
+        storage_keys.setdefault(option_key, [option_key] if not host_scoped else [])
+        if stored_key not in storage_keys[option_key]:
+            storage_keys[option_key].append(stored_key)
+        stored_to_option[stored_key] = option_key
+        stored_to_option[option_key] = option_key
+    return options, storage_keys, stored_to_option
+
+
+def _pending_notification_duplicate_ids(rows: list[dict[str, Any]]) -> list[int]:
+    """Return redundant pending queue IDs, keeping one row per exact alert identity/state."""
+    groups: dict[tuple[str, int, int, str, str, str], list[int]] = {}
+    for row in rows:
+        if str(row.get("status") or "").casefold() != "pending":
+            continue
+        key = (
+            str(row.get("target_kind") or "").casefold(),
+            int(row.get("machine_id") or 0),
+            int(row.get("notification_host_id") or 0),
+            str(row.get("target_name") or "").casefold(),
+            str(row.get("service_name") or "").casefold(),
+            str(row.get("new_status") or "").casefold(),
+        )
+        groups.setdefault(key, []).append(int(row["id"]))
+    return [row_id for ids in groups.values() for row_id in sorted(ids)[1:]]
+
+
+def _dashboard_edit_fingerprint(page: dict[str, Any]) -> str:
+    """Fingerprint only persisted edit fields for optimistic dashboard commits."""
+    snapshot = {
+        "name": str(page.get("name") or ""),
+        "page_order": int(page.get("page_order") or 0),
+        "rotation_enabled": int(page.get("rotation_enabled") or 0),
+        "rotation_seconds": int(page.get("rotation_seconds") or 30),
+        "layout": normalize_dashboard_layout(page.get("layout_json", "[]")),
+        "markers": normalize_nagvis_markers(page.get("markers_json", "[]")),
+        "background_image_mime": str(page.get("background_image_mime") or ""),
+        "background_image_b64": str(page.get("background_image_b64") or ""),
+    }
+    encoded = json.dumps(snapshot, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
 
 PANEL_REFRESH_OPTIONS: dict[str, int | None] = {
     "Desativada": None,
@@ -116,24 +373,9 @@ def _format_bytes(num_bytes: int | float) -> str:
     return format_bytes_human(num_bytes)
 
 
-def _proc_mem_pct(proc: dict[str, Any]) -> float:
-    val = proc.get("mem_percent")
-    if val is None:
-        val = proc.get("memory_percent")
-    return round(float(val or 0.0), 2)
-
-
 def _utc_iso_to_local_dt(iso_str: str | None) -> datetime | None:
-    raw = str(iso_str or "").strip()
-    if not raw:
-        return None
-    try:
-        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
-        return dt.astimezone()
-    except ValueError:
-        return None
+    dt = parse_timestamp(iso_str)
+    return dt.astimezone() if dt else None
 
 
 def _format_local_time_label(iso_str: str | None, window_hours: int = 24) -> str:
@@ -144,10 +386,269 @@ def _format_local_time_label(iso_str: str | None, window_hours: int = 24) -> str
 
 
 def _format_local_datetime(iso_str: str | None) -> str:
-    dt = _utc_iso_to_local_dt(iso_str)
-    if dt is None:
-        return str(iso_str or "—")
-    return dt.strftime("%d/%m/%Y %H:%M:%S")
+    return format_server_datetime(iso_str)
+
+
+def _render_snmp_device_dashboard(st, snmp: dict[str, Any], db_path, key_prefix: str, can_edit: bool, palette: dict[str, str]) -> None:
+    """Render a device-class preset with per-target field selection, scoped to the client and collector."""
+    collector_id = int(snmp.get("collector_machine_id") or 0)
+    client_id = int(snmp.get("client_id") or 0)
+    target_name = str(snmp.get("target_name") or "")
+    policy_items = normalize_snmp_monitoring_policy(snmp.get("monitoring_policy"))["items"]
+
+    def item_enabled(key: str) -> bool:
+        return policy_items.get(key, {}).get("enabled", True)
+
+    with open_telemetry_db(db_path) as tconn:
+        prefs = get_snmp_dashboard_preferences(tconn, client_id, collector_id, target_name)
+    type_labels = {
+        "machine": "Máquina / servidor", "switch": "Switch", "wifi_router": "Roteador Wi-Fi",
+        "router": "Roteador", "printer": "Impressora", "other": "Outros",
+    }
+    field_labels = {
+        "status": "Status SNMP", "sys_name": "Nome do sistema", "sys_descr": "Descrição do sistema",
+        "sys_uptime": "Uptime", "cpu_percent": "CPU (%)", "ram_percent": "RAM (%)",
+        "interfaces_summary": "Resumo de interfaces UP/DOWN", "interfaces_table": "Tabela de interfaces",
+        "extra_oids": "Métricas MIB / OIDs adicionais",
+    }
+    saved_type = (prefs or {}).get("device_type", "other")
+    key_id = f"{collector_id}_{abs(hash(target_name)) % 1000000}"
+    if can_edit:
+        device_type = st.selectbox(
+            "Classe do dispositivo", SNMP_DEVICE_TYPES,
+            index=SNMP_DEVICE_TYPES.index(saved_type) if saved_type in SNMP_DEVICE_TYPES else SNMP_DEVICE_TYPES.index("other"),
+            format_func=lambda code: type_labels[code], key=f"{key_prefix}_type_{key_id}",
+        )
+        defaults = (
+            list(prefs.get("visible_fields", []))
+            if prefs is not None and device_type == saved_type
+            else list(SNMP_DEVICE_DASHBOARD_PRESETS[device_type])
+        )
+        selected_fields = st.multiselect(
+            "Itens visíveis no painel", SNMP_DASHBOARD_FIELDS, default=defaults,
+            format_func=lambda field: field_labels[field], key=f"{key_prefix}_fields_{key_id}_{device_type}",
+        )
+        if st.button("Salvar painel SNMP", key=f"{key_prefix}_save_{key_id}", type="primary"):
+            with open_telemetry_db(db_path) as tconn:
+                save_snmp_dashboard_preferences(tconn, client_id, collector_id, target_name, device_type, selected_fields)
+            st.success("Preferências do painel salvas para este dispositivo.")
+            st.rerun()
+    else:
+        device_type = saved_type
+        selected_fields = (
+            list(prefs.get("visible_fields", []))
+            if prefs is not None
+            else list(SNMP_DEVICE_DASHBOARD_PRESETS[device_type])
+        )
+        st.caption(f"Modelo: {type_labels.get(device_type, 'Outros')} · campos selecionados pelo administrador")
+
+    # The device summary is a monitoring surface too; do not render values from disabled items.
+    field_item_keys = {
+        "status": "snmp_metric:status",
+        "cpu_percent": "snmp_metric:cpu_percent",
+        "ram_percent": "snmp_metric:ram_percent",
+        "sys_uptime": "snmp_metric:sys_uptime_seconds",
+    }
+    selected_fields = [field for field in selected_fields if field not in field_item_keys or item_enabled(field_item_keys[field])]
+    try:
+        policy_ifaces = json.loads(snmp.get("interfaces_json") or "[]")
+    except (TypeError, ValueError):
+        policy_ifaces = []
+    if isinstance(policy_ifaces, list):
+        disabled_interface_item = any(
+            isinstance(iface, dict)
+            and (name := str(iface.get("name") or f"if{iface.get('index') or ''}").strip())
+            and (
+                any(not item_enabled(f"snmp_interface:{name}|{suffix}") for suffix in ("status", "in_mb", "out_mb"))
+                or not item_enabled(f"snmp_interface_traffic:{name}|ifIndex={iface.get('index') or 0}")
+            )
+            for iface in policy_ifaces[:128]
+        )
+        if disabled_interface_item:
+            selected_fields = [field for field in selected_fields if field != "interfaces_table"]
+    if not selected_fields:
+        st.info("Nenhum campo selecionado para exibição neste painel.")
+        return
+    if "status" in selected_fields:
+        st.markdown(_status_badge_html(str(snmp.get("status") or "WARN").upper()), unsafe_allow_html=True)
+        if snmp.get("error_message"):
+            st.caption(f"Detalhe da coleta: {str(snmp['error_message'])[:300]}")
+    for field, label in (("sys_name", "Nome do sistema"), ("sys_descr", "Descrição do sistema")):
+        if field in selected_fields:
+            val = str(snmp.get("sys_name" if field == "sys_name" else "sys_descr") or "Não informado")
+            st.markdown(f"**{label}:** {val[:500]}")
+    if "sys_uptime" in selected_fields:
+        st.metric("Uptime", _format_uptime(snmp.get("sys_uptime_seconds")))
+    metrics = []
+    if "cpu_percent" in selected_fields and snmp.get("cpu_percent") is not None:
+        metrics.append(("CPU", f"{float(snmp['cpu_percent']):.1f}%"))
+    if "ram_percent" in selected_fields and snmp.get("ram_percent") is not None:
+        metrics.append(("RAM", f"{float(snmp['ram_percent']):.1f}%"))
+    if metrics:
+        cols = st.columns(len(metrics))
+        for col, (label, value) in zip(cols, metrics):
+            col.metric(label, value)
+    try:
+        ifaces = json.loads(snmp.get("interfaces_json") or "[]")
+    except (TypeError, ValueError):
+        ifaces = []
+    if "interfaces_summary" in selected_fields:
+        summary_cols = []
+        if item_enabled("snmp_metric:interfaces_up"):
+            summary_cols.append(("Interfaces UP", int(snmp.get("interfaces_up") or 0)))
+        if item_enabled("snmp_metric:interfaces_down"):
+            summary_cols.append(("Interfaces DOWN", int(snmp.get("interfaces_down") or 0)))
+        if summary_cols:
+            cols = st.columns(len(summary_cols))
+            for col, (label, value) in zip(cols, summary_cols):
+                col.metric(label, value)
+    if "interfaces_table" in selected_fields:
+        if ifaces:
+            since = (datetime.now(timezone.utc) - timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            with open_telemetry_db(db_path) as tconn:
+                history = tconn.execute(
+                    "SELECT collected_at,interfaces_json FROM snmp_samples "
+                    "WHERE collector_machine_id=%s AND target_name=%s AND collected_at>=%s "
+                    "ORDER BY collected_at DESC LIMIT 240",
+                    (collector_id, target_name, since),
+                ).fetchall()
+            history = list(reversed(list(history)))
+            st.caption("RX/TX em MB/s (base decimal): calculado a partir da variação dos contadores de octetos entre coletas; sem amostra anterior a taxa fica em branco.")
+            st.dataframe(_build_snmp_interface_rate_table(ifaces, history)[:100], width="stretch", hide_index=True)
+            graphable = [i for i in ifaces if isinstance(i, dict) and i.get("name")]
+            if graphable:
+                choices = {
+                    f"{i['name']} (ifIndex {i.get('index', '%s')})": i
+                    for i in graphable
+                }
+                selected_label = st.selectbox(
+                    "Interface para gráfico de tráfego RX + TX",
+                    list(choices), key=f"{key_prefix}_traffic_if_{key_id}",
+                )
+                selected_iface = choices[selected_label]
+                graph_key = f"{selected_iface['name']}|ifIndex={int(selected_iface.get('index') or 0)}"
+                labels, rx, tx = _interface_rate_series(
+                    history, graph_key, "in_octets", "out_octets", 24, default_counter_bits=32,
+                )
+                unit, divisor = _select_network_rate_unit(rx + tx)
+                fig = go.Figure()
+                fig.add_trace(go.Scatter(x=labels, y=[round(v / divisor, 2) for v in rx], name=f"RX ({unit})", mode="lines", fill="tozeroy", line={"color": "#22C55E"}))
+                fig.add_trace(go.Scatter(x=labels, y=[round(v / divisor, 2) for v in tx], name=f"TX ({unit})", mode="lines", fill="tozeroy", line={"color": "#38BDF8"}))
+                fig.update_layout(**_theme_layout(
+                    palette, height=260, title=f"Tráfego da interface · 24 h · {unit}",
+                ))
+                fig.update_yaxes(title_text=unit)
+                st.plotly_chart(fig, width="stretch", key=f"{key_prefix}_traffic_plot_{key_id}")
+        else:
+            st.caption("Sem interfaces informadas na coleta SNMP.")
+    if "extra_oids" in selected_fields:
+        try:
+            extra_vals = json.loads(snmp.get("extra_oids_json") or "{}")
+        except (TypeError, ValueError):
+            extra_vals = {}
+        rows = []
+        if isinstance(extra_vals, dict):
+            for name, item in list(extra_vals.items())[:100]:
+                parent_key = f"snmp_oid:{name}"
+                if not item_enabled(parent_key):
+                    continue
+                if isinstance(item, dict):
+                    val = item.get("value", item.get("values", ""))
+                    if isinstance(val, dict):
+                        val = {
+                            suffix: value for suffix, value in list(val.items())[:64]
+                            if item_enabled(f"{parent_key}::{suffix}")
+                        }
+                        if not val:
+                            continue
+                    rows.append({"Métrica": str(name), "OID": item.get("oid", "-"), "Valor": str(val)[:300], "Unidade": item.get("unit", "")})
+                else:
+                    rows.append({"Métrica": str(name), "OID": "-", "Valor": str(item)[:300], "Unidade": ""})
+        if rows:
+            st.dataframe(rows, width="stretch", hide_index=True)
+        else:
+            st.caption("Nenhum OID/MIB adicional reportado.")
+
+
+def build_machine_health_checks(item: dict[str, Any]) -> list[dict[str, str]]:
+    """Build explicit per-machine health states; missing telemetry is never reported as healthy."""
+    latest = item.get("latest")
+    agent_state = str(item.get("effective_status") or "PENDING").upper()
+    rows: list[dict[str, str]] = [{
+        "Função": "Agente / conectividade",
+        "Estado": agent_state,
+        "Detalhes": "Último contato: " + _format_local_datetime((latest or {}).get("received_at") or (latest or {}).get("collected_at")),
+    }]
+    if not latest:
+        rows.append({"Função": "Telemetria", "Estado": "PENDING", "Detalhes": "Nenhuma amostra recebida; verificar pareamento, conectividade e serviço do agente."})
+        return rows
+    thresholds = normalize_thresholds(item.get("thresholds_json"))
+    try:
+        payload = json.loads(latest.get("payload_json") or "{}")
+    except (TypeError, ValueError):
+        payload = {}
+
+    def threshold_row(label: str, value: float, warn: float, crit: float, details: str) -> None:
+        state = "CRIT" if value >= crit else "WARN" if value >= warn else "OK"
+        rows.append({"Função": label, "Estado": state, "Detalhes": details})
+
+    cpu_data = payload.get("cpu") if isinstance(payload.get("cpu"), dict) else {}
+    if "percent" in cpu_data:
+        cpu_value = float(latest.get("cpu_percent") or 0)
+        threshold_row("CPU", cpu_value, thresholds["cpu_warn"], thresholds["cpu_crit"], f"{cpu_value:.1f}% · Load 1m {float(latest.get('cpu_load_1m') or 0):.2f}")
+    else:
+        rows.append({"Função": "CPU", "Estado": "PENDING", "Detalhes": "Métrica CPU ausente nesta coleta."})
+
+    memory_data = payload.get("memory") if isinstance(payload.get("memory"), dict) else {}
+    if "percent" in memory_data:
+        ram_value = float(latest.get("ram_percent") or 0)
+        threshold_row("Memória RAM", ram_value, thresholds["ram_warn"], thresholds["ram_crit"], f"{ram_value:.1f}% · {_format_bytes(latest.get('ram_used_bytes') or 0)} / {_format_bytes(latest.get('ram_total_bytes') or 0)}")
+    else:
+        rows.append({"Função": "Memória RAM", "Estado": "PENDING", "Detalhes": "Métrica de memória ausente nesta coleta."})
+
+    disks_data = payload.get("disks") if isinstance(payload.get("disks"), list) else None
+    if disks_data:
+        disk = resolve_critical_disk(latest, item.get("monitoring_rules_json"))
+        threshold_row("Disco crítico", float(disk.get("percent") or 0), thresholds["disk_warn"], thresholds["disk_crit"], f"{disk.get('mountpoint') or disk.get('label')}: {float(disk.get('percent') or 0):.1f}%")
+    else:
+        rows.append({"Função": "Disco crítico", "Estado": "PENDING", "Detalhes": "Sem métricas de disco utilizáveis nesta coleta."})
+
+    network = payload.get("network") if isinstance(payload.get("network"), dict) else {}
+    interfaces = network.get("interfaces") if isinstance(network.get("interfaces"), list) else []
+    if interfaces:
+        error_count = sum(int(i.get("errin") or 0) + int(i.get("errout") or 0) for i in interfaces if isinstance(i, dict))
+        rows.append({"Função": "Interfaces de rede", "Estado": "WARN" if error_count else "OK", "Detalhes": f"{len(interfaces)} interfaces · {error_count} erros reportados"})
+    else:
+        rows.append({"Função": "Interfaces de rede", "Estado": "PENDING", "Detalhes": "Nenhuma interface reportada na coleta."})
+
+    if isinstance(payload.get("tcp_connections"), dict):
+        tcp_total = int(latest.get("tcp_total") or 0)
+        threshold_row("Conexões TCP", tcp_total, float(thresholds["tcp_warn"]), float(thresholds["tcp_crit"]), f"{tcp_total} conexões · {int(latest.get('tcp_established') or 0)} estabelecidas")
+    else:
+        rows.append({"Função": "Conexões TCP", "Estado": "PENDING", "Detalhes": "Contadores TCP não reportados nesta coleta."})
+
+    monitored = item.get("monitored_services_json") or "[]"
+    try:
+        monitored_services = json.loads(monitored) if isinstance(monitored, str) else monitored
+    except (TypeError, ValueError):
+        monitored_services = []
+    services_reported = isinstance(payload.get("services"), list)
+    services = payload.get("services") if services_reported else []
+    svc_map = {str(s.get("name", "")).casefold(): s for s in services if isinstance(s, dict)}
+    if monitored_services and services_reported:
+        failed = [name for name in monitored_services if str((svc_map.get(str(name).casefold()) or {}).get("status", "")).lower() not in ("running", "active", "ok")]
+        rows.append({"Função": "Serviços críticos", "Estado": "CRIT" if failed else "OK", "Detalhes": f"Falhas/ausentes: {', '.join(map(str, failed[:8]))}" if failed else f"{len(monitored_services)} serviços verificados"})
+    elif monitored_services:
+        rows.append({"Função": "Serviços críticos", "Estado": "PENDING", "Detalhes": "A coleta de serviços não foi reportada."})
+    else:
+        rows.append({"Função": "Serviços críticos", "Estado": "PENDING", "Detalhes": "Nenhum serviço crítico configurado para verificação."})
+
+    plugins = payload.get("local_plugins") if isinstance(payload.get("local_plugins"), list) else []
+    for plugin_name, label in (("Synapse: Security Logs", "Logs de segurança"), ("Synapse: OS Updates & Reboot", "Atualizações do sistema")):
+        plugin = next((p for p in plugins if isinstance(p, dict) and str(p.get("name", "")).casefold() == plugin_name.casefold()), None)
+        plugin_state = str(plugin.get("status") or "PENDING").upper() if plugin else "PENDING"
+        rows.append({"Função": label, "Estado": plugin_state, "Detalhes": str((plugin or {}).get("summary") or "Aguardando check nativo do agente.")[:300]})
+    return rows
 
 
 def _build_traffic_light_options(
@@ -182,6 +683,34 @@ def _build_traffic_light_options(
     return tl_options
 
 
+def _resolve_additional_traffic_light_item(
+    tl: dict[str, Any],
+    item: dict[str, Any],
+    client_snmp: list[dict[str, Any]],
+    db_path,
+) -> dict[str, Any]:
+    """Resolve one supplemental monitored item for a machine's overview card."""
+    eff = str(item.get("effective_status") or "OFFLINE").upper()
+    label = str(tl.get("label") or tl.get("source_key") or "Item monitorado")
+    if eff in ("OFFLINE", "PENDING", "REVOKED"):
+        return {"label": label, "status": eff, "display": STATUS_META.get(eff, (eff, "#94A3B8", ""))[0]}
+    fake_widget = {
+        "chart_style": "kpi",
+        "source_kind": tl.get("source_kind", "system_metric"),
+        "source_key": tl.get("source_key", ""),
+        "snmp_target_name": tl.get("snmp_target_name", ""),
+        "title": label,
+        "window_hours": 1,
+    }
+    resolved = _build_custom_metric_render_data(fake_widget, item, client_snmp, db_path)
+    badge = str(resolved.get("badge") or "").upper()
+    if badge not in STATUS_META:
+        badge = eff
+    value = str(resolved.get("display") or "").strip()
+    text = f"{STATUS_META.get(badge, (badge, '', ''))[0]} · {value}" if value and value != "-" else STATUS_META.get(badge, (badge, "", ""))[0]
+    return {"label": label, "status": badge, "display": text, "value": value}
+
+
 def _resolve_machine_traffic_light(
     item: dict[str, Any],
     client_snmp: list[dict[str, Any]],
@@ -191,6 +720,10 @@ def _resolve_machine_traffic_light(
     rules = normalize_monitoring_rules(item.get("monitoring_rules_json"))
     tl = rules.get("traffic_light_item") or {"source_kind": "overall"}
     eff = item.get("effective_status", "OFFLINE")
+    extra_items = [
+        _resolve_additional_traffic_light_item(extra, item, client_snmp, db_path)
+        for extra in rules.get("traffic_light_items", [])[:3]
+    ]
     source_kind = str(tl.get("source_kind") or "overall")
     if source_kind == "overall" or eff in ("OFFLINE", "PENDING", "REVOKED"):
         base_label = STATUS_META.get(eff, (eff, "#94A3B8", ""))[0]
@@ -201,6 +734,7 @@ def _resolve_machine_traffic_light(
             "item_label": item_desc,
             "detail_value": "",
             "is_custom": source_kind != "overall",
+            "extra_items": extra_items,
         }
 
     fake_widget = {
@@ -224,39 +758,30 @@ def _resolve_machine_traffic_light(
         "item_label": item_desc,
         "detail_value": disp,
         "is_custom": True,
+        "extra_items": extra_items,
     }
 
 
 def _select_network_rate_unit(bps_values: list[float | int | None]) -> tuple[str, float]:
-    """Select KB/s, MB/s, GB/s or TB/s based on the peak rate using a >1000 threshold at each step."""
+    """Select decimal B/s multiples (1000 bytes per unit) from the peak rate."""
     peak = max((abs(float(v or 0.0)) for v in bps_values), default=0.0)
-    if (peak / 1024.0) <= 1000.0:
-        return "KB/s", 1024.0
-    if (peak / (1024.0 ** 2)) <= 1000.0:
-        return "MB/s", 1024.0 ** 2
-    if (peak / (1024.0 ** 3)) <= 1000.0:
-        return "GB/s", 1024.0 ** 3
-    return "TB/s", 1024.0 ** 4
+    if peak < 1000.0:
+        return "B/s", 1.0
+    if peak < 1000.0 ** 2:
+        return "KB/s", 1000.0
+    if peak < 1000.0 ** 3:
+        return "MB/s", 1000.0 ** 2
+    if peak < 1000.0 ** 4:
+        return "GB/s", 1000.0 ** 3
+    return "TB/s", 1000.0 ** 4
 
 
 def _format_bps(bps: float) -> str:
     val = abs(float(bps or 0.0))
-    if val < 1024.0:
+    if val < 1000.0:
         return f"{int(round(val))} B/s"
     unit, div = _select_network_rate_unit([val])
     return f"{val / div:.2f} {unit}"
-
-
-def _format_uptime(seconds: int) -> str:
-    sec = max(0, int(seconds or 0))
-    days, rem = divmod(sec, 86400)
-    hours, rem = divmod(rem, 3600)
-    mins, _ = divmod(rem, 60)
-    if days > 0:
-        return f"{days}d {hours}h {mins}m"
-    if hours > 0:
-        return f"{hours}h {mins}m"
-    return f"{mins}m"
 
 
 def _status_badge_html(status: str, label_override: str | None = None) -> str:
@@ -483,16 +1008,63 @@ def _make_gauge_html(
     )
 
 
+def _build_configured_snmp_rows(
+    registrations: list[dict[str, Any]],
+    active_by_collector: dict[int, list[dict[str, Any]]],
+    observed_rows: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Merge configured targets with recent telemetry and always attach tenant metadata."""
+    collector_meta = {
+        int(row.get("machine_id") or 0): {
+            "client_id": int(row.get("client_id") or 0),
+            "client_label": str(row.get("client_label") or ""),
+        }
+        for row in registrations
+    }
+    latest_by_key = {
+        (int(row.get("collector_machine_id") or 0), str(row.get("target_name") or "").casefold(), str(row.get("target_host") or "").casefold()): row
+        for row in observed_rows
+    }
+    configured_rows: list[dict[str, Any]] = []
+    for collector_id, targets in active_by_collector.items():
+        meta = collector_meta.get(int(collector_id), {"client_id": 0, "client_label": ""})
+        for target in targets:
+            name = str(target.get("name") or "").strip()
+            host = str(target.get("host") or "").strip()
+            if not name or not host:
+                continue
+            row = dict(latest_by_key.get((int(collector_id), name.casefold(), host.casefold()), {}))
+            row.update({
+                "collector_machine_id": int(collector_id),
+                "target_machine_id": target.get("target_machine_id"),
+                "client_id": meta["client_id"],
+                "client_label": meta["client_label"],
+                "target_name": name,
+                "target_host": host,
+                "target_port": int(target.get("port") or 161),
+                "target_version": str(target.get("version") or "v2c"),
+                "monitoring_policy": target.get("monitoring_policy") or {"items": {}},
+            })
+            row.setdefault("status", "UNKNOWN")
+            row.setdefault("error_message", "Aguardando a primeira coleta SNMP deste alvo.")
+            row.setdefault("interfaces_json", "[]")
+            row.setdefault("extra_oids_json", "{}")
+            configured_rows.append(row)
+    return configured_rows
+
+
 def _load_scoped_registrations(
     db_ctx,
     db_path,
     allowed_client_ids: set[int] | None,
+    get_fernet,
 ) -> tuple[list[dict[str, Any]], dict[int, dict[str, Any]], dict[int, dict[str, Any]], list[dict[str, Any]]]:
     with db_ctx() as conn:
         ensure_monitoring_schema(conn)
         query = """
             SELECT ar.*, m.name AS machine_name, m.client_machine_number, m.ip_address,
                    m.operating_system, m.category AS machine_type,
+                   COALESCE(m.monitoring_panels_visible, 1) AS monitoring_panels_visible,
                    COALESCE(NULLIF(c.company,''), c.name) AS client_label
             FROM agent_registrations ar
             JOIN machines m ON m.id = ar.machine_id
@@ -503,10 +1075,10 @@ def _load_scoped_registrations(
             if not allowed_client_ids:
                 return [], {}, {}, []
             ordered = sorted(allowed_client_ids)
-            placeholders = ",".join("?" for _ in ordered)
+            placeholders = ",".join("%s" for _ in ordered)
             query += f" WHERE ar.client_id IN ({placeholders})"
             params.extend(ordered)
-        query += " ORDER BY client_label COLLATE NOCASE, m.name COLLATE NOCASE"
+        query += " ORDER BY lower(COALESCE(NULLIF(c.company,''), c.name)), lower(m.name)"
         regs = [dict(r) for r in conn.execute(query, params).fetchall()]
 
     machine_ids = [int(r["machine_id"]) for r in regs]
@@ -515,7 +1087,7 @@ def _load_scoped_registrations(
     snmp_rows: list[dict[str, Any]] = []
     if machine_ids:
         with open_telemetry_db(db_path) as tconn:
-            placeholders = ",".join("?" for _ in machine_ids)
+            placeholders = ",".join("%s" for _ in machine_ids)
             for row in tconn.execute(
                 f"SELECT * FROM telemetry_latest WHERE machine_id IN ({placeholders})",
                 machine_ids,
@@ -527,20 +1099,69 @@ def _load_scoped_registrations(
             ).fetchall():
                 hw_map[int(row["machine_id"])] = dict(row)
             for row in tconn.execute(
-                f"SELECT * FROM snmp_latest WHERE collector_machine_id IN ({placeholders}) ORDER BY target_name COLLATE NOCASE",
+                f"SELECT * FROM snmp_latest WHERE collector_machine_id IN ({placeholders}) ORDER BY lower(target_name)",
                 machine_ids,
             ).fetchall():
                 snmp_rows.append(dict(row))
+    # Build one inventory row for every configured target, even before its first
+    # successful poll; stale telemetry is ignored immediately after removal.
+    collectors = {int(r["machine_id"]) for r in regs if bool(r.get("snmp_enabled"))}
+    active_by_collector: dict[int, list[dict[str, Any]]] = {}
+    if collectors:
+        with db_ctx() as conn:
+            resolved = resolve_effective_collector_snmp_targets_batch(conn, get_fernet(), collectors)
+        active_by_collector = {int(mid): targets for mid, targets in resolved.items()}
+    snmp_rows = _build_configured_snmp_rows(regs, active_by_collector, snmp_rows)
     return regs, latest_map, hw_map, snmp_rows
+
+
+def _hidden_monitoring_panel_machine_ids(db_ctx, allowed_client_ids: set[int] | None) -> set[int]:
+    with db_ctx() as conn:
+        ensure_monitoring_schema(conn)
+        query = "SELECT id FROM machines WHERE COALESCE(monitoring_panels_visible, 1)=0"
+        params: list[int] = []
+        if allowed_client_ids is not None:
+            ids = sorted({int(client_id) for client_id in allowed_client_ids})
+            if not ids:
+                return set()
+            query += " AND client_id IN (" + ",".join("%s" for _ in ids) + ")"
+            params.extend(ids)
+        return {int(row[0]) for row in conn.execute(query, params).fetchall()}
+
+
+def _dashboard_in_allowed_scope(db_ctx, dashboard_id: int, allowed_client_ids: set[int] | None) -> bool:
+    """Re-check dashboard ownership at the write boundary; None denotes unrestricted scope."""
+    with db_ctx() as conn:
+        row = conn.execute("SELECT client_id FROM monitoring_dashboards WHERE id=%s", (int(dashboard_id),)).fetchone()
+    return bool(row) and (allowed_client_ids is None or int(row[0]) in {int(cid) for cid in allowed_client_ids})
+
+
+def _machines_in_allowed_scope(db_ctx, machine_ids: list[int] | set[int], allowed_client_ids: set[int] | None) -> bool:
+    """Validate every requested machine against current database ownership and user scope."""
+    ids = {int(mid) for mid in machine_ids}
+    if not ids:
+        return True
+    with db_ctx() as conn:
+        rows = conn.execute(
+            "SELECT id, client_id FROM machines WHERE id IN (" + ",".join("%s" for _ in ids) + ")",
+            sorted(ids),
+        ).fetchall()
+    if len(rows) != len(ids):
+        return False
+    return allowed_client_ids is None or all(int(row[1]) in {int(cid) for cid in allowed_client_ids} for row in rows)
 
 
 def _load_enriched_monitoring_data(
     db_ctx,
     db_path,
     allowed_client_ids: set[int] | None,
+    get_fernet,
+    *,
+    include_hidden: bool = False,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Load fresh scoped registrations enriched with latest telemetry, hardware inventory, and effective status."""
-    regs, latest_map, hw_map, snmp_rows = _load_scoped_registrations(db_ctx, db_path, allowed_client_ids)
+    """Load fresh scoped data and log aggregates; no cache because current APIs cannot guarantee scope/revocation freshness."""
+    started_at = time.perf_counter()
+    regs, latest_map, hw_map, snmp_rows = _load_scoped_registrations(db_ctx, db_path, allowed_client_ids, get_fernet)
     now_dt = datetime.now(timezone.utc)
     enriched: list[dict[str, Any]] = []
     for reg in regs:
@@ -548,6 +1169,14 @@ def _load_enriched_monitoring_data(
         latest = latest_map.get(mid)
         eff_status = effective_machine_status(reg, latest, now_dt=now_dt)
         enriched.append({**reg, "latest": latest, "hardware": hw_map.get(mid), "effective_status": eff_status})
+    if not include_hidden:
+        hidden_ids = _hidden_monitoring_panel_machine_ids(db_ctx, allowed_client_ids)
+        enriched = [row for row in enriched if bool(row.get("monitoring_panels_visible", 1))]
+        snmp_rows = [
+            row for row in snmp_rows
+            if not row.get("target_machine_id") or int(row["target_machine_id"]) not in hidden_ids
+        ]
+    _log_monitoring_load_metrics(time.perf_counter() - started_at, len(enriched), len(snmp_rows))
     return enriched, snmp_rows
 
 
@@ -564,11 +1193,148 @@ def _extract_numeric(val: Any) -> float | None:
     return None
 
 
+def _interface_rate_series(
+    rows: list[Any], interface_name: str, rx_key: str, tx_key: str, window_hours: int,
+    *, default_counter_bits: int = 64,
+) -> tuple[list[str], list[float], list[float]]:
+    """Calcula B/s por interface; trata rollover Counter32 IF-MIB e ignora resets."""
+    base_name = interface_name
+    requested_index: int | None = None
+    if "|ifIndex=" in interface_name:
+        base_name, raw_index = interface_name.rsplit("|ifIndex=", 1)
+        try:
+            requested_index = int(raw_index)
+        except ValueError:
+            requested_index = None
+    points: list[tuple[str, int, int, int, int, float]] = []
+    for row in rows:
+        try:
+            interfaces = json.loads(row["interfaces_json"] or "[]")
+        except (TypeError, ValueError, KeyError):
+            interfaces = []
+        iface = None
+        if requested_index is not None:
+            for candidate in interfaces:
+                if not isinstance(candidate, dict):
+                    continue
+                try:
+                    if int(candidate.get("index") or -1) == requested_index:
+                        iface = candidate
+                        break
+                except (TypeError, ValueError):
+                    continue
+        if iface is None:
+            iface = next((i for i in interfaces if isinstance(i, dict)
+                          and str(i.get("name", "")).casefold() == base_name.casefold()), None)
+        if iface is None:
+            continue
+        try:
+            # Keep cumulative octet counters as integers; Counter64 values above
+            # 2**53 cannot be represented exactly by a Python float.
+            rx = max(0, int(iface.get(rx_key) or 0))
+            tx = max(0, int(iface.get(tx_key) or 0))
+        except (TypeError, ValueError):
+            continue
+        try:
+            rx_bits = int(iface.get("in_counter_bits") or default_counter_bits)
+            tx_bits = int(iface.get("out_counter_bits") or default_counter_bits)
+            speed_mbps = max(0.0, float(iface.get("speed_mbps") or 0))
+        except (TypeError, ValueError):
+            rx_bits = tx_bits = default_counter_bits
+            speed_mbps = 0.0
+        points.append((str(row["collected_at"]), rx, tx, rx_bits, tx_bits, speed_mbps))
+
+    labels: list[str] = []
+    rx_rates: list[float] = []
+    tx_rates: list[float] = []
+    previous: tuple[str, int, int, int, int, float] | None = None
+    for point in points:
+        stamp, rx_total, tx_total, rx_bits, tx_bits, speed_mbps = point
+        rx_rate = tx_rate = 0.0
+        if previous:
+            prev_stamp, prev_rx, prev_tx, prev_rx_bits, prev_tx_bits, prev_speed = previous
+            current_dt = _utc_iso_to_local_dt(stamp)
+            previous_dt = _utc_iso_to_local_dt(prev_stamp)
+            dt = (current_dt - previous_dt).total_seconds() if current_dt and previous_dt else 0.0
+            if dt > 0:
+                rx_rate = _counter_rate(prev_rx, rx_total, dt, min(rx_bits, prev_rx_bits), max(speed_mbps, prev_speed))
+                tx_rate = _counter_rate(prev_tx, tx_total, dt, min(tx_bits, prev_tx_bits), max(speed_mbps, prev_speed))
+        labels.append(_format_local_time_label(stamp, window_hours))
+        rx_rates.append(round(rx_rate, 3))
+        tx_rates.append(round(tx_rate, 3))
+        previous = point
+    return labels, rx_rates, tx_rates
+
+
+def _build_snmp_interface_rate_table(
+    interfaces: list[dict[str, Any]], history_rows: list[Any]
+) -> list[dict[str, Any]]:
+    """Add per-interface RX/TX rates in decimal MB/s from SNMP octet-counter deltas."""
+    rows: list[dict[str, Any]] = []
+    for iface in interfaces[:100]:
+        if not isinstance(iface, dict):
+            continue
+        name = str(iface.get("name") or "").strip()
+        if not name:
+            continue
+        try:
+            index = int(iface.get("index") or 0)
+        except (TypeError, ValueError):
+            index = 0
+        graph_key = f"{name}|ifIndex={index}"
+        _, rx_rates, tx_rates = _interface_rate_series(
+            history_rows, graph_key, "in_octets", "out_octets", 24, default_counter_bits=32,
+        )
+        # The first sample only establishes the baseline, so rates require two points.
+        rx_mbps = round(rx_rates[-1] / 1_000_000, 6) if len(rx_rates) > 1 else None
+        tx_mbps = round(tx_rates[-1] / 1_000_000, 6) if len(tx_rates) > 1 else None
+        row = dict(iface)
+        row["RX (MB/s)"] = rx_mbps
+        row["TX (MB/s)"] = tx_mbps
+        rows.append(row)
+    return rows
+
+
+def _counter_rate(previous: int, current: int, elapsed: float, counter_bits: int, speed_mbps: float) -> float:
+    if elapsed <= 0 or current < 0 or previous < 0:
+        return 0.0
+    delta = current - previous
+    if delta < 0:
+        # Only infer a Counter32 rollover when both readings are close to the wrap
+        # boundary; ordinary counter resets/reboots must not appear as traffic.
+        modulus = 2 ** 32 if counter_bits == 32 else 0
+        if not modulus or previous < modulus * 0.90 or current > modulus * 0.10:
+            return 0.0
+        delta = modulus - previous + current
+    rate = delta / elapsed
+    if speed_mbps > 0 and rate > speed_mbps * 1_000_000 / 8 * 1.05:
+        return 0.0
+    return rate
+
+
+def _dashboard_telemetry_rows(db_path, sql, params=(), *, telemetry_conn=None, query_cache=None):
+    """Fetch dashboard history through a shared refresh connection and reuse identical reads."""
+    cache_key = (sql, tuple(params))
+    if query_cache is not None and cache_key in query_cache:
+        return query_cache[cache_key]
+    if telemetry_conn is not None:
+        rows = telemetry_conn.execute(sql, params).fetchall()
+    else:
+        with open_telemetry_db(db_path) as conn:
+            rows = conn.execute(sql, params).fetchall()
+    if query_cache is not None:
+        query_cache[cache_key] = rows
+    return rows
+
+
 def _build_custom_metric_render_data(
     widget: dict[str, Any],
     target: dict[str, Any] | None,
     client_snmp: list[dict[str, Any]],
     db_path,
+    *,
+    telemetry_conn=None,
+    query_cache=None,
 ) -> dict[str, Any]:
     style = str(widget.get("chart_style") or "gauge")
     source_kind = str(widget.get("source_kind") or "system_metric")
@@ -591,6 +1357,57 @@ def _build_custom_metric_render_data(
     series_vals: list[float] = []
     bar_items: list[dict[str, Any]] = []
 
+    if source_kind in ("net_interface_traffic", "snmp_interface_traffic"):
+        if style != "line":
+            style = "line"
+        default_counter_bits = 64
+        if source_kind == "net_interface_traffic" and not target:
+            return {"kind": "lights", "empty_text": "Selecione uma máquina com agente ativo.", "items": []}
+        try:
+            if source_kind == "net_interface_traffic":
+                rows = _dashboard_telemetry_rows(
+                    db_path,
+                    "SELECT collected_at, network_interfaces_json AS interfaces_json FROM telemetry_samples WHERE machine_id=%s AND collected_at>=%s ORDER BY collected_at DESC LIMIT 240",
+                    (int(target["machine_id"]), since_iso), telemetry_conn=telemetry_conn, query_cache=query_cache,
+                ) if target else []
+                subtitle = f"{target['machine_name']} · Interface {source_key}"
+                rx_key, tx_key = "bytes_recv", "bytes_sent"
+                default_counter_bits = 64
+            else:
+                snmp_obj = next((s for s in client_snmp if str(s.get("target_name", "")).casefold() == snmp_tname.casefold()), None)
+                if not snmp_obj:
+                    return {"kind": "lights", "empty_text": f"Dispositivo SNMP '{snmp_tname}' sem coleta.", "items": []}
+                rows = _dashboard_telemetry_rows(
+                    db_path,
+                    "SELECT collected_at, interfaces_json FROM snmp_samples WHERE collector_machine_id=%s AND target_name=%s AND collected_at>=%s ORDER BY collected_at DESC LIMIT 240",
+                    (int(snmp_obj["collector_machine_id"]), snmp_obj["target_name"], since_iso), telemetry_conn=telemetry_conn, query_cache=query_cache,
+                )
+                subtitle = f"SNMP {snmp_obj['target_name']} · Interface {source_key.split('|ifIndex=', 1)[0]}"
+                rx_key, tx_key = "in_octets", "out_octets"
+                default_counter_bits = 32
+        except (Exception, KeyError, TypeError, ValueError):
+            rows = []
+            subtitle = f"Interface {source_key}"
+            rx_key, tx_key = "bytes_recv", "bytes_sent"
+        chronological_rows = list(reversed(list(rows)))
+        labels, rx_rates, tx_rates = _interface_rate_series(
+            chronological_rows, source_key, rx_key, tx_key, win_hours,
+            default_counter_bits=default_counter_bits,
+        )
+        unit, div = _select_network_rate_unit(rx_rates + tx_rates)
+        subtitle += " · Taxa calculada por delta dos contadores; reinícios ignorados"
+        return {
+            "kind": "line",
+            "labels": labels,
+            "x_title": "Hora do sistema",
+            "y_max": 0,
+            "series": [
+                {"name": f"RX ({unit})", "color": "#22C55E", "values": [round(v / div, 2) for v in rx_rates]},
+                {"name": f"TX ({unit})", "color": "#38BDF8", "values": [round(v / div, 2) for v in tx_rates]},
+            ],
+            "subtitle": subtitle,
+        }
+
     if source_kind == "system_metric":
         if not target or not target.get("latest"):
             return {"kind": "lights", "empty_text": "Sem telemetria para a máquina selecionada.", "items": []}
@@ -599,12 +1416,13 @@ def _build_custom_metric_render_data(
         scale = float(meta.get("scale", 1.0))
         raw = latest.get(source_key)
         rows = []
-        if style == "line" and source_key in SYSTEM_METRIC_CATALOG:
-            with open_telemetry_db(db_path) as tconn:
-                rows = tconn.execute(
-                    f"SELECT collected_at, {source_key} AS v FROM telemetry_samples WHERE machine_id=? AND collected_at>=? ORDER BY collected_at ASC LIMIT 240",
-                    (int(target["machine_id"]), since_iso),
-                ).fetchall()
+        if style in ("line", "histogram", "heatmap") and source_key in SYSTEM_METRIC_CATALOG:
+            rows = _dashboard_telemetry_rows(
+                db_path,
+                f"SELECT collected_at, {source_key} AS v FROM telemetry_samples WHERE machine_id=%s AND collected_at>=%s ORDER BY collected_at DESC LIMIT 240",
+                (int(target["machine_id"]), since_iso), telemetry_conn=telemetry_conn, query_cache=query_cache,
+            )
+            rows = list(reversed(list(rows)))
         if source_key in ("net_rx_bps", "net_tx_bps"):
             bps_pool = [float(r["v"] or 0) for r in rows] + [float(raw or 0)]
             net_unit, net_div = _select_network_rate_unit(bps_pool)
@@ -623,7 +1441,7 @@ def _build_custom_metric_render_data(
         display_text = f"{value:.1f}{unit}" if unit == "%" else f"{value:.2f} {unit}".strip() if source_key in ("net_rx_bps", "net_tx_bps") else f"{value:.1f} {unit}".strip()
         subtitle = f"{target['machine_name']} · {metric_label}"
         status_badge = "CRIT" if value >= c_v else "WARN" if value >= w_v else "OK"
-        if style == "line" and source_key in SYSTEM_METRIC_CATALOG:
+        if style in ("line", "histogram", "heatmap") and source_key in SYSTEM_METRIC_CATALOG:
             series_labels = [_format_local_time_label(r["collected_at"], win_hours) for r in rows]
             series_vals = [round(float(r["v"] or 0) * scale, 2) for r in rows]
         bar_items = [{"label": subtitle, "value": value, "display": display_text, "color": status_color}]
@@ -633,6 +1451,9 @@ def _build_custom_metric_render_data(
             return {"kind": "lights", "empty_text": "Sem dados de disco para a máquina selecionada.", "items": []}
         payload = json.loads(target["latest"].get("payload_json") or "{}")
         disks = payload.get("disks") or []
+        disk_rules = normalize_monitoring_rules(target.get("monitoring_rules_json"))["disk_rules"]
+        disabled_mounts = {str(r.get("mountpoint") or "").casefold() for r in disk_rules if not r.get("enabled", True)}
+        disks = [d for d in disks if str(d.get("mountpoint") or d.get("device") or "").casefold() not in disabled_mounts]
         chosen = next((d for d in disks if str(d.get("mountpoint") or d.get("device")) == source_key), disks[0] if disks else None)
         if not chosen:
             return {"kind": "lights", "empty_text": f"Disco '{source_key}' não encontrado.", "items": []}
@@ -718,8 +1539,8 @@ def _build_custom_metric_render_data(
         else:
             raw_b = float(found.get(nfield) or 0)
             value = round(raw_b / (1024.0 * 1024.0), 2)
-            unit = unit or "MB"
-            display_text = f"{value:.1f} MB"
+            unit = "MiB acumulados"
+            display_text = f"{value:.1f} MiB acumulados"
             status_color = "#38BDF8"
             status_badge = "OK"
         max_val = max(value * 1.3, float(crit_th or 0), 10.0)
@@ -799,12 +1620,12 @@ def _build_custom_metric_render_data(
                 display_text = f"{value:.1f}{unit}" if unit == "%" else f"{value:.1f} {unit}".strip()
                 status_badge = "CRIT" if value >= c_v else "WARN" if value >= w_v else "OK"
                 subtitle = f"SNMP {snmp_obj['target_name']} · {source_key}"
-                if style == "line":
-                    with open_telemetry_db(db_path) as tconn:
-                        rows = tconn.execute(
-                            f"SELECT collected_at, {source_key} AS v FROM snmp_samples WHERE collector_machine_id=? AND target_name=? AND collected_at>=? ORDER BY collected_at ASC LIMIT 240",
-                            (int(snmp_obj["collector_machine_id"]), snmp_obj["target_name"], since_iso),
-                        ).fetchall()
+                if style in ("line", "histogram", "heatmap"):
+                    rows = _dashboard_telemetry_rows(
+                        db_path,
+                        f"SELECT collected_at, {source_key} AS v FROM snmp_samples WHERE collector_machine_id=%s AND target_name=%s AND collected_at>=%s ORDER BY collected_at ASC LIMIT 240",
+                        (int(snmp_obj["collector_machine_id"]), snmp_obj["target_name"], since_iso), telemetry_conn=telemetry_conn, query_cache=query_cache,
+                    )
                     series_labels = [_format_local_time_label(r["collected_at"], win_hours) for r in rows]
                     series_vals = [round(float(r["v"] or 0) * scale, 2) for r in rows]
             bar_items = [{"label": subtitle, "value": value or 0.0, "display": display_text, "color": status_color}]
@@ -837,9 +1658,9 @@ def _build_custom_metric_render_data(
             else:
                 raw_oct = float(found_if.get("in_octets" if if_field == "in_mb" else "out_octets") or 0)
                 value = round(raw_oct / (1024.0 * 1024.0), 2)
-                unit = unit or "MB"
+                unit = "MiB acumulados"
                 status_color = "#22C55E" if oper == "up" else "#F59E0B"
-                display_text = f"{value:.1f} MB ({oper.upper()})"
+                display_text = f"{value:.1f} MiB acumulados ({oper.upper()})"
                 status_badge = "OK" if oper == "up" else "WARN"
                 max_val = max(value * 1.3, float(crit_th or 0), 10.0)
             subtitle = f"SNMP {snmp_obj['target_name']} · Interface {if_name} ({if_field})"
@@ -907,15 +1728,19 @@ def _build_custom_metric_render_data(
                 bar_items = [{"label": source_key, "value": value, "display": display_text, "color": status_color}]
 
     # Render in whichever chart_style the user picked!
-    if style == "kpi":
+    if style in ("kpi", "stat"):
         return {"kind": "kpi", "value": value, "display": display_text, "badge": status_badge, "color": status_color, "subtitle": subtitle}
     if style == "traffic_light":
         return {
             "kind": "lights",
             "items": [{"label": f"{widget.get('title') or source_key}: {display_text}", "color": status_color, "tooltip": subtitle}],
         }
-    if style == "bar":
+    if style in ("bar", "bar_gauge"):
         return {"kind": "bars", "max_val": max((b["value"] for b in bar_items), default=max_val) or max_val, "items": bar_items}
+    if style == "pie":
+        return {"kind": "pie", "items": bar_items, "subtitle": subtitle}
+    if style in ("histogram", "heatmap"):
+        return {"kind": style, "values": series_vals, "labels": series_labels, "unit": unit, "color": status_color, "bins": 8, "subtitle": subtitle}
     if style == "line":
         if not series_labels and value is not None:
             series_labels = [datetime.now().astimezone().strftime("%H:%M")]
@@ -949,13 +1774,38 @@ def _build_widget_render_data(
     client_machines: list[dict[str, Any]],
     client_snmp: list[dict[str, Any]],
     db_path,
+    *,
+    telemetry_conn=None,
+    query_cache=None,
 ) -> dict[str, Any]:
     wtype = widget["type"]
     by_mid = {int(m["machine_id"]): m for m in client_machines}
     target = by_mid.get(widget.get("machine_id")) if widget.get("machine_id") else (client_machines[0] if client_machines else None)
 
+    if wtype in ("snmp_status_target", "snmp_interfaces_table"):
+        snmp = next((s for s in client_snmp if str(s.get("target_name", "")).casefold() == str(widget.get("snmp_target_name") or "").casefold()), None)
+        if not snmp:
+            return {"kind": "lights", "empty_text": "Selecione um alvo SNMP com coleta ativa.", "items": []}
+        if wtype == "snmp_status_target":
+            status = str(snmp.get("status") or "UNKNOWN").upper()
+            return {"kind": "lights", "items": [{"label": f"{snmp['target_name']} · {status}", "color": STATUS_META.get(status, ("", "#94A3B8", ""))[1], "tooltip": f"{snmp.get('target_host','')} · Interfaces UP {snmp.get('interfaces_up',0)} / DOWN {snmp.get('interfaces_down',0)} · Uptime {_format_uptime(snmp.get('sys_uptime_seconds',0))}"}]}
+        try:
+            ifaces = json.loads(snmp.get("interfaces_json") or "[]")
+        except (TypeError, ValueError):
+            ifaces = []
+        since = (datetime.now(timezone.utc) - timedelta(hours=int(widget.get("window_hours") or 24))).strftime("%Y-%m-%dT%H:%M:%SZ")
+        history = _dashboard_telemetry_rows(
+            db_path,
+            "SELECT collected_at,interfaces_json FROM snmp_samples WHERE collector_machine_id=%s AND target_name=%s AND collected_at>=%s ORDER BY collected_at DESC LIMIT 240",
+            (int(snmp.get("collector_machine_id") or 0), snmp["target_name"], since), telemetry_conn=telemetry_conn, query_cache=query_cache,
+        )
+        history = list(reversed(list(history)))
+        rate_rows = _build_snmp_interface_rate_table(ifaces, history)
+        rows = [{"cells": [i.get("name") or i.get("index"), {"text": str(i.get("oper_status") or "unknown").upper(), "status": "OK" if str(i.get("oper_status")).lower() == "up" else "CRIT"}, i.get("speed_mbps") or "—", f"{float(i['RX (MB/s)']):.4f}" if i.get("RX (MB/s)") is not None else "aguardando coleta", f"{float(i['TX (MB/s)']):.4f}" if i.get("TX (MB/s)") is not None else "aguardando coleta"]} for i in rate_rows]
+        return {"kind": "table", "columns": ["Interface", "Estado", "Velocidade (Mbps)", "RX (MB/s)", "TX (MB/s)"], "rows": rows, "max_rows": 200}
+
     if wtype == "custom_metric":
-        return _build_custom_metric_render_data(widget, target, client_snmp, db_path)
+        return _build_custom_metric_render_data(widget, target, client_snmp, db_path, telemetry_conn=telemetry_conn, query_cache=query_cache)
 
     if wtype == "traffic_light_client":
         tl_items = []
@@ -993,12 +1843,97 @@ def _build_widget_render_data(
             ],
         }
 
+    if wtype == "status_table_client":
+        rows = []
+        for m in client_machines:
+            status = str(m.get("effective_status") or "PENDING").upper()
+            if status == "OFFLINE":
+                status = "CRIT"
+            rows.append({"cells": [m.get("machine_name") or "-", {"text": status, "status": status}, "Agente de monitoração"]})
+        for s in client_snmp:
+            status = str(s.get("status") or "UNKNOWN").upper()
+            if status == "OFFLINE":
+                status = "CRIT"
+            rows.append({"cells": [s.get("target_name") or s.get("target_host") or "-", {"text": status, "status": status}, "SNMP via coletor"]})
+        return {"kind": "table", "columns": ["Host / dispositivo", "Status", "Coleta"], "rows": rows, "max_rows": 200}
+
+    if wtype == "status_distribution_client":
+        counts = {"OK": 0, "WARN": 0, "CRIT": 0, "UNKNOWN": 0}
+        for item in client_machines:
+            status = str(item.get("effective_status") or "UNKNOWN").upper()
+            status = "CRIT" if status == "OFFLINE" else status
+            counts[status if status in counts else "UNKNOWN"] += 1
+        for item in client_snmp:
+            status = str(item.get("status") or "UNKNOWN").upper()
+            status = "CRIT" if status == "OFFLINE" else status
+            counts[status if status in counts else "UNKNOWN"] += 1
+        colors = {"OK": "#22C55E", "WARN": "#F59E0B", "CRIT": "#EF4444", "UNKNOWN": "#94A3B8"}
+        return {"kind": "pie", "items": [{"label": status, "value": count, "display": str(count), "color": colors[status]} for status, count in counts.items() if count]}
+
     if not target:
         return {"kind": "lights", "empty_text": "Selecione uma máquina com agente ativo.", "items": []}
 
     latest = target.get("latest")
     thresholds = normalize_thresholds(target.get("thresholds_json"))
     mid = int(target["machine_id"])
+
+    if wtype in ("state_history_machine", "security_logs_machine"):
+        hours = int(widget.get("window_hours") or 24)
+        since_iso = (datetime.now(timezone.utc) - timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        if wtype == "state_history_machine":
+            events = _dashboard_telemetry_rows(
+                db_path,
+                "SELECT previous_status, new_status, summary, created_at FROM telemetry_events WHERE machine_id=%s AND created_at>=%s ORDER BY created_at ASC LIMIT 120",
+                (mid, since_iso), telemetry_conn=telemetry_conn, query_cache=query_cache,
+            )
+            now_dt = datetime.now(timezone.utc)
+            period_start = now_dt - timedelta(hours=hours)
+            parsed = []
+            for event in events:
+                try:
+                    when = datetime.fromisoformat(str(event["created_at"]).replace("Z", "+00:00"))
+                    if when.tzinfo is None:
+                        when = when.replace(tzinfo=timezone.utc)
+                except (TypeError, ValueError):
+                    continue
+                parsed.append((event, when))
+            states = []
+            if parsed:
+                first_event, first_at = parsed[0]
+                previous = str(first_event["previous_status"] or "").upper()
+                if previous and first_at > period_start:
+                    seconds = max(1.0, (first_at - period_start).total_seconds())
+                    states.append({"status": previous, "at": _format_local_time_label(period_start.isoformat(), hours), "duration_sec": seconds, "summary": "Estado anterior ao primeiro evento do período"})
+                for idx, (event, when) in enumerate(parsed):
+                    next_at = parsed[idx + 1][1] if idx + 1 < len(parsed) else now_dt
+                    seconds = max(1.0, (next_at - when).total_seconds())
+                    minutes = max(1, round(seconds / 60))
+                    duration = f"{minutes} min" if minutes < 60 else f"{minutes // 60} h {minutes % 60} min"
+                    states.append({"status": str(event["new_status"] or "UNKNOWN").upper(), "at": _format_local_time_label(event["created_at"], hours), "duration_sec": seconds, "duration": duration, "summary": str(event["summary"] or "")[:160]})
+            if not states:
+                cur = str(target.get("effective_status") or "UNKNOWN").upper()
+                states = [{"status": "CRIT" if cur == "OFFLINE" else cur, "at": "Agora", "duration_sec": 1, "summary": "Sem mudança de estado registrada no período; estado atual exibido."}]
+            return {"kind": "timeline", "items": [{"label": target.get("machine_name") or "Máquina", "states": states}]}
+        events = _dashboard_telemetry_rows(
+            db_path,
+            "SELECT status, summary, created_at, acknowledgement FROM security_alert_events WHERE machine_id=%s AND created_at>=%s ORDER BY created_at DESC LIMIT 100",
+            (mid, since_iso), telemetry_conn=telemetry_conn, query_cache=query_cache,
+        )
+        return {"kind": "logs", "rows": [{"status": str(e["status"] or "UNKNOWN").upper(), "summary": ("Reconhecido · " if e["acknowledgement"] else "") + str(e["summary"] or "Evento de segurança"), "at": _format_local_time_label(e["created_at"], hours)} for e in events]}
+
+    if wtype == "availability_machine":
+        # Availability is independent of service/CPU health: a reachable host is
+        # OK even if its health score is WARN/CRIT; missing/stale contact is CRIT.
+        effective = str(target.get("effective_status") or "PENDING").upper()
+        online = effective in ("OK", "WARN", "CRIT")
+        return {
+            "kind": "kpi",
+            "value": "OK" if online else "CRIT",
+            "display": "OK · ONLINE" if online else "CRIT · OFFLINE",
+            "color": "#22C55E" if online else "#EF4444",
+            "badge": "Online" if online else "Offline",
+            "subtitle": f"{target['machine_name']} · conectividade do agente",
+        }
 
     if wtype == "traffic_light_machine":
         tl_res = _resolve_machine_traffic_light(target, client_snmp, db_path)
@@ -1054,7 +1989,7 @@ def _build_widget_render_data(
             "max_val": 100,
             "items": [
                 {
-                    "label": str(d.get("mountpoint") or d.get("device") or "?"),
+                    "label": str(d.get("mountpoint") or d.get("device") or "%s"),
                     "value": round(float(d.get("percent") or 0), 1),
                     "display": f"{float(d.get('percent') or 0):.1f}%",
                     "color": "#EF4444" if float(d.get("percent") or 0) >= thresholds["disk_crit"] else "#F59E0B" if float(d.get("percent") or 0) >= thresholds["disk_warn"] else "#22C55E",
@@ -1070,7 +2005,7 @@ def _build_widget_render_data(
             "max_val": max((_proc_mem_pct(p) for p in top_mem), default=10.0) or 10.0,
             "items": [
                 {
-                    "label": f"{p.get('name', '?')} ({p.get('pid', '')})",
+                    "label": f"{p.get('name', '%s')} ({p.get('pid', '')})",
                     "value": _proc_mem_pct(p),
                     "display": f"{_proc_mem_pct(p):.1f}% ({_format_bytes(p.get('rss_bytes', 0))})" if p.get("rss_bytes") else f"{_proc_mem_pct(p):.1f}%",
                     "color": "#A78BFA",
@@ -1084,31 +2019,65 @@ def _build_widget_render_data(
         svcs = payload.get("services") or []
         svc_map = {str(s.get("name", "")).casefold(): s for s in svcs if isinstance(s, dict)}
         chosen = monitored or [str(s.get("name", "")) for s in svcs[:12] if s.get("name")]
+        def service_status(raw: Any) -> str:
+            text = str(raw or "").strip().casefold()
+            if text in ("running", "active", "ok", "healthy", "up"):
+                return "OK"
+            if text in ("warn", "warning", "degraded", "starting", "pending"):
+                return "WARN"
+            if text in ("critical", "crit", "failed", "stopped", "down", "inactive", "error"):
+                return "CRIT"
+            return "UNKNOWN"
         return {
             "kind": "lights",
             "empty_text": "Nenhum serviço reportado.",
             "items": [
                 {
-                    "label": f"{name}: {(svc_map.get(name.casefold()) or {}).get('status', 'ausente')}",
-                    "color": "#22C55E" if str((svc_map.get(name.casefold()) or {}).get("status", "")).lower() in ("running", "active", "ok") else "#EF4444",
+                    "label": f"{name}: {service_status((svc_map.get(name.casefold()) or {}).get('status'))}",
+                    "color": STATUS_META.get(service_status((svc_map.get(name.casefold()) or {}).get("status")), ("", "#94A3B8", ""))[1],
                     "tooltip": target["machine_name"],
                 }
                 for name in chosen
             ],
         }
 
+    if wtype == "table_services_status":
+        monitored = json.loads(target.get("monitored_services_json") or "[]")
+        svcs = payload.get("services") or []
+        svc_map = {str(s.get("name", "")).casefold(): s for s in svcs if isinstance(s, dict)}
+        chosen = monitored or [str(s.get("name", "")) for s in svcs[:100] if s.get("name")]
+        rows = []
+        for name in chosen:
+            svc = svc_map.get(str(name).casefold())
+            raw = (svc or {}).get("status")
+            raw_norm = str(raw or "").strip().casefold()
+            status = "OK" if raw_norm in ("running", "active", "ok", "healthy", "up") else "WARN" if raw_norm in ("warn", "warning", "degraded", "starting", "pending") else "CRIT" if raw_norm in ("critical", "crit", "failed", "stopped", "down", "inactive", "error") else "UNKNOWN"
+            rows.append({"cells": [str(name), {"text": status, "status": status}, str(raw or "Não reportado")]})
+        return {"kind": "table", "columns": ["Serviço", "Status", "Valor reportado"], "rows": rows}
+
     # Séries temporais
     hours = int(widget.get("window_hours") or 24)
     since_iso = (datetime.now(timezone.utc) - timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    with open_telemetry_db(db_path) as tconn:
-        samples = [
-            dict(r)
-            for r in tconn.execute(
-                "SELECT * FROM telemetry_samples WHERE machine_id=? AND collected_at>=? ORDER BY collected_at ASC LIMIT 240",
-                (mid, since_iso),
-            ).fetchall()
-        ]
+    samples = [
+        dict(r)
+        for r in _dashboard_telemetry_rows(
+            db_path,
+            "SELECT collected_at,cpu_percent,ram_percent,disk_max_percent,tcp_established,tcp_listen,tcp_time_wait,tcp_close_wait,net_rx_bps,net_tx_bps FROM telemetry_samples WHERE machine_id=%s AND collected_at>=%s ORDER BY collected_at DESC LIMIT 240",
+            (mid, since_iso), telemetry_conn=telemetry_conn, query_cache=query_cache,
+        )
+    ]
+    samples.reverse()
     labels = [_format_local_time_label(s["collected_at"], hours) for s in samples]
+    if wtype == "xy_cpu_ram_machine":
+        return {
+            "kind": "scatter",
+            "x_title": "CPU (%)",
+            "y_title": "RAM (%)",
+            "points": [
+                {"x": float(s.get("cpu_percent") or 0), "y": float(s.get("ram_percent") or 0), "label": labels[idx]}
+                for idx, s in enumerate(samples)
+            ],
+        }
     if wtype == "line_resources":
         crit_d = resolve_critical_disk(latest, target.get("monitoring_rules_json"))
         return {
@@ -1154,6 +2123,10 @@ def _resolve_nagvis_markers_render(
     markers: list[dict[str, Any]],
     client_machines: list[dict[str, Any]],
     client_snmp: list[dict[str, Any]],
+    db_path=None,
+    *,
+    telemetry_conn=None,
+    query_cache=None,
 ) -> list[dict[str, Any]]:
     by_mid = {int(m["machine_id"]): m for m in client_machines}
     by_snmp = {str(s["target_name"]).casefold(): s for s in client_snmp}
@@ -1195,9 +2168,59 @@ def _resolve_nagvis_markers_render(
                 status = snmp["status"]
                 metric_short = f"UP {snmp['interfaces_up']} / DN {snmp['interfaces_down']}"
                 tooltip = f"{snmp['target_name']} ({snmp['target_host']}) · {status} · Uptime {_format_uptime(snmp['sys_uptime_seconds'])}"
+        elif m["kind"] == "item":
+            catalog = discover_client_monitoring_items(client_machines, client_snmp)
+            item = next((it for it in catalog if it.get("source_kind") == m.get("source_kind") and it.get("source_key") == m.get("source_key") and str(it.get("snmp_target_name") or "").casefold() == str(m.get("snmp_target_name") or "").casefold() and (not m.get("machine_id") or int(it.get("machine_id") or 0) == int(m["machine_id"]))), None)
+            if item:
+                shown = item.get("current_display") or "sem valor"
+                val = item.get("current_value")
+                status = "OK"
+                if item.get("source_kind") in ("service", "local_plugin"):
+                    text = str(shown).upper()
+                    status = "OK" if text.startswith("RUNNING") or text.startswith("ACTIVE") or text.startswith("OK") else ("WARN" if "WARN" in text else "CRIT")
+                elif item.get("source_kind") == "snmp_metric" and item.get("source_key") == "status":
+                    status = str(shown).upper()
+                elif item.get("source_kind") in ("snmp_interface",) and "|status" in str(item.get("source_key")):
+                    status = "OK" if str(shown).upper().startswith("UP") else "CRIT"
+                metric_short = str(shown)[:42]
+                tooltip = f"{m['label']} · {item.get('item_name')}: {shown}"
+                if item.get("source_kind") in ("net_interface_traffic", "snmp_interface_traffic") and db_path:
+                    target = by_mid.get(item.get("machine_id"))
+                    data = _build_custom_metric_render_data({"source_kind": item["source_kind"], "source_key": item["source_key"], "snmp_target_name": item.get("snmp_target_name"), "window_hours": 24, "chart_style": "line"}, target, client_snmp, db_path, telemetry_conn=telemetry_conn, query_cache=query_cache)
+                    series = data.get("series") or []
+                    rx = (series[0].get("values") or [])[-1] if len(series) > 0 and series[0].get("values") else None
+                    tx = (series[1].get("values") or [])[-1] if len(series) > 1 and series[1].get("values") else None
+                    if rx is not None and tx is not None:
+                        # Convert the helper's displayed rate unit back to decimal MB/s.
+                        unit_name = str(series[0].get("name") or "")
+                        factor = {"B/s": 1e-6, "KB/s": 1e-3, "MB/s": 1, "GB/s": 1e3}.get(unit_name.split("(")[-1].rstrip(")"), 1e-6)
+                        rx_mb, tx_mb = float(rx) * factor, float(tx) * factor
+                        metric_short = f"RX {rx_mb:.3f} · TX {tx_mb:.3f} MB/s"
+                        tooltip = f"{m['label']} · {item.get('item_name')} · RX {rx_mb:.3f} MB/s · TX {tx_mb:.3f} MB/s (delta dos contadores)"
         color = STATUS_META.get(status, ("", "#94A3B8", ""))[1]
         resolved.append({**m, "status": status, "color": color, "metric_short": metric_short, "tooltip": tooltip})
     return resolved
+
+
+class _DashboardFragmentStreamlitProxy:
+    """Route dashboard edits and nested-fragment actions to the dashboard region."""
+
+    def __init__(self, streamlit_module):
+        self._streamlit_module = streamlit_module
+
+    def __getattr__(self, name):
+        return getattr(self._streamlit_module, name)
+
+    def rerun(self, scope="fragment"):
+        return self._streamlit_module.rerun(scope=scope)
+
+
+def _render_custom_dashboards_fragment(st, *args, **kwargs):
+    @st.fragment(key="monitoring_custom_dashboards")
+    def _dashboard_region():
+        _render_custom_dashboards_tab(st, *args, **kwargs)
+
+    _dashboard_region()
 
 
 def _render_custom_dashboards_tab(
@@ -1217,12 +2240,14 @@ def _render_custom_dashboards_tab(
     allowed_client_ids: set[int] | None = None,
     fullscreen_mode: bool = False,
 ) -> None:
+    if not fullscreen_mode and not isinstance(st, _DashboardFragmentStreamlitProxy):
+        st = _DashboardFragmentStreamlitProxy(st)
     if not clients:
         st.info("Nenhum cliente acessível para configurar dashboards.")
         return
 
-    client_choices = {f"{company_label(c)} (#{c['id']})": int(c["id"]) for c in clients}
-    client_label_by_id = {cid: lbl for lbl, cid in client_choices.items()}
+    client_choices = client_selector_options(clients)
+    client_label_by_id = {int(c["id"]): str(company_label(c)) for c in clients}
 
     if fullscreen_mode:
         fs_cid = st.session_state.get("dash_fullscreen_client_id")
@@ -1230,15 +2255,15 @@ def _render_custom_dashboards_tab(
             client_id = int(fs_cid)
             selected_client_label = client_label_by_id[client_id]
         else:
-            selected_client_label = next(iter(client_choices))
-            client_id = client_choices[selected_client_label]
+            selected_client_label = client_label_by_id[next(iter(client_label_by_id))]
+            client_id = next(iter(client_label_by_id))
         rotation_active = bool(st.session_state.get("dash_fullscreen_rotation", False))
         rotation_interval = int(st.session_state.get("dash_fullscreen_rot_sec", 30))
         dash_refresh_label = str(st.session_state.get("dash_fullscreen_refresh_label", DEFAULT_PANEL_REFRESH_LABEL))
         _fs_sec = PANEL_REFRESH_OPTIONS.get(dash_refresh_label, 60)
         dash_refresh_delta = timedelta(seconds=int(_fs_sec)) if _fs_sec else None
     else:
-        top1, top2, top3, top4, top5 = st.columns([2.0, 1.2, 1.1, 1.3, 1.0])
+        top1, top2, top3, top4, top5 = st.columns([2.0, 1.2, 1.1, 1.3, 1.0], vertical_alignment="bottom")
         selected_client_label = top1.selectbox("Cliente do Dashboard", list(client_choices), key="dash_selected_client")
         client_id = client_choices[selected_client_label]
 
@@ -1249,8 +2274,24 @@ def _render_custom_dashboards_tab(
         pages = list_client_dashboards(conn, client_id)
 
     can_edit = bool(can_edit_monitoring or is_admin_user)
+
+    def _exit_dashboard_fullscreen() -> None:
+        """Restore the route and rerun the page fragment containing monitoring.
+
+        A full-app rerun refreshes the shell outside ``main_page_content`` but
+        can leave that fragment's old body mounted, producing a blank/home
+        content area while the sidebar still selects Monitoração.
+        """
+        return_page = st.session_state.get("dash_fullscreen_return_page")
+        if return_page:
+            st.session_state["current_page"] = return_page
+        st.session_state["dash_fullscreen_active"] = False
+        st.session_state["dash_fullscreen_trigger_js"] = "exit"
+        st.rerun(scope="fragment")
+
     if not fullscreen_mode:
-        rotation_active = top2.toggle("Visualização rotativa", value=False, key=f"dash_rot_active_{client_id}")
+        top2.markdown("<div style='height:27px;font-size:0.875rem;line-height:1.5rem'>Visualização rotativa</div>", unsafe_allow_html=True)
+        rotation_active = top2.toggle("Ativar visualização rotativa", value=False, key=f"dash_rot_active_{client_id}", label_visibility="collapsed")
         default_rot = int(pages[0]["rotation_seconds"]) if pages else 30
         rot_idx = ROTATION_OPTIONS.index(default_rot) if default_rot in ROTATION_OPTIONS else 2
         rotation_interval = top3.selectbox(
@@ -1260,7 +2301,7 @@ def _render_custom_dashboards_tab(
             key=f"dash_rot_sec_{client_id}",
         )
         dash_refresh_label, dash_refresh_delta = _select_panel_refresh_delta(top4, key=f"dash_refresh_interval_{client_id}")
-        top5.markdown("<div style='height:27px'></div>", unsafe_allow_html=True)
+        top5.markdown("<div aria-hidden='true' style='height:27px'></div>", unsafe_allow_html=True)
         if top5.button(
             "Tela cheia",
             key=f"dash_enter_fs_top_{client_id}",
@@ -1270,37 +2311,15 @@ def _render_custom_dashboards_tab(
             help="Abrir este painel ou a visualização rotativa em tela cheia",
         ):
             st.session_state["dash_fullscreen_active"] = True
+            st.session_state["dash_fullscreen_kind"] = "custom_dashboard"
+            st.session_state["dash_fullscreen_return_page"] = st.session_state.get("current_page", "Monitoração")
+            st.session_state["dash_fullscreen_return_tab"] = st.session_state.get("monitoring_main_tabs", "Dashboards Personalizados")
             st.session_state["dash_fullscreen_client_id"] = client_id
             st.session_state["dash_fullscreen_rotation"] = bool(rotation_active)
             st.session_state["dash_fullscreen_rot_sec"] = int(rotation_interval)
             st.session_state["dash_fullscreen_refresh_label"] = dash_refresh_label
             st.session_state["dash_fullscreen_trigger_js"] = "enter"
-            st.rerun()
-
-    if fullscreen_mode:
-        fs_bar1, fs_bar2, fs_bar3 = st.columns([3.4, 1.3, 1.3])
-        mode_badge = (
-            f"Visualização rotativa ({rotation_interval}s)"
-            if rotation_active
-            else f"Painel único · Atualização: {dash_refresh_label}"
-        )
-        fs_bar1.markdown(
-            f"<div style='display:flex;align-items:center;gap:10px;padding:4px 0;'>"
-            f"<span style='font-size:15px;font-weight:700;color:{palette['text']};'>{html.escape(selected_client_label)}</span>"
-            f"<span style='font-size:12px;padding:3px 9px;border-radius:999px;background:{palette['surface']};"
-            f"border:1px solid {palette['border']};color:{palette['muted']};'>{html.escape(mode_badge)}</span>"
-            f"</div>",
-            unsafe_allow_html=True,
-        )
-        if len(pages) > 1:
-            toggle_rot_label = "Pausar rotação" if rotation_active else "Iniciar rotação"
-            if fs_bar2.button(toggle_rot_label, key=f"dash_fs_toggle_rot_{client_id}", width="stretch"):
-                st.session_state["dash_fullscreen_rotation"] = not rotation_active
-                st.rerun()
-        if fs_bar3.button("Sair da tela cheia", key=f"dash_exit_fs_{client_id}", type="primary", width="stretch"):
-            st.session_state["dash_fullscreen_active"] = False
-            st.session_state["dash_fullscreen_trigger_js"] = "exit"
-            st.rerun()
+            st.rerun(scope="app")
 
     if can_edit and not fullscreen_mode:
         with st.expander("Criar nova página de dashboard para este cliente", expanded=not pages):
@@ -1334,7 +2353,7 @@ def _render_custom_dashboards_tab(
                         st.rerun()
 
     if not pages:
-        st.info("Este cliente ainda não possui páginas de dashboard. Crie uma acima (Grade ou Mapa).")
+        st.info("Este cliente ainda não possui páginas de dashboard. Consulte um administrador para configurá-las." if not can_edit else "Este cliente ainda não possui páginas de dashboard. Crie uma acima (Grade ou Mapa).")
         return
 
     # Visualização rotativa automática via st.fragment
@@ -1346,25 +2365,62 @@ def _render_custom_dashboards_tab(
 
         @st.fragment(run_every=timedelta(seconds=int(rotation_interval)))
         def _rotating_viewer():
-            live_enriched, live_snmp = _load_enriched_monitoring_data(db_ctx, db_path, allowed_client_ids)
+            live_enriched, live_snmp = _load_enriched_monitoring_data(db_ctx, db_path, allowed_client_ids, get_fernet)
             live_cm = [m for m in live_enriched if int(m["client_id"]) == client_id]
             live_cs = [s for s in live_snmp if int(s["client_id"]) == client_id]
             idx = int(st.session_state.get(rot_key, 0)) % len(rot_pages)
             active_page = rot_pages[idx]
             st.session_state[rot_key] = (idx + 1) % len(rot_pages)
-            st.info(
-                f"Modo rotativo ativo ({rotation_interval}s) · Página {idx + 1} de {len(rot_pages)}: "
-                f"**{active_page['name']}** · Atualizado às {datetime.now().astimezone().strftime('%H:%M:%S')}"
-            )
+            if fullscreen_mode:
+                fs_controls = st.container(key="dash_fullscreen_controls")
+                fs_cols = fs_controls.columns([0.9, 1.35, 1.65, 1.0, 1.05, 1.3, 1.25])
+                fs_cols[0].markdown("**Synapse Admin**")
+                fs_cols[1].markdown(f"**Cliente:** {html.escape(selected_client_label)}")
+                fs_cols[2].markdown(f"**Painel:** {html.escape(str(active_page['name']))} · {idx + 1}/{len(rot_pages)}")
+                saved_aspect = str(active_page.get("fullscreen_aspect_ratio") or "16:9")
+                if saved_aspect not in FULLSCREEN_ASPECT_RATIOS:
+                    saved_aspect = "16:9"
+                aspect_key = f"dash_fullscreen_aspect_ratio_{int(active_page['id'])}"
+                if can_edit:
+                    fs_aspect = fs_cols[3].selectbox(
+                        "Formato de tela", list(FULLSCREEN_ASPECT_RATIOS),
+                        index=list(FULLSCREEN_ASPECT_RATIOS).index(saved_aspect),
+                        key=aspect_key, label_visibility="collapsed",
+                        help="A proporção é salva somente neste painel. Full usa toda a largura e altura disponíveis da janela.",
+                    )
+                    if fs_aspect != saved_aspect:
+                        with db_ctx() as conn:
+                            update_client_dashboard(conn, int(active_page["id"]), fullscreen_aspect_ratio=fs_aspect)
+                        active_page["fullscreen_aspect_ratio"] = fs_aspect
+                        st.toast(f"Formato {fs_aspect} salvo para este painel.")
+                else:
+                    fs_aspect = saved_aspect
+                    fs_cols[3].markdown(f"**{html.escape(saved_aspect)}**")
+                fs_cols[4].markdown(f"**Atualização:** {html.escape(dash_refresh_label)}")
+                if fs_cols[5].button("Pausar Rotação", key=f"dash_fs_pause_{client_id}", width="stretch"):
+                    st.session_state["dash_fullscreen_rotation"] = False
+                    st.rerun()
+                fs_cols[6].button(
+                    "Sair da tela cheia", key=f"dash_exit_rot_{client_id}", type="primary",
+                    width="stretch", on_click=_exit_dashboard_fullscreen,
+                )
+            else:
+                st.caption(f"Modo rotativo ({rotation_interval}s) · Página {idx + 1}/{len(rot_pages)}: {active_page['name']} · Atualizado em {format_server_datetime(server_now())}")
             if active_page["dashboard_type"] == "grid":
                 layout_items = normalize_dashboard_layout(active_page["layout_json"])
-                widgets_payload = [
-                    {**w, "data": _build_widget_render_data(w, live_cm, live_cs, db_path)}
-                    for w in layout_items
-                ]
+                with open_telemetry_db(db_path) as telemetry_conn:
+                    query_cache = {}
+                    widgets_payload = [
+                        {**w, "data": _build_widget_render_data(
+                            w, live_cm, live_cs, db_path,
+                            telemetry_conn=telemetry_conn, query_cache=query_cache,
+                        )}
+                        for w in layout_items
+                    ]
                 get_grafana_grid_component()(
-                    data={"editable": False, "palette": palette, "widgets": widgets_payload},
+                    data={"editable": False, "palette": palette, "widgets": widgets_payload, "fullscreen": fullscreen_mode, "fullscreen_full": bool(fullscreen_mode and fs_aspect == "Full"), "fullscreen_aspect_ratio": FULLSCREEN_ASPECT_RATIOS.get(fs_aspect, 16 / 9) if fullscreen_mode else 16 / 9},
                     key=f"rot_grid_{active_page['id']}_{idx}_{'fs' if fullscreen_mode else 'norm'}",
+                    height="stretch" if fullscreen_mode else "content",
                 )
             else:
                 bg_url = (
@@ -1372,14 +2428,20 @@ def _render_custom_dashboards_tab(
                     if active_page.get("background_image_b64") and active_page.get("background_image_mime")
                     else ""
                 )
-                markers_res = _resolve_nagvis_markers_render(
-                    normalize_nagvis_markers(active_page["markers_json"]),
-                    live_cm,
-                    live_cs,
-                )
+                with open_telemetry_db(db_path) as telemetry_conn:
+                    query_cache = {}
+                    markers_res = _resolve_nagvis_markers_render(
+                        normalize_nagvis_markers(active_page["markers_json"]),
+                        live_cm,
+                        live_cs,
+                        db_path,
+                        telemetry_conn=telemetry_conn,
+                        query_cache=query_cache,
+                    )
                 get_nagvis_map_component()(
-                    data={"editable": False, "palette": palette, "bg_data_url": bg_url, "markers": markers_res},
+                    data={"editable": False, "palette": palette, "bg_data_url": bg_url, "markers": markers_res, "map_id": active_page["id"], "fullscreen": fullscreen_mode, "fullscreen_full": bool(fullscreen_mode and fs_aspect == "Full"), "fullscreen_aspect_ratio": FULLSCREEN_ASPECT_RATIOS.get(fs_aspect, 16 / 9) if fullscreen_mode else 16 / 9},
                     key=f"rot_nv_{active_page['id']}_{idx}_{'fs' if fullscreen_mode else 'norm'}",
+                    height="stretch" if fullscreen_mode else "content",
                 )
 
         _rotating_viewer()
@@ -1397,26 +2459,215 @@ def _render_custom_dashboards_tab(
         active_page = pages[default_p_idx]
         did = int(active_page["id"])
         edit_mode = False
-        st.markdown(f"**{active_page['name']}**")
+        fs_controls = st.container(key="dash_fullscreen_controls")
+        fs_cols = fs_controls.columns([0.9, 1.35, 1.65, 1.0, 1.05, 1.3, 1.25])
+        fs_cols[0].markdown("**Synapse Admin**")
+        fs_cols[1].markdown(f"**Cliente:** {html.escape(selected_client_label)}")
+        fs_cols[2].markdown(f"**Painel:** {html.escape(str(active_page['name']))}")
+        saved_aspect = str(active_page.get("fullscreen_aspect_ratio") or "16:9")
+        if saved_aspect not in FULLSCREEN_ASPECT_RATIOS:
+            saved_aspect = "16:9"
+        aspect_key = f"dash_fullscreen_aspect_ratio_{did}"
+        if can_edit:
+            fs_aspect = fs_cols[3].selectbox(
+                "Formato de tela", list(FULLSCREEN_ASPECT_RATIOS),
+                index=list(FULLSCREEN_ASPECT_RATIOS).index(saved_aspect),
+                key=aspect_key, label_visibility="collapsed",
+                help="A proporção é salva somente neste painel. Full usa toda a largura e altura disponíveis da janela.",
+            )
+            if fs_aspect != saved_aspect:
+                with db_ctx() as conn:
+                    update_client_dashboard(conn, did, fullscreen_aspect_ratio=fs_aspect)
+                active_page["fullscreen_aspect_ratio"] = fs_aspect
+                st.toast(f"Formato {fs_aspect} salvo para este painel.")
+        else:
+            fs_aspect = saved_aspect
+            fs_cols[3].markdown(f"**{html.escape(saved_aspect)}**")
+        fs_cols[4].markdown(f"**Atualização:** {html.escape(dash_refresh_label)}")
+        if fs_cols[5].button("Iniciar Rotação", key=f"dash_fs_start_{client_id}", disabled=len(pages) < 2, width="stretch"):
+            st.session_state["dash_fullscreen_rotation"] = True
+            st.rerun()
+        fs_cols[6].button(
+            "Sair da tela cheia", key=f"dash_exit_single_{client_id}", type="primary",
+            width="stretch", on_click=_exit_dashboard_fullscreen,
+        )
     else:
-        sel_col, edit_col, fs_col = st.columns([3.0, 1.3, 1.0])
+        sel_col, edit_col, fs_col = st.columns([3.0, 1.3, 1.0], vertical_alignment="bottom")
         selected_page_label = sel_col.selectbox("Página do dashboard", p_labels, index=default_p_idx, key=f"dash_page_sel_{client_id}")
         active_page = page_map[selected_page_label]
         did = int(active_page["id"])
         st.session_state[f"dash_active_page_{client_id}"] = did
-        edit_mode = edit_col.toggle("Editar layout / itens", value=False, key=f"dash_edit_mode_{did}") if can_edit else False
+        edit_key = f"dash_edit_mode_{did}"
+        if st.session_state.pop(f"dash_force_exit_{did}", False):
+            st.session_state[edit_key] = False
+        edit_col.markdown("<div style='height:27px;font-size:0.875rem;line-height:1.5rem'>Modo de edição</div>", unsafe_allow_html=True)
+        edit_mode = edit_col.toggle("Ativar edição do layout e itens", value=False, key=edit_key, label_visibility="collapsed") if can_edit else False
         fs_col.markdown("<div style='height:27px'></div>", unsafe_allow_html=True)
         if fs_col.button("Painel em tela cheia", key=f"dash_enter_fs_single_{did}", width="stretch"):
             st.session_state["dash_fullscreen_active"] = True
+            st.session_state["dash_fullscreen_return_page"] = st.session_state.get("current_page", "Monitoração")
+            st.session_state["dash_fullscreen_return_tab"] = st.session_state.get("monitoring_main_tabs", "Dashboards Personalizados")
             st.session_state["dash_fullscreen_client_id"] = client_id
             st.session_state["dash_fullscreen_rotation"] = False
             st.session_state["dash_fullscreen_rot_sec"] = int(rotation_interval)
             st.session_state["dash_fullscreen_refresh_label"] = dash_refresh_label
             st.session_state["dash_fullscreen_trigger_js"] = "enter"
+            st.rerun(scope="app")
+
+        token_key = f"dash_edit_token_{did}"
+        draft_key = f"dash_edit_draft_{did}"
+        previous_lock_did = st.session_state.get("dash_active_edit_lock")
+        if previous_lock_did and int(previous_lock_did) != did:
+            previous_token_key = f"dash_edit_token_{int(previous_lock_did)}"
+            previous_draft_key = f"dash_edit_draft_{int(previous_lock_did)}"
+            previous_token = st.session_state.get(previous_token_key)
+            if previous_token:
+                with db_ctx() as conn:
+                    release_client_dashboard_edit_lock(conn, int(previous_lock_did), previous_token, discard_draft=True)
+            st.session_state.pop(previous_token_key, None)
+            st.session_state.pop(previous_draft_key, None)
+            st.session_state.pop("dash_active_edit_lock", None)
+        elif st.session_state.get(token_key) and not edit_mode:
+            with db_ctx() as conn:
+                release_client_dashboard_edit_lock(conn, did, st.session_state[token_key], discard_draft=True)
+            st.session_state.pop(token_key, None)
+            st.session_state.pop(draft_key, None)
+            st.session_state.pop("dash_active_edit_lock", None)
+        if edit_mode:
+            edit_token = st.session_state.get(token_key) or secrets.token_urlsafe(32)
+            st.session_state[token_key] = edit_token
+            lock_acquired = False
+            current_lock = None
+            fresh_page = None
+            loaded_draft = None
+            with db_ctx() as conn:
+                lock_acquired = acquire_client_dashboard_edit_lock(conn, did, edit_token, str(user.get("username") or "usuário"))
+                current_lock = get_client_dashboard_edit_lock(conn, did)
+                if lock_acquired:
+                    fresh_page = next((p for p in list_client_dashboards(conn, client_id) if int(p["id"]) == did), None)
+                    if fresh_page:
+                        loaded_draft = load_client_dashboard_draft(conn, did, edit_token)
+            if not lock_acquired or not fresh_page:
+                if lock_acquired:
+                    with db_ctx() as conn:
+                        release_client_dashboard_edit_lock(conn, did, edit_token, discard_draft=True)
+                st.session_state.pop(token_key, None)
+                st.session_state.pop("dash_active_edit_lock", None)
+                edit_mode = False
+                owner = str((current_lock or {}).get("owner") or "outro usuário")
+                st.warning(f"Este dashboard está sendo editado por **{html.escape(owner)}**. Somente uma sessão pode editar por vez; tente novamente após a liberação do lock.")
+            else:
+                st.session_state["dash_active_edit_lock"] = did
+                active_page = fresh_page
+                base_fingerprint = _dashboard_edit_fingerprint(fresh_page)
+                if isinstance(loaded_draft, dict) and loaded_draft.get("base_fingerprint") == base_fingerprint:
+                    draft_payload = loaded_draft
+                else:
+                    draft_payload = {
+                        "base_fingerprint": base_fingerprint,
+                        "name": str(fresh_page.get("name") or ""),
+                        "page_order": int(fresh_page.get("page_order") or 0),
+                        "rotation_enabled": bool(fresh_page.get("rotation_enabled")),
+                        "rotation_seconds": int(fresh_page.get("rotation_seconds") or 30),
+                        "layout": normalize_dashboard_layout(fresh_page.get("layout_json", "[]")),
+                        "markers": normalize_nagvis_markers(fresh_page.get("markers_json", "[]")),
+                        "background_image_mime": str(fresh_page.get("background_image_mime") or ""),
+                        "background_image_b64": str(fresh_page.get("background_image_b64") or ""),
+                    }
+                with db_ctx() as conn:
+                    save_client_dashboard_draft(conn, did, edit_token, draft_payload)
+                st.session_state[draft_key] = draft_payload
+                active_page.update({
+                    "name": draft_payload["name"],
+                    "page_order": draft_payload["page_order"],
+                    "rotation_enabled": draft_payload["rotation_enabled"],
+                    "rotation_seconds": draft_payload["rotation_seconds"],
+                    "layout_json": draft_payload["layout"],
+                    "markers_json": draft_payload["markers"],
+                    "background_image_mime": draft_payload["background_image_mime"],
+                    "background_image_b64": draft_payload["background_image_b64"],
+                })
+
+                def _save_dashboard_draft_changes(changes: dict[str, Any]) -> dict[str, Any]:
+                    updated_draft = dict(st.session_state.get(draft_key) or draft_payload)
+                    updated_draft.update(changes)
+                    with db_ctx() as draft_conn:
+                        save_client_dashboard_draft(draft_conn, did, edit_token, updated_draft)
+                    st.session_state[draft_key] = updated_draft
+                    return updated_draft
+
+                st.warning("Você está editando uma cópia temporária. As alterações só ficam permanentes ao clicar em **Salvar dashboard**; sair da edição ou abandonar sem salvar descarta o progresso.")
+                save_col, discard_col = st.columns([1, 1])
+                if save_col.button("Salvar dashboard", key=f"dash_commit_draft_{did}", type="primary", width="stretch"):
+                    draft_to_commit = dict(st.session_state.get(draft_key) or draft_payload)
+                    layout_to_commit = normalize_dashboard_layout(draft_to_commit.get("layout", []))
+                    markers_to_commit = normalize_nagvis_markers(draft_to_commit.get("markers", []))
+                    layout_mids = [int(w["machine_id"]) for w in layout_to_commit if isinstance(w, dict) and w.get("machine_id") not in (None, "", 0)]
+                    marker_mids = [int(m["machine_id"]) for m in markers_to_commit if m.get("machine_id") not in (None, "", 0)]
+                    if not _machines_in_allowed_scope(db_ctx, layout_mids + marker_mids, allowed_client_ids):
+                        st.error("O rascunho contém máquinas fora do escopo de clientes autorizado.")
+                    else:
+                        try:
+                            with db_ctx() as conn:
+                                current_page = next((p for p in list_client_dashboards(conn, client_id) if int(p["id"]) == did), None)
+                                if not current_page or _dashboard_edit_fingerprint(current_page) != draft_to_commit.get("base_fingerprint"):
+                                    raise ValueError("O dashboard foi alterado desde o início desta edição. Recarregue a página e reaplique as mudanças para evitar sobrescrever alterações mais recentes.")
+                                update_client_dashboard(
+                                    conn, did,
+                                    name=str(draft_to_commit.get("name") or ""),
+                                    page_order=int(draft_to_commit.get("page_order") or 0),
+                                    rotation_enabled=bool(draft_to_commit.get("rotation_enabled")),
+                                    rotation_seconds=int(draft_to_commit.get("rotation_seconds") or 30),
+                                    layout=layout_to_commit,
+                                    markers=markers_to_commit,
+                                    background_image_mime=str(draft_to_commit.get("background_image_mime") or ""),
+                                    background_image_b64=str(draft_to_commit.get("background_image_b64") or ""),
+                                )
+                                release_client_dashboard_edit_lock(conn, did, edit_token, discard_draft=True)
+                            audit_event("SAVE_DASHBOARD_DRAFT", "dashboard", did, {"widgets_count": len(layout_to_commit), "markers_count": len(markers_to_commit)})
+                            st.session_state.pop(token_key, None)
+                            st.session_state.pop(draft_key, None)
+                            st.session_state.pop("dash_active_edit_lock", None)
+                            st.session_state[f"dash_force_exit_{did}"] = True
+                            st.success("Dashboard salvo permanentemente.")
+                            st.rerun()
+                        except ValueError as exc:
+                            st.error(str(exc))
+                if discard_col.button("Descartar alterações", key=f"dash_discard_draft_{did}", width="stretch"):
+                    with db_ctx() as conn:
+                        release_client_dashboard_edit_lock(conn, did, edit_token, discard_draft=True)
+                    st.session_state.pop(token_key, None)
+                    st.session_state.pop(draft_key, None)
+                    st.session_state.pop("dash_active_edit_lock", None)
+                    st.session_state[f"dash_force_exit_{did}"] = True
+                    st.info("Rascunho descartado; o dashboard permanente não foi alterado.")
+                    st.rerun()
+        elif st.session_state.get(token_key):
+            # Turning edit mode off abandons the temporary copy; the warning above
+            # tells the editor that this action discards every unsaved change.
+            with db_ctx() as conn:
+                release_client_dashboard_edit_lock(conn, did, st.session_state[token_key], discard_draft=True)
+            st.session_state.pop(token_key, None)
+            st.session_state.pop(draft_key, None)
+            st.session_state.pop("dash_active_edit_lock", None)
+
+    if can_edit and not fullscreen_mode:
+        del_confirm_col, del_button_col = st.columns([3, 1])
+        del_confirmed = del_confirm_col.checkbox(
+            f"Confirmo excluir permanentemente o dashboard '{active_page['name']}'",
+            key=f"dash_delete_confirm_{did}",
+        )
+        if del_button_col.button("Excluir dashboard", key=f"del_dash_main_{did}", disabled=not del_confirmed, type="secondary", width="stretch"):
+            with db_ctx() as conn:
+                delete_client_dashboard(conn, did)
+            audit_event("DELETE_DASHBOARD", "dashboard", did, {"client_id": client_id})
+            st.session_state.pop(f"dash_delete_confirm_{did}", None)
+            st.session_state.pop(f"dash_active_page_{client_id}", None)
+            st.success("Dashboard excluído.")
             st.rerun()
 
     if edit_mode:
-        with st.expander("Configurações da página (nome, ordem, rotação, exclusão)", expanded=False):
+        with st.expander("Configurações da página (nome, ordem, rotação)", expanded=False):
             with st.form(f"dash_meta_form_{did}"):
                 mc1, mc2, mc3, mc4 = st.columns([2.2, 1, 1.2, 1.2])
                 ed_name = mc1.text_input("Nome da página", value=active_page["name"])
@@ -1424,26 +2675,11 @@ def _render_custom_dashboards_tab(
                 ed_rot_en = mc3.checkbox("Participa da rotação", value=bool(active_page["rotation_enabled"]))
                 curr_rs = int(active_page["rotation_seconds"] or 30)
                 ed_rot_sec = mc4.selectbox("Tempo sugerido (s)", list(ROTATION_OPTIONS), index=ROTATION_OPTIONS.index(curr_rs) if curr_rs in ROTATION_OPTIONS else 2)
-                if st.form_submit_button("Salvar configurações da página", type="primary"):
-                    with db_ctx() as conn:
-                        update_client_dashboard(
-                            conn,
-                            did,
-                            name=ed_name,
-                            page_order=int(ed_order),
-                            rotation_enabled=bool(ed_rot_en),
-                            rotation_seconds=int(ed_rot_sec),
-                        )
-                    audit_event("UPDATE_DASHBOARD_META", "dashboard", did, {"client_id": client_id})
-                    st.success("Configurações da página atualizadas.")
+                if st.form_submit_button("Guardar configurações no rascunho"):
+                    updated_draft = _save_dashboard_draft_changes({"name": ed_name.strip(), "page_order": int(ed_order), "rotation_enabled": bool(ed_rot_en), "rotation_seconds": int(ed_rot_sec)})
+                    active_page.update({"name": updated_draft["name"], "page_order": updated_draft["page_order"], "rotation_enabled": updated_draft["rotation_enabled"], "rotation_seconds": updated_draft["rotation_seconds"]})
+                    st.success("Configurações adicionadas ao rascunho. Use Salvar dashboard para torná-las permanentes.")
                     st.rerun()
-            if st.button("Excluir esta página de dashboard", key=f"del_dash_{did}"):
-                with db_ctx() as conn:
-                    delete_client_dashboard(conn, did)
-                audit_event("DELETE_DASHBOARD", "dashboard", did, {"client_id": client_id})
-                st.warning("Página excluída.")
-                st.rerun()
-
     # Renderização por tipo: Grade Grafana OU Mapa NagVis
     if active_page["dashboard_type"] == "grid":
         layout_items = normalize_dashboard_layout(active_page["layout_json"])
@@ -1552,15 +2788,19 @@ def _render_custom_dashboards_tab(
                         cm_unit = chosen_it["unit"]
                         suggested_title = chosen_it["suggested_title"]
                         suggested_style = chosen_it["suggested_style"]
-                        style_keys = list(CUSTOM_CHART_STYLES.keys())
-                        def_st_idx = style_keys.index(suggested_style) if suggested_style in style_keys else 0
-                        cm_style = sel_col_st.selectbox(
-                            "Tipo de gráfico no dashboard",
-                            style_keys,
-                            index=def_st_idx,
-                            format_func=lambda k: CUSTOM_CHART_STYLES[k],
-                            key=f"cm_style_{did}_{abs(hash(selected_uid)) % 100000}",
-                        )
+                        if cm_source in ("net_interface_traffic", "snmp_interface_traffic"):
+                            cm_style = "line"
+                            sel_col_st.info("Gráfico linear único: RX e TX na mesma interface.")
+                        else:
+                            style_keys = list(CUSTOM_CHART_STYLES.keys())
+                            def_st_idx = style_keys.index(suggested_style) if suggested_style in style_keys else 0
+                            cm_style = sel_col_st.selectbox(
+                                "Tipo de gráfico no dashboard",
+                                style_keys,
+                                index=def_st_idx,
+                                format_func=lambda k: CUSTOM_CHART_STYLES[k],
+                                key=f"cm_style_{did}_{abs(hash(selected_uid)) % 100000}",
+                            )
                         st.caption(
                             f"Valor atual trazido pelo agente: **{chosen_it['current_display']}**"
                             + (f" · {chosen_it['detail']}" if chosen_it.get("detail") else "")
@@ -1570,26 +2810,32 @@ def _render_custom_dashboards_tab(
                     cm_c1, cm_c2, cm_c3 = st.columns([2, 2, 1.5])
                     cm_source = cm_c1.selectbox(
                         "Origem do item monitorado",
-                        ["system_metric", "disk", "service", "process", "net_interface", "snmp_metric", "snmp_interface", "snmp_oid"],
+                        ["system_metric", "disk", "service", "process", "net_interface", "net_interface_traffic", "snmp_metric", "snmp_interface", "snmp_interface_traffic", "snmp_oid"],
                         format_func=lambda k: {
                             "system_metric": "Métrica de Sistema (CPU/RAM/Rede/TCP/Processos)",
                             "disk": "Disco / Partição específica",
                             "service": "Serviço Linux/Windows específico",
                             "process": "Processo (nome|cpu ou nome|mem)",
                             "net_interface": "Interface de Rede da Máquina",
+                            "net_interface_traffic": "Interface da Máquina · RX + TX (gráfico linear)",
                             "snmp_metric": "Métrica SNMP Padrão",
                             "snmp_interface": "Interface SNMP (nome|status, in_mb, out_mb)",
+                            "snmp_interface_traffic": "Interface SNMP · RX + TX (gráfico linear)",
                             "snmp_oid": "OID / MIB Personalizado SNMP",
                         }[k],
                         key=f"cm_src_{did}",
                     )
-                    cm_style = cm_c2.selectbox(
-                        "Tipo de gráfico no dashboard",
-                        list(CUSTOM_CHART_STYLES.keys()),
-                        format_func=lambda k: CUSTOM_CHART_STYLES[k],
-                        key=f"cm_style_man_{did}",
-                    )
-                    if cm_source in ("system_metric", "disk", "service", "process", "net_interface"):
+                    if cm_source in ("net_interface_traffic", "snmp_interface_traffic"):
+                        cm_style = "line"
+                        cm_c2.info("Gráfico linear com RX/TX combinados")
+                    else:
+                        cm_style = cm_c2.selectbox(
+                            "Tipo de gráfico no dashboard",
+                            list(CUSTOM_CHART_STYLES.keys()),
+                            format_func=lambda k: CUSTOM_CHART_STYLES[k],
+                            key=f"cm_style_man_{did}",
+                        )
+                    if cm_source in ("system_metric", "disk", "service", "process", "net_interface", "net_interface_traffic"):
                         if cm_machines:
                             sel_mlbl = cm_c3.selectbox("Máquina", list(cm_machines.keys()), key=f"cm_mach_{did}")
                             cm_mid = int(cm_machines[sel_mlbl]["machine_id"])
@@ -1647,45 +2893,31 @@ def _render_custom_dashboards_tab(
                                 "crit_threshold": c_num,
                             }
                         )
-                        with db_ctx() as conn:
-                            update_client_dashboard(conn, did, layout=layout_items)
-                        audit_event("ADD_DASHBOARD_WIDGET", "dashboard", did, {"widget_type": "custom_metric", "source_kind": cm_source, "source_key": cm_key.strip(), "chart_style": cm_style})
-                        st.success("Gráfico personalizado adicionado ao dashboard.")
+                        _save_dashboard_draft_changes({"layout": layout_items})
+                        st.success("Gráfico adicionado ao rascunho; ainda não foi salvo permanentemente.")
                         st.rerun()
 
             with st.expander("Adicionar painel pronto (modelos rápidos)", expanded=False):
                 m_choices = {"(Cliente inteiro / 1ª máquina)": None}
                 for m in client_machines:
                     m_choices[f"ID{int(m['client_machine_number']):04d} · {m['machine_name']}"] = int(m["machine_id"])
+                preset_types = [k for k in WIDGET_TYPES.keys() if k != "custom_metric"]
                 with st.form(f"add_widget_form_{did}"):
                     wc1, wc2, wc3 = st.columns([2, 2, 1.5])
-                    preset_types = [k for k in WIDGET_TYPES.keys() if k != "custom_metric"]
                     w_type = wc1.selectbox("Tipo de visualização", preset_types, format_func=lambda k: WIDGET_TYPES[k])
                     w_machine_lbl = wc2.selectbox("Máquina alvo", list(m_choices.keys()))
                     w_title = wc3.text_input("Título personalizado (opcional)")
+                    snmp_choices = [str(s.get("target_name")) for s in client_snmp]
+                    w_snmp_target = st.selectbox("Alvo SNMP (para modelos SNMP)", snmp_choices, disabled=w_type not in ("snmp_status_target", "snmp_interfaces_table")) if snmp_choices else ""
                     wd1, wd2, wd3 = st.columns(3)
                     w_cols = wd1.slider("Largura inicial (colunas de 12)", 2, 12, 4)
                     w_rows = wd2.slider("Altura inicial (linhas)", 1, 6, 2)
                     w_win = wd3.selectbox("Janela histórica (para lineares)", list(WINDOW_OPTIONS.keys()), index=2)
                     if st.form_submit_button("Adicionar painel", type="primary"):
                         max_y = max((item["y"] + item["h"] for item in layout_items), default=0)
-                        layout_items.append(
-                            {
-                                "id": f"w_{uuid.uuid4().hex[:8]}",
-                                "type": w_type,
-                                "title": w_title.strip() or WIDGET_TYPES[w_type],
-                                "machine_id": m_choices[w_machine_lbl],
-                                "window_hours": WINDOW_OPTIONS[w_win],
-                                "x": 0,
-                                "y": max_y,
-                                "w": int(w_cols),
-                                "h": int(w_rows),
-                            }
-                        )
-                        with db_ctx() as conn:
-                            update_client_dashboard(conn, did, layout=layout_items)
-                        audit_event("ADD_DASHBOARD_WIDGET", "dashboard", did, {"widget_type": w_type})
-                        st.success("Painel adicionado ao dashboard.")
+                        layout_items.append({"id": f"w_{uuid.uuid4().hex[:8]}", "type": w_type, "title": w_title.strip() or WIDGET_TYPES[w_type], "machine_id": m_choices[w_machine_lbl], "snmp_target_name": w_snmp_target if w_type in ("snmp_status_target", "snmp_interfaces_table") else "", "window_hours": WINDOW_OPTIONS[w_win], "x": 0, "y": max_y, "w": int(w_cols), "h": int(w_rows)})
+                        _save_dashboard_draft_changes({"layout": layout_items})
+                        st.success("Painel adicionado ao rascunho; ainda não foi salvo permanentemente.")
                         st.rerun()
 
         if edit_mode:
@@ -1700,29 +2932,41 @@ def _render_custom_dashboards_tab(
                 on_layout_saved_change=lambda: None,
             )
             if getattr(grid_result, "layout_saved", None) is not None:
+                if not (can_edit_monitoring or is_admin_user):
+                    st.error("Você não tem permissão para editar dashboards.")
+                    st.stop()
+                if not _dashboard_in_allowed_scope(db_ctx, did, allowed_client_ids):
+                    st.error("O dashboard não pertence ao escopo de clientes autorizado.")
+                    st.stop()
                 new_layout = normalize_dashboard_layout(grid_result.layout_saved)
-                with db_ctx() as conn:
-                    update_client_dashboard(conn, did, layout=new_layout)
-                audit_event("SAVE_DASHBOARD_LAYOUT", "dashboard", did, {"widgets_count": len(new_layout)})
-                st.success("Layout arrastado/redimensionado salvo no banco de dados.")
+                layout_mids = [int(w["machine_id"]) for w in new_layout if isinstance(w, dict) and w.get("machine_id") not in (None, "", 0)]
+                if not _machines_in_allowed_scope(db_ctx, layout_mids, allowed_client_ids):
+                    st.error("O layout contém máquinas fora do escopo de clientes autorizado.")
+                    st.stop()
+                _save_dashboard_draft_changes({"layout": new_layout})
+                st.success("Posições e tamanhos atualizados no rascunho. Use Salvar dashboard para torná-los permanentes.")
                 st.rerun()
         else:
             @st.fragment(run_every=dash_refresh_delta)
             def _live_grid_view():
-                live_enriched, live_snmp = _load_enriched_monitoring_data(db_ctx, db_path, allowed_client_ids)
+                live_enriched, live_snmp = _load_enriched_monitoring_data(db_ctx, db_path, allowed_client_ids, get_fernet)
                 live_cm = [m for m in live_enriched if int(m["client_id"]) == client_id]
                 live_cs = [s for s in live_snmp if int(s["client_id"]) == client_id]
-                st.caption(
-                    f"Última atualização: {datetime.now().astimezone().strftime('%H:%M:%S')} · "
-                    f"Intervalo: {dash_refresh_label}"
-                )
-                widgets_payload = [
-                    {**w, "data": _build_widget_render_data(w, live_cm, live_cs, db_path)}
-                    for w in layout_items
-                ]
+                if not fullscreen_mode:
+                    st.caption(f"Última atualização: {format_server_datetime(server_now())} · Intervalo: {dash_refresh_label}")
+                with open_telemetry_db(db_path) as telemetry_conn:
+                    query_cache = {}
+                    widgets_payload = [
+                        {**w, "data": _build_widget_render_data(
+                            w, live_cm, live_cs, db_path,
+                            telemetry_conn=telemetry_conn, query_cache=query_cache,
+                        )}
+                        for w in layout_items
+                    ]
                 get_grafana_grid_component()(
-                    data={"editable": False, "palette": palette, "widgets": widgets_payload},
+                    data={"editable": False, "palette": palette, "widgets": widgets_payload, "fullscreen": fullscreen_mode, "fullscreen_full": bool(fullscreen_mode and fs_aspect == "Full"), "fullscreen_aspect_ratio": FULLSCREEN_ASPECT_RATIOS.get(fs_aspect, 16 / 9) if fullscreen_mode else 16 / 9},
                     key=f"grafana_grid_{did}_view",
+                    height="stretch" if fullscreen_mode else "content",
                 )
             _live_grid_view()
     else:
@@ -1735,58 +2979,49 @@ def _render_custom_dashboards_tab(
                     if up is not None and st.button("Salvar imagem de fundo", key=f"nv_bg_save_{did}", type="primary"):
                         try:
                             mime, b64 = validate_background_image(up.getvalue())
-                            with db_ctx() as conn:
-                                update_client_dashboard(conn, did, background_image_mime=mime, background_image_b64=b64)
-                            audit_event("UPLOAD_NAGVIS_BACKGROUND", "dashboard", did, {"mime": mime})
-                            st.success("Imagem de fundo salva.")
+                            updated_draft = _save_dashboard_draft_changes({"background_image_mime": mime, "background_image_b64": b64})
+                            active_page.update({"background_image_mime": updated_draft["background_image_mime"], "background_image_b64": updated_draft["background_image_b64"]})
+                            st.success("Imagem adicionada ao rascunho; ainda não foi salva permanentemente.")
                             st.rerun()
                         except ValueError as exc:
                             st.error(str(exc))
             with mk_col:
-                with st.expander("Adicionar ou remover marcadores de status", expanded=False):
-                    m_choices = {f"ID{int(m['client_machine_number']):04d} · {m['machine_name']}": int(m["machine_id"]) for m in client_machines}
-                    snmp_names = [s["target_name"] for s in client_snmp]
-                    with st.form(f"add_nv_marker_{did}"):
-                        kc1, kc2 = st.columns(2)
-                        m_kind = kc1.selectbox("Tipo do marcador", ["machine", "service", "snmp"], format_func=lambda k: {"machine": "Máquina", "service": "Serviço de máquina", "snmp": "Dispositivo SNMP"}[k])
-                        m_label = kc2.text_input("Rótulo no mapa", placeholder="Ex.: Firewall Principal ou DB-01")
-                        sel_mid = None
-                        sel_svc = ""
-                        sel_snmp = ""
-                        if m_kind in ("machine", "service"):
-                            if m_choices:
-                                sel_mid = m_choices[st.selectbox("Máquina vinculada", list(m_choices.keys()))]
-                            if m_kind == "service":
-                                sel_svc = st.text_input("Nome exato do serviço", placeholder="ex.: postgresql")
-                        else:
-                            sel_snmp = st.selectbox("Dispositivo SNMP", snmp_names) if snmp_names else st.text_input("Nome do alvo SNMP")
-                        if st.form_submit_button("Adicionar marcador ao mapa", type="primary"):
-                            markers.append(
-                                {
-                                    "id": f"mk_{uuid.uuid4().hex[:8]}",
-                                    "kind": m_kind,
-                                    "label": m_label.strip() or sel_svc or sel_snmp or "Item",
-                                    "machine_id": sel_mid,
-                                    "service_name": sel_svc.strip(),
-                                    "snmp_target_name": sel_snmp.strip(),
-                                    "x_pct": 50.0,
-                                    "y_pct": 50.0,
-                                }
-                            )
-                            with db_ctx() as conn:
-                                update_client_dashboard(conn, did, markers=markers)
-                            audit_event("ADD_NAGVIS_MARKER", "dashboard", did, {"kind": m_kind})
-                            st.success("Marcador adicionado! Arraste-o sobre a imagem e clique em Salvar posições.")
-                            st.rerun()
+                with st.expander("Adicionar ou remover serviços monitorados", expanded=False):
+                    marker_catalog = discover_client_monitoring_items(client_machines, client_snmp)
+                    marker_by_uid = {str(it["uid"]): it for it in marker_catalog}
+                    host_catalog: dict[str, str] = {}
+                    for it in marker_catalog:
+                        host_key = (f"snmp:{str(it.get('snmp_target_name')).casefold()}" if it.get("snmp_target_name") else f"machine:{int(it.get('machine_id') or 0)}")
+                        host_catalog[host_key] = str(it.get("target_label") or host_key)
+                    if not marker_catalog:
+                        st.info("Não há itens descobertos nas coletas atuais deste cliente.")
+                    else:
+                        host_key = st.selectbox("1. Host monitorado", list(host_catalog), format_func=lambda key: host_catalog[key], key=f"nv_host_select_{did}")
+                        host_items = [it for it in marker_catalog if (f"snmp:{str(it.get('snmp_target_name')).casefold()}" if it.get("snmp_target_name") else f"machine:{int(it.get('machine_id') or 0)}") == host_key]
+                        host_item_map = {str(it["uid"]): it for it in host_items}
+                        item_uid = st.selectbox("2. Serviço ou item disponível neste host", list(host_item_map), format_func=lambda uid: f"{host_item_map[uid]['item_name']} — {host_item_map[uid]['current_display']}", key=f"nv_item_select_{did}_{host_key}")
+                        chosen = host_item_map.get(item_uid)
+                        if chosen:
+                            st.caption(f"Item que será vinculado: **{chosen['target_label']} · {chosen['item_name']}** — {chosen['current_display']}")
+                        with st.form(f"nv_marker_title_form_{did}"):
+                            m_label = st.text_input("Título visível do marcador", value=(chosen or {}).get("suggested_title", ""), placeholder="Ex.: Link WAN principal")
+                            add_marker = st.form_submit_button("Adicionar serviço ao mapa", type="primary")
+                        if add_marker:
+                            if not chosen or not m_label.strip():
+                                st.error("Selecione um item monitorado e informe o título do marcador.")
+                            else:
+                                markers.append({"id": f"mk_{uuid.uuid4().hex[:8]}", "kind": "item", "label": m_label.strip(), "machine_id": chosen.get("machine_id"), "service_name": "", "snmp_target_name": chosen.get("snmp_target_name", ""), "source_kind": chosen["source_kind"], "source_key": chosen["source_key"], "unit": chosen.get("unit", ""), "x_pct": 50.0, "y_pct": 50.0})
+                                _save_dashboard_draft_changes({"markers": markers})
+                                st.success("Marcador adicionado ao rascunho. Arraste-o e use Salvar dashboard para aplicar permanentemente.")
+                                st.rerun()
                     if markers:
                         del_map = {f"{mk['label']} ({mk['kind']} · {mk['x_pct']}%, {mk['y_pct']}%)": mk["id"] for mk in markers}
                         del_sel = st.selectbox("Remover marcador existente", list(del_map.keys()), key=f"nv_del_sel_{did}")
                         if st.button("Remover marcador selecionado", key=f"nv_del_btn_{did}"):
                             rem_id = del_map[del_sel]
                             markers = [mk for mk in markers if mk["id"] != rem_id]
-                            with db_ctx() as conn:
-                                update_client_dashboard(conn, did, markers=markers)
-                            st.warning("Marcador removido.")
+                            _save_dashboard_draft_changes({"markers": markers})
+                            st.warning("Marcador removido do rascunho. Salve o dashboard para tornar a remoção permanente.")
                             st.rerun()
 
         bg_url = (
@@ -1796,33 +3031,45 @@ def _render_custom_dashboards_tab(
         )
         if edit_mode:
             st.caption("Atualização automática pausada durante o modo de edição.")
-            markers_resolved = _resolve_nagvis_markers_render(markers, client_machines, client_snmp)
+            markers_resolved = _resolve_nagvis_markers_render(markers, client_machines, client_snmp, db_path)
             nv_result = get_nagvis_map_component()(
-                data={"editable": True, "palette": palette, "bg_data_url": bg_url, "markers": markers_resolved},
+                data={"editable": True, "palette": palette, "bg_data_url": bg_url, "markers": markers_resolved, "map_id": active_page["id"]},
                 key=f"nagvis_map_{did}_edit",
                 on_markers_saved_change=lambda: None,
             )
             if getattr(nv_result, "markers_saved", None) is not None:
+                if not (can_edit_monitoring or is_admin_user):
+                    st.error("Você não tem permissão para editar dashboards.")
+                    st.stop()
+                if not _dashboard_in_allowed_scope(db_ctx, did, allowed_client_ids):
+                    st.error("O dashboard não pertence ao escopo de clientes autorizado.")
+                    st.stop()
                 saved_markers = normalize_nagvis_markers(nv_result.markers_saved)
-                with db_ctx() as conn:
-                    update_client_dashboard(conn, did, markers=saved_markers)
-                audit_event("SAVE_NAGVIS_MARKERS", "dashboard", did, {"markers_count": len(saved_markers)})
-                st.success("Posições dos marcadores salvas no banco de dados.")
+                marker_mids = [int(m["machine_id"]) for m in saved_markers if m.get("machine_id") not in (None, "", 0)]
+                if not _machines_in_allowed_scope(db_ctx, marker_mids, allowed_client_ids):
+                    st.error("Os marcadores contêm máquinas fora do escopo de clientes autorizado.")
+                    st.stop()
+                _save_dashboard_draft_changes({"markers": saved_markers})
+                st.success("Posições dos marcadores atualizadas no rascunho; use Salvar dashboard para torná-las permanentes.")
                 st.rerun()
         else:
             @st.fragment(run_every=dash_refresh_delta)
             def _live_map_view():
-                live_enriched, live_snmp = _load_enriched_monitoring_data(db_ctx, db_path, allowed_client_ids)
+                live_enriched, live_snmp = _load_enriched_monitoring_data(db_ctx, db_path, allowed_client_ids, get_fernet)
                 live_cm = [m for m in live_enriched if int(m["client_id"]) == client_id]
                 live_cs = [s for s in live_snmp if int(s["client_id"]) == client_id]
-                st.caption(
-                    f"Última atualização: {datetime.now().astimezone().strftime('%H:%M:%S')} · "
-                    f"Intervalo: {dash_refresh_label}"
-                )
-                markers_resolved = _resolve_nagvis_markers_render(markers, live_cm, live_cs)
+                if not fullscreen_mode:
+                    st.caption(f"Última atualização: {format_server_datetime(server_now())} · Intervalo: {dash_refresh_label}")
+                with open_telemetry_db(db_path) as telemetry_conn:
+                    query_cache = {}
+                    markers_resolved = _resolve_nagvis_markers_render(
+                        markers, live_cm, live_cs, db_path,
+                        telemetry_conn=telemetry_conn, query_cache=query_cache,
+                    )
                 get_nagvis_map_component()(
-                    data={"editable": False, "palette": palette, "bg_data_url": bg_url, "markers": markers_resolved},
+                    data={"editable": False, "palette": palette, "bg_data_url": bg_url, "markers": markers_resolved, "map_id": active_page["id"], "fullscreen": fullscreen_mode, "fullscreen_full": bool(fullscreen_mode and fs_aspect == "Full"), "fullscreen_aspect_ratio": FULLSCREEN_ASPECT_RATIOS.get(fs_aspect, 16 / 9) if fullscreen_mode else 16 / 9},
                     key=f"nagvis_map_{did}_view",
+                    height="stretch" if fullscreen_mode else "content",
                 )
             _live_map_view()
 
@@ -1848,24 +3095,97 @@ def render_monitoring_page(
     report_company_name: str = "",
     report_logo_bytes: bytes | None = None,
     custom_report_title: str = "",
+    dashboard_viewer: bool = False,
 ) -> None:
     fs_trigger = st.session_state.pop("dash_fullscreen_trigger_js", None)
+    if fs_trigger == "exit":
+        # Restore the exact page/tab that launched fullscreen before keyed tabs
+        # are instantiated; fall back only for sessions created before this
+        # origin state was recorded.
+        return_page = st.session_state.pop("dash_fullscreen_return_page", None)
+        if return_page:
+            st.session_state["current_page"] = return_page
+        return_tab = st.session_state.pop("dash_fullscreen_return_tab", None)
+        if return_tab:
+            st.session_state["monitoring_main_tabs"] = return_tab
+        else:
+            st.session_state["monitoring_main_tabs"] = (
+                "Visão Geral de Clientes"
+                if st.session_state.get("dash_fullscreen_kind") == "client_overview"
+                else "Dashboards Personalizados"
+            )
+        st.session_state["dash_fullscreen_kind"] = ""
     if fs_trigger in ("enter", "exit"):
         try:
             _js_html = (
-                "<script>try{const el=window.parent.document.documentElement;if(el&&el.requestFullscreen&&!window.parent.document.fullscreenElement){el.requestFullscreen().catch(()=>{});}}catch(e){}</script>"
+                "<script>try{const w=window.parent,d=w.document,el=d.documentElement;const top=()=>{try{w.scrollTo(0,0);el.scrollTop=0;if(d.body)d.body.scrollTop=0;for(const s of ['[data-testid=\"stMain\"]','[data-testid=\"stMainBlockContainer\"]','.main .block-container']){const n=d.querySelector(s);if(n)n.scrollTop=0;}}catch(e){}};top();if(el&&el.requestFullscreen&&!d.fullscreenElement){el.requestFullscreen().then(()=>{top();w.requestAnimationFrame(top);w.setTimeout(top,80);}).catch(top);}}catch(e){}</script>"
                 if fs_trigger == "enter"
-                else "<script>try{if(window.parent.document.fullscreenElement&&window.parent.document.exitFullscreen){window.parent.document.exitFullscreen().catch(()=>{});}}catch(e){}</script>"
+                else """<script>
+                try {
+                  const w=window.parent,d=w.document;
+                  if (w.__synapseFullscreenControlsObserver) {
+                    w.__synapseFullscreenControlsObserver.disconnect();
+                    w.__synapseFullscreenControlsObserver=null;
+                  }
+                  for (const host of d.querySelectorAll('[data-synapse-dashboard-fullscreen-host="1"]')) {
+                    for (const p of ["position","left","right","top","width","height","min-height","max-height","z-index","overflow"]) host.style.removeProperty(p);
+                    host.removeAttribute("data-synapse-dashboard-fullscreen-host");
+                    host.querySelectorAll(":scope > .syn-fullscreen-root").forEach(root=>root.remove());
+                  }
+                  const row=d.querySelector('[data-testid="stHorizontalBlock"][data-synapse-fullscreen-controls="1"]');
+                  if (row) {
+                    for (const p of ["position","top","left","right","width","box-sizing","padding","background","z-index"]) row.style.removeProperty(p);
+                    row.removeAttribute("data-synapse-fullscreen-controls");
+                  }
+                  if (w.__synapseDashboardFullscreenEscape) {
+                    d.removeEventListener("keydown",w.__synapseDashboardFullscreenEscape,true);
+                    w.__synapseDashboardFullscreenEscape=null;
+                  }
+                  if (w.__synapseDashboardFullscreenChange) {
+                    d.removeEventListener("fullscreenchange",w.__synapseDashboardFullscreenChange,true);
+                    w.__synapseDashboardFullscreenChange=null;
+                  }
+                  const recovery=d.getElementById("synapse-dashboard-fullscreen-recovery");
+                  if(recovery) recovery.remove();
+                  if(d.fullscreenElement&&d.exitFullscreen) d.exitFullscreen().catch(()=>{});
+                } catch(e) {}
+                </script>"""
             )
-            if hasattr(st, "iframe"):
-                st.iframe(_js_html, height=0)
-            else:
-                import streamlit.components.v1 as _st_components
-                _st_components.html(_js_html, height=0)
+            st.iframe(_js_html, height=1, width=1, alt="Controle de tela cheia")
         except Exception:
             pass
 
-    enriched, snmp_rows = _load_enriched_monitoring_data(db_ctx, db_path, allowed_client_ids)
+    repaired_snmp_targets = 0
+    if can_edit_monitoring or is_admin_user:
+        with db_ctx() as conn:
+            repaired_snmp_targets = deactivate_orphan_snmp_targets(
+                conn,
+                allowed_client_ids=(sorted(allowed_client_ids) if allowed_client_ids is not None else None),
+            )
+    has_monitoring_controls = bool(can_edit_monitoring or is_admin_user)
+    management_enriched, snmp_rows = _load_enriched_monitoring_data(
+        db_ctx, db_path, allowed_client_ids, get_fernet,
+        include_hidden=has_monitoring_controls,
+    )
+    if has_monitoring_controls:
+        hidden_ids = _hidden_monitoring_panel_machine_ids(db_ctx, allowed_client_ids)
+        enriched = [
+            row for row in management_enriched
+            if bool(row.get("monitoring_panels_visible", 1))
+        ]
+        snmp_rows = [
+            row for row in snmp_rows
+            if not row.get("target_machine_id") or int(row["target_machine_id"]) not in hidden_ids
+        ]
+    else:
+        enriched = management_enriched
+    if repaired_snmp_targets:
+        st.info(
+            f"{repaired_snmp_targets} configuração(ões) SNMP sem coletor válido foi/foram retirada(s) da monitoração. "
+            "Os cadastros das máquinas e o histórico de telemetria foram preservados."
+        )
+    # Reuse the same snapshot for editor controls rather than loading every
+    # latest payload and SNMP row a second time in this rerun.
 
     if st.session_state.get("dash_fullscreen_active"):
         st.markdown(
@@ -1876,51 +3196,234 @@ def render_monitoring_page(
             [data-testid="stDecoration"], #MainMenu, footer {
                 display: none !important;
             }
+            [data-testid="stPopover"] { display:none !important; }
+            [data-testid="stMain"] [data-testid="stCaptionContainer"],
+            [data-testid="stMain"] [data-testid="stHeading"],
+            [data-testid="stMain"] h1 { display:none !important; }
             .main .block-container, [data-testid="stMainBlockContainer"] {
-                max-width: 100% !important;
-                padding: 0.65rem 1.1rem 1rem 1.1rem !important;
+                box-sizing:border-box !important; max-width:none !important; width:100% !important;
+                height:100dvh !important; min-height:0 !important; margin:0 !important;
+                padding:0.35rem 0.65rem !important; overflow:hidden !important;
+                display:flex !important; flex-direction:column !important;
+            }
+            [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] {
+                display:flex !important; flex:1 1 auto !important; flex-direction:column !important;
+                width:100% !important; height:100% !important; min-height:0 !important;
+                gap:0.35rem !important; overflow:hidden !important;
+            }
+            [data-testid="stMainBlockContainer"] [data-testid="stHorizontalBlock"]:not(:has([data-testid="stBidiComponentIsolated"])) {
+                position:relative !important; z-index:5 !important; flex:0 0 auto !important;
+            }
+            /* A stable keyed Streamlit container owns the controls. CSS, rather
+               than a one-shot DOM pin, keeps them clickable across fragment reruns. */
+            [data-testid="stMainBlockContainer"] [class~="st-key-dash_fullscreen_controls"] {
+                position:fixed !important; top:0 !important; left:0 !important; right:0 !important;
+                width:100vw !important; box-sizing:border-box !important; padding:5px 10px !important;
+                background:var(--syn-surface) !important; border-bottom:1px solid var(--syn-border) !important;
+                z-index:2147483646 !important;
+                display:block !important; overflow:visible !important;
+            }
+            [data-testid="stMainBlockContainer"] [class~="st-key-dash_fullscreen_controls"] [data-testid="stHorizontalBlock"] {
+                position:relative !important; z-index:inherit !important; flex:0 0 auto !important;
+            }
+            [data-testid="stMainBlockContainer"] [data-testid="stElementContainer"]:has([data-testid="stBidiComponentIsolated"]) {
+                display:flex !important; flex:1 1 0% !important; height:auto !important;
+                min-height:0 !important; width:100% !important; overflow:hidden !important;
+            }
+            [data-testid="stMainBlockContainer"] [data-testid="stBidiComponentIsolated"] {
+                position:fixed !important; top:5rem !important; bottom:44px !important;
+                left:0 !important; right:0 !important; width:auto !important; height:auto !important;
+                box-sizing:border-box !important; min-height:0 !important; max-height:none !important;
+                z-index:2 !important; overflow:hidden !important;
+            }
+            [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] > [data-testid="stLayoutWrapper"]:has([data-testid="stBidiComponentIsolated"]) {
+                display:flex !important; flex:1 1 0% !important; height:auto !important;
+                min-height:0 !important; width:100% !important; overflow:hidden !important;
+            }
+            [data-testid="stLayoutWrapper"]:has([data-testid="stBidiComponentIsolated"]) > [data-testid="stVerticalBlock"] {
+                display:flex !important; flex:1 1 auto !important; flex-direction:column !important;
+                height:100% !important; min-height:0 !important; overflow:hidden !important;
+            }
+            [data-testid="stElementContainer"]:has([data-testid="stBidiComponentIsolated"]) .stBidiComponent,
+            [data-testid="stElementContainer"]:has([data-testid="stBidiComponentIsolated"]) .stBidiComponentIsolated {
+                display:block !important; box-sizing:border-box !important;
+                width:100% !important; height:100% !important; min-height:0 !important;
+                max-height:none !important; overflow:hidden !important;
+            }
+            /* Keep utility iframes out of the fullscreen flex layout. */
+            [data-testid="stMainBlockContainer"] [data-testid="stElementContainer"]:has(iframe[title="Acompanhamento seguro de atividade da sessão"]),
+            [data-testid="stMainBlockContainer"] [data-testid="stElementContainer"]:has(iframe[title="Operação segura de sessão"]),
+            [data-testid="stMainBlockContainer"] [data-testid="stElementContainer"]:has(iframe[title="Controle de tela cheia"]),
+            [data-testid="stMainBlockContainer"] [data-testid="stLayoutWrapper"]:has(iframe[title="Acompanhamento seguro de atividade da sessão"]),
+            [data-testid="stMainBlockContainer"] [data-testid="stLayoutWrapper"]:has(iframe[title="Operação segura de sessão"]),
+            [data-testid="stMainBlockContainer"] [data-testid="stLayoutWrapper"]:has(iframe[title="Controle de tela cheia"]) {
+                display:none !important; flex:none !important; width:0 !important; height:0 !important;
+                min-height:0 !important; max-height:0 !important; margin:0 !important; padding:0 !important;
+                overflow:hidden !important;
+            }
+            [data-testid="stMainBlockContainer"] [data-testid="stElementContainer"]:has(iframe[title="Recuperação de tela cheia"]),
+            [data-testid="stMainBlockContainer"] [data-testid="stLayoutWrapper"]:has(iframe[title="Recuperação de tela cheia"]) {
+                display:none !important; flex:none !important; width:0 !important; height:0 !important;
+                min-height:0 !important; max-height:0 !important; margin:0 !important; padding:0 !important;
+                overflow:hidden !important;
             }
             </style>
             """,
             unsafe_allow_html=True,
         )
-        _render_custom_dashboards_tab(
-            st, db_ctx, db_path, user, clients, company_label, get_fernet, audit_event,
-            palette, can_edit_monitoring, is_admin_user, enriched, snmp_rows,
-            allowed_client_ids=allowed_client_ids,
-            fullscreen_mode=True,
+        st.iframe(
+            """<script>
+            (() => {
+              try {
+                const w = window.parent, d = w.document;
+                const exitLabel = "Sair da tela cheia";
+                const findExit = () => Array.from(d.querySelectorAll("button"))
+                  .find(button => button.id !== "synapse-dashboard-fullscreen-recovery" &&
+                    (button.innerText || button.textContent || "").includes(exitLabel));
+                let recovery = d.getElementById("synapse-dashboard-fullscreen-recovery");
+                const requestExit = () => {
+                  const button = findExit();
+                  if (button) {
+                    if (recovery) recovery.remove();
+                    button.click();
+                    return true;
+                  }
+                  if (recovery) recovery.style.display = "block";
+                  w.setTimeout(() => {
+                    const retryButton = findExit();
+                    if (retryButton) {
+                      if (recovery) recovery.remove();
+                      retryButton.click();
+                    }
+                  }, 250);
+                  return false;
+                };
+                if (w.__synapseDashboardFullscreenEscape) {
+                  d.removeEventListener("keydown", w.__synapseDashboardFullscreenEscape, true);
+                }
+                w.__synapseDashboardFullscreenEscape = event => {
+                  if (event.key === "Escape") {
+                    const button = findExit();
+                    if (button && button.getBoundingClientRect().width > 0) {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      requestExit();
+                    }
+                  }
+                };
+                d.addEventListener("keydown", w.__synapseDashboardFullscreenEscape, true);
+                if (w.__synapseDashboardFullscreenChange) d.removeEventListener("fullscreenchange",w.__synapseDashboardFullscreenChange,true);
+                w.__synapseDashboardFullscreenChange = () => {
+                  if (d.fullscreenElement) return;
+                  const button=findExit();
+                  if (button && button.getBoundingClientRect().width > 0) button.click();
+                  else if (recovery) recovery.style.display="block";
+                };
+                d.addEventListener("fullscreenchange",w.__synapseDashboardFullscreenChange,true);
+                if (!recovery) {
+                  recovery = d.createElement("button");
+                  recovery.id = "synapse-dashboard-fullscreen-recovery";
+                  recovery.type = "button";
+                  recovery.textContent = "Sair da tela cheia";
+                  recovery.setAttribute("aria-label", "Sair da tela cheia");
+                  recovery.style.cssText = "display:none;position:fixed;top:10px;right:12px;z-index:2147483647;padding:10px 16px;border:1px solid #55c2e8;border-radius:8px;background:#10202b;color:#fff;font:600 14px system-ui;cursor:pointer;box-shadow:0 4px 18px #0008";
+                  recovery.addEventListener("click", requestExit);
+                  d.body.appendChild(recovery);
+                }
+                w.setTimeout(() => {
+                  const button = findExit();
+                  if (!button || button.getBoundingClientRect().width === 0) {
+                    recovery.style.display = "block";
+                  } else {
+                    recovery.remove();
+                  }
+                }, 900);
+              } catch (_) {}
+            })();
+            </script>""",
+            height=1,
+            width=1,
+            alt="Recuperação de tela cheia",
         )
+        if st.session_state.get("dash_fullscreen_kind") == "client_overview":
+            fs_client_id = int(st.session_state.get("dash_fullscreen_client_id") or 0)
+            fs_client = next((c for c in clients if int(c.get("id") or 0) == fs_client_id), None)
+            if fs_client is None or (allowed_client_ids is not None and fs_client_id not in allowed_client_ids):
+                st.error("O cliente da visão geral não está disponível no escopo atual.")
+            else:
+                fs_label = str(fs_client.get("name") or fs_client.get("client_name") or "Cliente")
+                render_client_dashboard(
+                    st, db_path, fs_client_id, fs_label,
+                    [m for m in enriched if int(m.get("client_id") or 0) == fs_client_id],
+                    [s for s in snmp_rows if int(s.get("client_id") or 0) == fs_client_id],
+                    palette, bool(can_edit_monitoring or is_admin_user), user,
+                    allowed_client_ids, fullscreen_mode=True,
+                )
+        else:
+            _render_custom_dashboards_tab(
+                st, db_ctx, db_path, user, clients, company_label, get_fernet, audit_event,
+                palette, can_edit_monitoring, is_admin_user, enriched, snmp_rows,
+                allowed_client_ids=allowed_client_ids,
+                fullscreen_mode=True,
+            )
         return
 
-    st.subheader("Monitoramento, Dashboards, Telemetria e Inventário")
+    st.subheader("Monitoração — Dashboards, Telemetria e Inventário")
     st.caption(
         "Dashboards configuráveis (Grade/Mapa) com páginas rotativas por cliente, agentes Go multiplataforma com criptografia assimétrica individual, coleta SNMP v1/v2c/v3 e inventário de hardware."
     )
 
-    tab_names = [
-        "Dashboards Personalizados",
-        "Painel Geral (Semáforos)",
-        "Detalhes da Máquina",
-        "Dispositivos SNMP",
-    ]
-    if can_edit_monitoring or is_admin_user:
-        tab_names.append("Agentes, Chaves e SNMP")
-    show_reports_tab = bool(can_access_reports and build_report_pdf_fn is not None)
-    if show_reports_tab:
-        tab_names.append("Relatórios de Monitoração")
-    tabs = st.tabs(tab_names)
+    tab_names = ["Visão Geral de Clientes", "Dashboards Personalizados", "Painel Geral"]
+    show_reports_tab = False
+    show_agents_tab = False
+    if not dashboard_viewer:
+        tab_names.extend(["Detalhes da Máquina", "Dispositivos SNMP"])
+        if can_edit_monitoring or is_admin_user:
+            tab_names.append("Agentes, Chaves e SNMP")
+        show_reports_tab = bool(can_access_reports and build_report_pdf_fn is not None)
+        if show_reports_tab:
+            tab_names.append("Relatórios de Monitoração")
+        show_agents_tab = bool(available_agent_assets().get("available"))
+        if show_agents_tab:
+            tab_names.append("Agentes")
+    # A keyed, change-aware tab control retains the selected section on reruns
+    # caused by widgets and refreshes; plain st.tabs always reopens tab zero.
+    tabs = st.tabs(tab_names, key="monitoring_main_tabs", on_change="rerun")
 
-    # TAB 0: DASHBOARDS CONFIGURÁVEIS (GRADE / MAPA / ROTAÇÃO)
+    # TAB 0: DASHBOARD PRINCIPAL PADRÃO, ISOLADO POR CLIENTE
     with tabs[0]:
-        _render_custom_dashboards_tab(
+        monitored_client_ids = {int(m.get("client_id") or 0) for m in enriched}
+        monitored_client_ids.update(int(item.get("client_id") or 0) for item in snmp_rows)
+        dashboard_clients = [c for c in clients if int(c.get("id") or 0) in monitored_client_ids]
+        if not dashboard_clients:
+            st.info("Não há clientes acessíveis com máquinas ou dispositivos monitorados.")
+        else:
+            client_choices = client_selector_options(dashboard_clients)
+            dashboard_client_label = st.selectbox(
+                "Cliente", list(client_choices), key="client_dashboard_selected_client"
+            )
+            dashboard_client_id = int(client_choices[dashboard_client_label])
+            dashboard_machines = [m for m in enriched if int(m.get("client_id") or 0) == dashboard_client_id]
+            dashboard_snmp = [r for r in snmp_rows if int(r.get("client_id") or 0) == dashboard_client_id]
+            render_client_dashboard(
+                st, db_path, dashboard_client_id, dashboard_client_label,
+                dashboard_machines, dashboard_snmp, palette,
+                bool(can_edit_monitoring or is_admin_user), user, allowed_client_ids,
+                fullscreen_mode=False,
+            )
+
+    # TAB 1: DASHBOARDS CONFIGURÁVEIS (GRADE / MAPA / ROTAÇÃO)
+    with tabs[1]:
+        _render_custom_dashboards_fragment(
             st, db_ctx, db_path, user, clients, company_label, get_fernet, audit_event,
             palette, can_edit_monitoring, is_admin_user, enriched, snmp_rows,
             allowed_client_ids=allowed_client_ids,
         )
 
-    # TAB 1: PAINEL GERAL / NOC / SEMÁFOROS
-    with tabs[1]:
-        refresh_col, auto_ref_col, filter_client_col, filter_status_col = st.columns([1.1, 1.5, 1.8, 1.4])
+    # TAB 2: PAINEL GERAL / NOC / SEMÁFOROS
+    with tabs[2]:
+        refresh_col, auto_ref_col, filter_client_col, filter_status_col = st.columns([1.1, 1.5, 1.8, 1.4], vertical_alignment="bottom")
+        refresh_col.markdown("<div aria-hidden='true' style='height:27px'></div>", unsafe_allow_html=True)
         if refresh_col.button("Atualizar painel", key="mon_refresh_now", width="stretch"):
             st.rerun()
         ov_refresh_label, ov_refresh_delta = _select_panel_refresh_delta(auto_ref_col, key="mon_refresh_interval_overview")
@@ -1943,8 +3446,8 @@ def render_monitoring_page(
         if (can_edit_monitoring or is_admin_user) and visible_static:
             with st.expander("Escolher qual item monitorado fica no semáforo de cada máquina", expanded=False):
                 st.caption(
-                    "Por padrão, cada semáforo exibe o status geral da máquina. Você pode vincular o semáforo de "
-                    "qualquer máquina a um item específico (CPU, RAM, disco específico, serviço, processo, atualizações, logs de segurança ou SNMP)."
+                    "O status geral continua sendo exibido por padrão. Além do item principal do semáforo, escolha até "
+                    "3 itens monitorados para aparecerem como indicadores adicionais no cartão de cada máquina."
                 )
                 tl_mach_map = {
                     f"{it['client_label']} · ID{int(it['client_machine_number']):04d} · {it['machine_name']}": it
@@ -1967,13 +3470,43 @@ def render_monitoring_page(
                         cur_idx = i_opt
                         break
                 chosen_opt_idx = st.selectbox(
-                    "Item exibido no semáforo desta máquina",
+                    "Item principal do semáforo desta máquina",
                     list(range(len(tl_options))),
                     index=cur_idx,
                     format_func=lambda i: tl_options[i]["display"],
                     key=f"mon_tl_cfg_item_{tl_mid}",
                 )
-                if st.button("Salvar item do semáforo", type="primary", key=f"mon_tl_cfg_save_{tl_mid}"):
+                primary_opt = tl_options[chosen_opt_idx]
+                primary_identity = (primary_opt["source_kind"], primary_opt["source_key"], primary_opt["snmp_target_name"])
+                extra_candidates = {
+                    idx: opt for idx, opt in enumerate(tl_options)
+                    if opt["source_kind"] != "overall"
+                    and (opt["source_kind"], opt["source_key"], opt["snmp_target_name"]) != primary_identity
+                }
+                cur_extra_items = normalize_monitoring_rules(tl_target.get("monitoring_rules_json")).get("traffic_light_items", [])
+                cur_extra_identities = {
+                    (extra.get("source_kind"), extra.get("source_key"), extra.get("snmp_target_name"))
+                    for extra in cur_extra_items
+                }
+                extra_defaults = [
+                    idx for idx, opt in extra_candidates.items()
+                    if (opt["source_kind"], opt["source_key"], opt["snmp_target_name"]) in cur_extra_identities
+                ]
+                chosen_extra_indices = st.multiselect(
+                    "Indicadores adicionais no cartão da máquina (até 3)",
+                    options=list(extra_candidates),
+                    default=extra_defaults,
+                    format_func=lambda idx: extra_candidates[idx]["display"],
+                    max_selections=3,
+                    key=f"mon_tl_cfg_extras_{tl_mid}",
+                )
+                if st.button("Salvar configuração dos semáforos", type="primary", key=f"mon_tl_cfg_save_{tl_mid}"):
+                    if not (can_edit_monitoring or is_admin_user):
+                        st.error("Você não tem permissão para editar a monitoração.")
+                        st.stop()
+                    if not _machines_in_allowed_scope(db_ctx, [tl_mid], allowed_client_ids):
+                        st.error("A máquina não pertence ao escopo de clientes autorizado.")
+                        st.stop()
                     chosen_opt = tl_options[chosen_opt_idx]
                     new_tl = {
                         "source_kind": chosen_opt["source_kind"],
@@ -1981,15 +3514,24 @@ def render_monitoring_page(
                         "snmp_target_name": chosen_opt["snmp_target_name"],
                         "label": chosen_opt["label"],
                     }
+                    new_extra_items = [
+                        {
+                            "source_kind": extra_candidates[idx]["source_kind"],
+                            "source_key": extra_candidates[idx]["source_key"],
+                            "snmp_target_name": extra_candidates[idx]["snmp_target_name"],
+                            "label": extra_candidates[idx]["label"],
+                        }
+                        for idx in chosen_extra_indices[:3]
+                    ]
                     with db_ctx() as conn:
-                        update_machine_monitoring_preferences(conn, tl_mid, traffic_light_item=new_tl)
-                    audit_event("UPDATE_TRAFFIC_LIGHT_ITEM", "agent_registration", tl_mid, new_tl)
-                    st.success(f"Semáforo de {tl_target['machine_name']} atualizado para: {chosen_opt['display']}.")
+                        update_machine_monitoring_preferences(conn, tl_mid, traffic_light_item=new_tl, traffic_light_items=new_extra_items)
+                    audit_event("UPDATE_TRAFFIC_LIGHT_ITEMS", "agent_registration", tl_mid, {"primary": new_tl, "additional": new_extra_items})
+                    st.success(f"Indicadores do cartão de {tl_target['machine_name']} atualizados ({len(new_extra_items)} adicional(is)).")
                     st.rerun()
 
         @st.fragment(run_every=ov_refresh_delta)
         def _live_overview_panel():
-            live_enriched, live_snmp = _load_enriched_monitoring_data(db_ctx, db_path, allowed_client_ids)
+            live_enriched, live_snmp = _load_enriched_monitoring_data(db_ctx, db_path, allowed_client_ids, get_fernet)
             visible = [
                 item
                 for item in live_enriched
@@ -1997,7 +3539,7 @@ def render_monitoring_page(
                 and (selected_status_filter == "Todos" or item["effective_status"] == selected_status_filter)
             ]
             st.caption(
-                f"Última atualização do painel: {datetime.now().astimezone().strftime('%H:%M:%S')} · "
+                f"Última atualização do painel: {format_server_datetime(server_now())} · "
                 f"Intervalo: {ov_refresh_label}"
             )
             counts = {code: sum(1 for item in visible if item["effective_status"] == code) for code in STATUS_META}
@@ -2009,8 +3551,40 @@ def render_monitoring_page(
             k5.metric("Offline", counts["OFFLINE"])
             k6.metric("Alvos SNMP", len(live_snmp))
 
+            def _open_snmp_device_details(collector_id: int, target_name: str, target_host: str) -> None:
+                st.session_state["monitoring_main_tabs"] = "Detalhes da Máquina"
+                st.session_state["mon_detail_snmp_identity"] = (collector_id, target_name, target_host)
+                st.session_state["mon_expand_snmp_detail"] = True
+                st.rerun(scope="app")
+
+            collector_client = {int(m["machine_id"]): (int(m["client_id"]), str(m["client_label"])) for m in live_enriched}
+            allowed_cids = {cid for cid, label in collector_client.values() if selected_client_filter == "Todos os clientes" or label == selected_client_filter}
+            snmp_visible = [s for s in live_snmp if int(s.get("collector_machine_id") or 0) in collector_client and (not allowed_cids or collector_client[int(s["collector_machine_id"])][0] in allowed_cids) and (selected_status_filter == "Todos" or str(s.get("status") or "UNKNOWN").upper() == selected_status_filter)]
+            if snmp_visible:
+                st.markdown("#### Dispositivos SNMP monitorados")
+                snmp_cols = st.columns(3)
+                for idx, snmp_item in enumerate(snmp_visible):
+                    with snmp_cols[idx % 3]:
+                        with st.container(border=True):
+                            snmp_status = str(snmp_item.get("status") or "UNKNOWN").upper()
+                            st.markdown(f"**{html.escape(str(snmp_item.get('target_name') or snmp_item.get('target_host') or 'Alvo SNMP'))}** · `{html.escape(str(snmp_item.get('target_host') or ''))}`<br/>{_status_badge_html(snmp_status)}", unsafe_allow_html=True)
+                            st.caption(f"Interfaces UP {snmp_item.get('interfaces_up', 0)} · DOWN {snmp_item.get('interfaces_down', 0)} · Coleta {_format_local_datetime(snmp_item.get('collected_at'))}")
+                            if not dashboard_viewer:
+                                snmp_collector_id = int(snmp_item.get("collector_machine_id") or 0)
+                                snmp_target_name = str(snmp_item.get("target_name") or "Alvo")
+                                snmp_target_host = str(snmp_item.get("target_host") or "")
+                                snmp_button_id = f"{snmp_collector_id}_{snmp_target_name}_{snmp_target_host}_{idx}"
+                                st.button(
+                                    "Abrir painel do dispositivo",
+                                    key=f"mon_snmp_detail_open_{snmp_button_id}",
+                                    on_click=_open_snmp_device_details,
+                                    args=(snmp_collector_id, snmp_target_name, snmp_target_host),
+                                    width="stretch",
+                                )
+
             if not visible:
-                st.info("Nenhuma máquina monitorada encontrada para o filtro atual.")
+                if not snmp_visible:
+                    st.info("Nenhuma máquina ou dispositivo SNMP monitorado encontrado para o filtro atual.")
                 return
 
             c_left, c_right = st.columns(2)
@@ -2058,7 +3632,14 @@ def render_monitoring_page(
                 else:
                     st.info("Aguardando primeiras coletas dos agentes.")
 
-            st.markdown("#### Semáforo de máquinas monitoradas")
+            st.markdown("#### Máquinas monitoradas")
+            def _open_machine_details(machine_select_label: str) -> None:
+                # This callback runs before widgets are instantiated on rerun,
+                # so setting the keyed tab and selectbox values is safe.
+                st.session_state["monitoring_main_tabs"] = "Detalhes da Máquina"
+                st.session_state["mon_detail_machine"] = machine_select_label
+                st.rerun(scope="app")
+
             cols_per_row = 3
             for idx in range(0, len(visible), cols_per_row):
                 row_cols = st.columns(cols_per_row)
@@ -2067,11 +3648,34 @@ def render_monitoring_page(
                         with st.container(border=True):
                             item_client_snmp = [s for s in live_snmp if int(s["client_id"]) == int(item["client_id"])]
                             tl_info = _resolve_machine_traffic_light(item, item_client_snmp, db_path)
-                            st.markdown(
-                                f"**{html.escape(item['machine_name'])}** · `{html.escape(item['client_label'])}`<br/>"
-                                f"{_status_badge_html(tl_info['status'], tl_info['badge_text'])}",
-                                unsafe_allow_html=True,
+                            machine_select_label = (
+                                f"{item['client_label']} · ID{int(item['client_machine_number']):04d} · "
+                                f"{item['machine_name']} [{item['effective_status']}]"
                             )
+                            if dashboard_viewer:
+                                st.markdown(f"**{html.escape(str(item['machine_name']))}**")
+                            else:
+                                st.button(
+                                    str(item["machine_name"]),
+                                    key=f"mon_machine_detail_open_{int(item['machine_id'])}",
+                                    on_click=_open_machine_details,
+                                    args=(machine_select_label,),
+                                    width="stretch",
+                                )
+                            st.caption(str(item["client_label"]))
+                            st.markdown(_status_badge_html(tl_info["status"], tl_info["badge_text"]), unsafe_allow_html=True)
+                            if tl_info.get("extra_items"):
+                                indicator_html = []
+                                for extra in tl_info["extra_items"][:3]:
+                                    extra_color = STATUS_META.get(extra["status"], ("", "#94A3B8", ""))[1]
+                                    extra_text = f"{extra['label']}: {extra['display']}"
+                                    indicator_html.append(
+                                        f'<span title="{html.escape(extra_text, quote=True)}" '
+                                        f'style="display:inline-block;margin:4px 4px 0 0;padding:3px 8px;'
+                                        f'border:1px solid {extra_color};border-radius:999px;color:{extra_color};'
+                                        f'font-size:0.78rem;line-height:1.2">{html.escape(extra_text)}</span>'
+                                    )
+                                st.markdown("<div>" + "".join(indicator_html) + "</div>", unsafe_allow_html=True)
                             if tl_info["is_custom"]:
                                 st.caption(f"Semáforo vinculado a: {tl_info['item_label']}")
                             latest = item["latest"]
@@ -2098,8 +3702,39 @@ def render_monitoring_page(
 
         _live_overview_panel()
 
-    # TAB 2: DETALHES DA MÁQUINA
-    with tabs[2]:
+    if dashboard_viewer:
+        return
+
+    # TAB 3: DETALHES DA MÁQUINA
+    with tabs[3]:
+        if snmp_rows:
+            snmp_expander_requested = bool(st.session_state.pop("mon_expand_snmp_detail", False))
+            with st.expander("Detalhes de equipamentos SNMP (inclui alvos sem agente)", expanded=snmp_expander_requested):
+                snmp_detail_map = {
+                    f"{s.get('target_name', 'Alvo')} · {s.get('target_host', '')} · coletor {int(s.get('collector_machine_id') or 0)}": s
+                    for s in snmp_rows
+                }
+                requested_identity = st.session_state.pop("mon_detail_snmp_identity", None)
+                if isinstance(requested_identity, (tuple, list)) and len(requested_identity) == 3:
+                    requested_collector, requested_name, requested_host = requested_identity
+                    requested_label = next(
+                        (
+                            label for label, row in snmp_detail_map.items()
+                            if int(row.get("collector_machine_id") or 0) == int(requested_collector)
+                            and str(row.get("target_name") or "Alvo") == str(requested_name)
+                            and str(row.get("target_host") or "") == str(requested_host)
+                        ),
+                        None,
+                    )
+                    if requested_label is not None:
+                        st.session_state["mon_detail_snmp_target"] = requested_label
+                snmp_detail_label = st.selectbox("Dispositivo SNMP", list(snmp_detail_map), key="mon_detail_snmp_target")
+                selected_snmp_detail = snmp_detail_map[snmp_detail_label]
+                st.caption(f"Coleta: {_format_local_datetime(selected_snmp_detail.get('collected_at'))}")
+                _render_snmp_device_dashboard(
+                    st, selected_snmp_detail, db_path, "detail_snmp_direct",
+                    bool(can_edit_monitoring or is_admin_user), palette,
+                )
         if not enriched:
             st.info("Habilite ao menos uma máquina para monitoramento na aba 'Agentes, Chaves e SNMP'.")
         else:
@@ -2150,6 +3785,9 @@ def render_monitoring_page(
                         key=sel_key,
                     )
                     if dc_col2.button("Salvar disco crítico", type="primary", width="stretch", key=f"mon_crit_disk_save_{mid}"):
+                        if not _machines_in_allowed_scope(db_ctx, [mid], allowed_client_ids):
+                            st.error("A máquina não pertence ao escopo de clientes autorizado.")
+                            st.stop()
                         with db_ctx() as conn:
                             updated_rules_pref = update_machine_monitoring_preferences(conn, mid, critical_disk_mount=sel_crit_mp)
                         # Update telemetry_latest.disk_max_percent immediately to reflect the chosen critical disk
@@ -2157,7 +3795,7 @@ def render_monitoring_page(
                             new_cd = resolve_critical_disk(selected_item_static["latest"], updated_rules_pref)
                             with open_telemetry_db(db_path) as tconn:
                                 tconn.execute(
-                                    "UPDATE telemetry_latest SET disk_max_percent=? WHERE machine_id=?",
+                                    "UPDATE telemetry_latest SET disk_max_percent=%s WHERE machine_id=%s",
                                     (float(new_cd["percent"]), mid),
                                 )
                         audit_event("UPDATE_CRITICAL_DISK", "agent_registration", mid, {"critical_disk_mount": sel_crit_mp or "auto"})
@@ -2168,7 +3806,7 @@ def render_monitoring_page(
 
             @st.fragment(run_every=det_refresh_delta)
             def _live_machine_detail_panel():
-                live_enriched, _ = _load_enriched_monitoring_data(db_ctx, db_path, allowed_client_ids)
+                live_enriched, live_snmp = _load_enriched_monitoring_data(db_ctx, db_path, allowed_client_ids, get_fernet)
                 item = next((x for x in live_enriched if int(x["machine_id"]) == mid), selected_item_static)
                 latest = item["latest"]
                 thresholds = normalize_thresholds(item.get("thresholds_json"))
@@ -2182,18 +3820,114 @@ def render_monitoring_page(
                     f"Agent UUID: `{item['agent_uuid']}` · Geração: `#{item['key_generation']}` · "
                     f"Fingerprint: `{item['key_fingerprint'] or 'ainda não pareado'}` · "
                     f"Coleta agente: `{AGENT_INTERVAL_LABELS.get(int(item['interval_seconds']), str(item['interval_seconds']) + 's')}` · "
-                    f"Painel atualizado às `{datetime.now().astimezone().strftime('%H:%M:%S')}` ({det_refresh_label})"
+                    f"Painel atualizado às `{format_server_datetime(server_now())}` ({det_refresh_label})"
                 )
+
+                dashboard_labels = {
+                    "status": "Estado da máquina", "cpu": "CPU (%)", "ram": "RAM (%)",
+                    "disk": "Disco (%)", "uptime": "Uptime", "load": "Load 1m",
+                    "network": "Rede RX / TX", "tcp": "Conexões TCP", "services": "Serviços com falha",
+                    "processes": "Processos", "swap": "Swap (%)",
+                }
+                with open_telemetry_db(db_path) as tconn:
+                    saved_fields = get_machine_dashboard_preferences(tconn, mid)
+                if saved_fields is None:
+                    saved_fields = list(MACHINE_DASHBOARD_DEFAULT_FIELDS)
+                initial_fields = [f for f in saved_fields if f in MACHINE_DASHBOARD_FIELDS]
+                with st.expander("Painel personalizável da máquina (Agente)", expanded=True):
+                    st.caption("Escolha os itens principais que deseja manter neste painel. A seleção é salva por máquina e não altera cadastro nem modalidade de monitoração.")
+                    chosen_field_labels = st.multiselect(
+                        "Itens exibidos — adicione ou remova itens",
+                        options=[dashboard_labels[f] for f in MACHINE_DASHBOARD_FIELDS],
+                        default=[dashboard_labels[f] for f in initial_fields],
+                        key=f"agent_detail_fields_{mid}",
+                    )
+                    selected_fields = [f for f in MACHINE_DASHBOARD_FIELDS if dashboard_labels[f] in chosen_field_labels]
+                    if can_edit_monitoring or is_admin_user:
+                        if st.button("Salvar itens do painel", key=f"save_agent_detail_fields_{mid}", type="primary"):
+                            with open_telemetry_db(db_path) as tconn:
+                                save_machine_dashboard_preferences(tconn, mid, selected_fields)
+                            st.success("Itens do painel salvos para esta máquina.")
+                            st.rerun()
+                    else:
+                        st.caption("Somente visualização; é necessária permissão de edição para salvar alterações.")
+                    if latest:
+                        values = {
+                            "status": str(item.get("effective_status") or "—"),
+                            "cpu": f"{float(latest.get('cpu_percent') or 0):.1f}%",
+                            "ram": f"{float(latest.get('ram_percent') or 0):.1f}%",
+                            "disk": f"{float(latest.get('disk_max_percent') or 0):.1f}%",
+                            "uptime": _format_uptime(latest.get("uptime_seconds") or 0),
+                            "load": f"{float(latest.get('cpu_load_1m') or 0):.2f}",
+                            "network": f"RX {_format_bps(latest.get('net_rx_bps') or 0)} · TX {_format_bps(latest.get('net_tx_bps') or 0)}",
+                            "tcp": f"{int(latest.get('tcp_total') or 0)} total · {int(latest.get('tcp_established') or 0)} estabelecidas",
+                            "services": str(int(latest.get("services_failed") or 0)),
+                            "processes": str(int(latest.get("process_count") or 0)),
+                            "swap": f"{float(latest.get('swap_percent') or 0):.1f}%",
+                        }
+                        for start in range(0, len(selected_fields), 4):
+                            cols = st.columns(min(4, len(selected_fields) - start))
+                            for col, field in zip(cols, selected_fields[start:start + 4]):
+                                col.metric(dashboard_labels[field], values[field])
+                    else:
+                        st.info("As métricas aparecerão quando a máquina enviar telemetria.")
+
+                with st.expander("Health check por máquina — funções principais", expanded=True):
+                    health_rows = build_machine_health_checks(item)
+                    hc1, hc2, hc3, hc4 = st.columns(4)
+                    hc1.metric("OK", sum(r["Estado"] == "OK" for r in health_rows))
+                    hc2.metric("Atenção", sum(r["Estado"] == "WARN" for r in health_rows))
+                    hc3.metric("Crítico", sum(r["Estado"] in ("CRIT", "OFFLINE") for r in health_rows))
+                    hc4.metric("Pendente", sum(r["Estado"] in ("PENDING", "REVOKED") for r in health_rows))
+                    st.dataframe(health_rows, width="stretch", hide_index=True)
+
+                linked_snmp = [s for s in live_snmp if int(s.get("collector_machine_id") or 0) == mid]
+                if linked_snmp:
+                    with st.expander(f"Painéis SNMP coletados por esta máquina ({len(linked_snmp)})", expanded=False):
+                        st.caption("Modelos por classe: máquina, switch, roteador Wi-Fi, roteador, impressora ou outros. Os campos selecionados são salvos por dispositivo.")
+                        for snmp_device in linked_snmp:
+                            with st.container(border=True):
+                                st.markdown(f"#### {html.escape(str(snmp_device.get('target_name') or 'Alvo SNMP'))} · {html.escape(str(snmp_device.get('target_host') or ''))}")
+                                st.caption(f"Coleta: {_format_local_datetime(snmp_device.get('collected_at'))}")
+                                _render_snmp_device_dashboard(
+                                    st, snmp_device, db_path, f"detail_snmp_{mid}",
+                                    bool(can_edit_monitoring or is_admin_user), palette,
+                                )
 
                 if not latest:
                     st.info("Nenhuma telemetria foi recebida ainda para esta máquina.")
                     return
 
-                for alert in json.loads(latest.get("alerts_json") or "[]"):
+                if can_edit_monitoring or is_admin_user:
+                    cleanup_notice = st.session_state.pop(f"inactive_snmp_cleanup_{mid}", None)
+                    if cleanup_notice:
+                        st.success(cleanup_notice)
+                    if st.button(
+                        "Remover mensagens SNMP de dispositivos inativos",
+                        key=f"remove_inactive_snmp_messages_{mid}",
+                        help="Remove do estado atual os alertas de dispositivos SNMP que não estão mais configurados neste coletor. O histórico de coletas não é apagado.",
+                    ):
+                        with db_ctx() as cleanup_conn:
+                            with open_telemetry_db(db_path) as tconn:
+                                removed = remove_inactive_snmp_messages(cleanup_conn, tconn, get_fernet(), mid)
+                        st.session_state[f"inactive_snmp_cleanup_{mid}"] = (
+                            "Limpeza concluída: "
+                            f"{removed['alerts_removed']} mensagem(ns), "
+                            f"{removed['results_removed']} resultado(s) SNMP e "
+                            f"{removed['latest_rows_removed']} linha(s) ativa(s) obsoleta(s) removidos. "
+                            "O histórico de amostras foi preservado."
+                        )
+                        st.rerun()
+
+                detail_alerts = json.loads(latest.get("alerts_json") or "[]")
+                for alert in detail_alerts:
                     (st.error if alert.get("level") == "CRIT" else st.warning)(alert.get("message", ""))
 
                 payload = json.loads(latest.get("payload_json") or "{}")
                 disks = payload.get("disks") or []
+                disk_rules = normalize_monitoring_rules(item.get("monitoring_rules_json"))["disk_rules"]
+                disabled_mounts = {str(r.get("mountpoint") or "").casefold() for r in disk_rules if not r.get("enabled", True)}
+                disks = [d for d in disks if str(d.get("mountpoint") or d.get("device") or "").casefold() not in disabled_mounts]
                 processes = payload.get("processes") or {}
                 services = payload.get("services") or []
                 tcp_info = payload.get("tcp_connections") or {}
@@ -2254,8 +3988,10 @@ def render_monitoring_page(
                 hours = WINDOW_OPTIONS[selected_window_label]
                 since_iso = (datetime.now(timezone.utc) - timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
                 with open_telemetry_db(db_path) as tconn:
-                    samples = [dict(r) for r in tconn.execute("SELECT * FROM telemetry_samples WHERE machine_id=? AND collected_at>=? ORDER BY collected_at ASC", (mid, since_iso)).fetchall()]
-                    events = [dict(r) for r in tconn.execute("SELECT * FROM telemetry_events WHERE machine_id=? ORDER BY created_at DESC LIMIT 20", (mid,)).fetchall()]
+                    samples = [dict(r) for r in tconn.execute("SELECT * FROM telemetry_samples WHERE machine_id=%s AND collected_at>=%s ORDER BY collected_at DESC LIMIT 240", (mid, since_iso)).fetchall()]
+                    events = [dict(r) for r in tconn.execute("SELECT * FROM telemetry_events WHERE machine_id=%s ORDER BY created_at DESC LIMIT 20", (mid,)).fetchall()]
+                    security_events = list_security_alert_events(tconn, mid, limit=30)
+                samples.reverse()
 
                 if samples:
                     times = [_utc_iso_to_local_dt(s["collected_at"]) or s["collected_at"] for s in samples]
@@ -2295,7 +4031,7 @@ def render_monitoring_page(
                     if disks:
                         fig_disks = go.Figure(
                             go.Bar(
-                                x=[d.get("mountpoint") or d.get("device") or "?" for d in disks],
+                                x=[d.get("mountpoint") or d.get("device") or "%s" for d in disks],
                                 y=[float(d.get("percent") or 0) for d in disks],
                                 marker_color=["#EF4444" if float(d.get("percent") or 0) >= thresholds["disk_crit"] else "#F59E0B" if float(d.get("percent") or 0) >= thresholds["disk_warn"] else "#22C55E" for d in disks],
                                 text=[f"{float(d.get('percent') or 0):.1f}%" for d in disks],
@@ -2311,7 +4047,7 @@ def render_monitoring_page(
                         rev_top = list(reversed(top_mem[:10]))
                         fig_proc = go.Figure(
                             go.Bar(
-                                y=[f"{p.get('name', '?')} ({p.get('pid', '')})" for p in rev_top],
+                                y=[f"{p.get('name', '%s')} ({p.get('pid', '')})" for p in rev_top],
                                 x=[_proc_mem_pct(p) for p in rev_top],
                                 text=[
                                     f"{_proc_mem_pct(p):.1f}% ({_format_bytes(p.get('rss_bytes', 0))})"
@@ -2399,8 +4135,58 @@ def render_monitoring_page(
                             if sec_pl:
                                 st.markdown(_status_badge_html(str(sec_pl.get("status") or "OK").upper()), unsafe_allow_html=True)
                                 st.write(sec_pl.get("summary") or "Sem detalhes.")
+                                sec_metrics = [m for m in (sec_pl.get("metrics") or []) if isinstance(m, dict)]
+                                if sec_metrics:
+                                    st.caption("Eventos agregados na janela de coleta; linhas completas, usuários e endereços IP não são enviados pelo agente.")
+                                    st.dataframe(
+                                        [{"Evento / indicador": m.get("name", ""), "Contagem": m.get("value", ""), "Unidade": m.get("unit", "")} for m in sec_metrics[:50]],
+                                        width="stretch", hide_index=True,
+                                    )
                             else:
                                 st.caption("Aguardando coleta do agente atualizado (`Synapse: Security Logs`).")
+                            st.caption("O agente envia contagens agregadas, sem linhas de log, nomes de usuários ou endereços IP. Cada novo aumento de eventos gera uma ocorrência separada.")
+                            if security_events:
+                                st.markdown("**Ocorrências recentes**")
+                                for sec_event in security_events[:15]:
+                                    event_id = int(sec_event["id"])
+                                    with st.container(border=True):
+                                        st.markdown(
+                                            f"{_status_badge_html(str(sec_event.get('status') or 'WARN'))} "
+                                            f"**Evento #{event_id}** · {_format_local_datetime(sec_event.get('created_at'))}",
+                                            unsafe_allow_html=True,
+                                        )
+                                        st.write(sec_event.get("summary") or "Evento de segurança reportado.")
+                                        disposition = str(sec_event.get("acknowledgement") or "")
+                                        if disposition:
+                                            label = "Resolvido" if disposition == "resolved" else ("Confirmado" if disposition == "confirmed" else "Reconhecido")
+                                            st.success(f"{label} por {sec_event.get('acknowledged_by') or 'usuário'} em {_format_local_datetime(sec_event.get('acknowledged_at'))}.")
+                                        elif can_edit_monitoring or is_admin_user:
+                                            ack_col, confirm_col = st.columns(2)
+                                            if ack_col.button("Reconhecido", key=f"security_ack_{event_id}", width="stretch"):
+                                                with open_telemetry_db(db_path) as tconn:
+                                                    acknowledge_security_alert_event(tconn, event_id, acknowledgement="acknowledged", actor_username=str(user.get("username") or ""))
+                                                audit_event("ACK_SECURITY_ALERT_EVENT", "security_alert_event", event_id, {"machine_id": mid, "acknowledgement": "acknowledged"})
+                                                st.rerun()
+                                            confirm_resolve = confirm_col.checkbox("Confirmo que tratei este evento", key=f"security_resolve_check_{event_id}")
+                                            if confirm_col.button("Resolvido", key=f"security_confirm_{event_id}", width="stretch", disabled=not confirm_resolve):
+                                                with open_telemetry_db(db_path) as tconn:
+                                                    acknowledge_security_alert_event(tconn, event_id, acknowledgement="resolved", actor_username=str(user.get("username") or ""))
+                                                with db_ctx() as conn:
+                                                    owner = conn.execute("SELECT m.name,m.client_id FROM machines m WHERE m.id=%s", (int(mid),)).fetchone()
+                                                    if owner:
+                                                        apply_monitoring_transition(
+                                                            conn, machine_id=int(mid), claimed_client_id=int(owner["client_id"]),
+                                                            target_kind="security",
+                                                            target_name=f"{owner['name']} · Logs de Segurança · Evento #{event_id}",
+                                                            previous_status=str(sec_event.get("status") or "WARN"), new_status="OK",
+                                                            notification_rule_id="security-event-resolution",
+                                                            transition_id=f"security-resolved:{event_id}",
+                                                            details=f"Resolvido por {user.get('username') or 'administrador'}.",
+                                                        )
+                                                audit_event("RESOLVE_SECURITY_ALERT_EVENT", "security_alert_event", event_id, {"machine_id": mid, "acknowledgement": "resolved"})
+                                                st.rerun()
+                            elif sec_pl:
+                                st.caption("Nenhuma ocorrência nova registrada nesta condição. Eventos futuros serão listados e alertados separadamente.")
                     if local_plugins:
                         st.markdown("**Todas as checagens nativas Synapse e plugins reportados**")
                         st.dataframe(
@@ -2453,8 +4239,11 @@ def render_monitoring_page(
                         if can_edit_machines:
                             os_detected = f"{hw.get('os_name', '')} {hw.get('os_version', '')}".strip()
                             if os_detected and st.button("Aplicar SO detectado ao cadastro da máquina", key=f"apply_hw_os_{mid}"):
+                                if not _machines_in_allowed_scope(db_ctx, [mid], allowed_client_ids):
+                                    st.error("A máquina não pertence ao escopo de clientes autorizado.")
+                                    st.stop()
                                 with db_ctx() as conn:
-                                    conn.execute("UPDATE machines SET operating_system=? WHERE id=?", (os_detected[:120], mid))
+                                    conn.execute("UPDATE machines SET operating_system=%s WHERE id=%s", (os_detected[:120], mid))
                                 audit_event("APPLY_HARDWARE_INVENTORY", "machine", mid, {"operating_system": os_detected[:120]})
                                 st.success("Sistema operacional atualizado no cadastro da máquina.")
                                 st.rerun()
@@ -2464,26 +4253,33 @@ def render_monitoring_page(
                     else:
                         st.info("Ainda não há transições de estado registradas.")
 
+                non_ok_causes = _build_non_ok_cause_rows(detail_alerts, latest.get("collected_at"))
+                if non_ok_causes:
+                    st.markdown("### Itens que alteraram o estado da máquina")
+                    st.caption("Causas registradas na última coleta, com o valor, estado ou resultado informado pelo agente.")
+                    st.dataframe(non_ok_causes, width="stretch", hide_index=True)
+
             _live_machine_detail_panel()
 
-    # TAB 3: DISPOSITIVOS SNMP
-    with tabs[3]:
-        snmp_bar1, snmp_bar2, _ = st.columns([1.2, 1.8, 3.0])
+    # TAB 4: DISPOSITIVOS SNMP
+    with tabs[4]:
+        snmp_bar1, snmp_bar2, _ = st.columns([1.2, 1.8, 3.0], vertical_alignment="bottom")
+        snmp_bar1.markdown("<div aria-hidden='true' style='height:27px'></div>", unsafe_allow_html=True)
         if snmp_bar1.button("Atualizar SNMP", key="mon_snmp_refresh_now", width="stretch"):
             st.rerun()
         snmp_refresh_label, snmp_refresh_delta = _select_panel_refresh_delta(snmp_bar2, key="mon_refresh_interval_snmp")
 
         @st.fragment(run_every=snmp_refresh_delta)
         def _live_snmp_panel():
-            live_enriched, live_snmp = _load_enriched_monitoring_data(db_ctx, db_path, allowed_client_ids)
+            live_enriched, live_snmp = _load_enriched_monitoring_data(db_ctx, db_path, allowed_client_ids, get_fernet)
             st.caption(
-                f"Última atualização do painel SNMP: {datetime.now().astimezone().strftime('%H:%M:%S')} · "
+                f"Última atualização do painel SNMP: {format_server_datetime(server_now())} · "
                 f"Intervalo: {snmp_refresh_label}"
             )
             if not live_snmp:
                 st.info("Nenhum dispositivo SNMP reportado ainda. Configure os alvos SNMP (v1, v2c ou v3) na aba 'Agentes, Chaves e SNMP' ou diretamente no agente instalado.")
                 return
-            reg_by_mid = {int(r["machine_id"]): r for r in live_enriched}
+            reg_by_mid = {int(r["machine_id"]): r for r in management_enriched}
             sc1, sc2, sc3, sc4 = st.columns(4)
             sc1.metric("Dispositivos SNMP", len(live_snmp))
             sc2.metric("OK", sum(1 for s in live_snmp if s["status"] == "OK"))
@@ -2499,117 +4295,236 @@ def render_monitoring_page(
             for snmp in live_snmp:
                 collector = reg_by_mid.get(int(snmp["collector_machine_id"]), {})
                 with st.expander(f"{snmp['target_name']} ({snmp['target_host']}) · {snmp['status']} · Coletor: {collector.get('machine_name', '-')}"):
-                    st.markdown(_status_badge_html(snmp["status"]), unsafe_allow_html=True)
-                    if snmp["error_message"]:
-                        st.error(snmp["error_message"])
-                    st.caption(f"sysName: `{snmp['sys_name'] or '-'}` · Uptime: `{_format_uptime(snmp['sys_uptime_seconds'])}` · Coleta: `{_format_local_datetime(snmp.get('collected_at'))}`")
-                    if snmp["sys_descr"]:
-                        st.text(snmp["sys_descr"])
-                    ifaces = json.loads(snmp.get("interfaces_json") or "[]")
-                    if ifaces:
-                        st.dataframe(ifaces[:100], width="stretch", hide_index=True)
-                    extra_vals = json.loads(snmp.get("extra_oids_json") or "{}")
-                    if isinstance(extra_vals, dict) and extra_vals:
-                        st.markdown("**Dados específicos de MIBs / OIDs coletados**")
-                        mib_rows = []
-                        for k, v in extra_vals.items():
-                            if isinstance(v, dict) and ("value" in v or "values" in v):
-                                raw_val = v.get("value") if "value" in v else json.dumps(v.get("values"), ensure_ascii=False)
-                                mib_rows.append(
-                                    {
-                                        "Perfil MIB": v.get("profile") or "-",
-                                        "Métrica / Objeto": k,
-                                        "OID": v.get("oid") or "-",
-                                        "Modo": str(v.get("mode") or "get").upper(),
-                                        "Valor": f"{raw_val} {v.get('unit') or ''}".strip(),
-                                    }
-                                )
-                            else:
-                                mib_rows.append({"Perfil MIB": "Extra", "Métrica / Objeto": k, "OID": "-", "Modo": "GET", "Valor": str(v)})
-                        st.dataframe(mib_rows, width="stretch", hide_index=True)
+                    st.caption(f"Coleta: {_format_local_datetime(snmp.get('collected_at'))}")
+                    _render_snmp_device_dashboard(
+                        st, snmp, db_path, "snmp_overview",
+                        bool(can_edit_monitoring or is_admin_user), palette,
+                    )
 
         _live_snmp_panel()
 
-    # TAB 4: GESTÃO DE AGENTES, CHAVES ASSIMÉTRICAS E CONFIGURAÇÃO ESTRUTURADA DE SNMP
+    # TAB 5: GESTÃO DE AGENTES, CHAVES ASSIMÉTRICAS E CONFIGURAÇÃO ESTRUTURADA DE SNMP
     has_agents_tab = bool(can_edit_monitoring or is_admin_user)
     if has_agents_tab:
-        with tabs[4]:
+        with tabs[5]:
             api_base_hint = (public_app_url.rstrip("/") if public_app_url else "https://SEU_SERVIDOR_SYNAPSE:8766")
+            agent_release = load_agent_release()
+
+            with db_ctx() as conn:
+                monitored_inventory = list_monitored_machines(conn, allowed_client_ids=allowed_client_ids)
+            with st.expander("Exibir ou ocultar máquinas nos painéis de monitoração", expanded=False):
+                st.caption("Ocultar remove a máquina somente dos painéis e relatórios de monitoração. O cadastro, o tipo configurado (Agente/SNMP), o agente, as credenciais e a coleta continuam inalterados; alvos SNMP dependentes também permanecem coletando. Você pode reexibi-la aqui a qualquer momento.")
+                if not monitored_inventory:
+                    st.info("Não há máquinas monitoradas neste escopo.")
+                else:
+                    machine_by_id = {int(r["machine_id"]): r for r in monitored_inventory}
+                    machine_labels = {
+                        mid: f"{r['client_label']} · ID{int(r['client_machine_number']):04d} · {r['machine_name']} · {'Agente' if r['monitoring_mode'] == 'agent' else 'SNMP'}"
+                        for mid, r in machine_by_id.items()
+                    }
+                    selected_machine_id = st.selectbox(
+                        "Máquina monitorada", list(machine_by_id),
+                        format_func=lambda mid: machine_labels[int(mid)],
+                        key="monitoring_panel_visibility_machine_id_v2",
+                    )
+                    selected_machine = machine_by_id[int(selected_machine_id)]
+                    machine_id = int(selected_machine_id)
+                    st.caption("Visibilidade atual nos painéis: " + ("exibida" if selected_machine.get("monitoring_panels_visible", 1) else "oculta"))
+                    if selected_machine.get("monitoring_panels_visible", 1):
+                        confirm_hide = st.checkbox(
+                            "Confirmo ocultar esta máquina apenas dos painéis; manter cadastro, tipo e coleta",
+                            key=f"confirm_hide_monitoring_panels_{machine_id}",
+                        )
+                        if st.button(
+                            "Ocultar dos painéis", type="primary", disabled=not confirm_hide,
+                            key=f"hide_monitoring_panels_{machine_id}",
+                        ):
+                            with db_ctx() as conn:
+                                set_machine_monitoring_panels_visible(conn, machine_id, visible=False)
+                            audit_event("HIDE_MACHINE_FROM_MONITORING_PANELS", "machine", machine_id, {
+                                "monitoring_mode_preserved": selected_machine["monitoring_mode"],
+                                "collection_preserved": True,
+                            })
+                            st.success("Máquina ocultada dos painéis. O cadastro, o modo e a coleta foram preservados.")
+                            st.rerun()
+                    else:
+                        st.info("Esta máquina está oculta dos painéis; a coleta continua ativa.")
+                        if st.button(
+                            "Reexibir nos painéis", type="primary",
+                            key=f"show_monitoring_panels_{machine_id}",
+                        ):
+                            with db_ctx() as conn:
+                                set_machine_monitoring_panels_visible(conn, machine_id, visible=True)
+                            audit_event("SHOW_MACHINE_IN_MONITORING_PANELS", "machine", machine_id, {
+                                "monitoring_mode_preserved": selected_machine["monitoring_mode"],
+                                "collection_preserved": True,
+                            })
+                            st.success("Máquina reexibida nos painéis.")
+                            st.rerun()
 
             fresh_token = st.session_state.pop("mon_fresh_enrollment_token", None)
             if fresh_token:
                 int_hint = int(fresh_token.get("interval_seconds") or DEFAULT_INTERVAL_SECONDS)
+                binary_hint = "synapse-agent"
                 st.success(
-                    f"Token único de pareamento gerado para **{fresh_token['machine_label']}** (geração #{fresh_token['key_generation']}). "
+                    f"Token único de pareamento gerado para **{fresh_token['machine_label']}** "
+                    f"(geração #{fresh_token['key_generation']}, agente de monitoração). "
                     f"Válido até `{fresh_token['enrollment_expires_at']}`. Copie agora — ele não será exibido novamente."
                 )
                 st.code(fresh_token["enrollment_token"], language="text")
-                st.markdown("**Comandos de primeira conexão (intervalo escolhe entre 30, 60, 120, 180 ou 300 segundos):**")
-                st.code(
-                    f"# Linux / macOS\n"
-                    f"sudo synapse-agent enroll --server {api_base_hint} --token {fresh_token['enrollment_token']} --interval {int_hint}\n"
-                    f"sudo synapse-agent install-service\n\n"
-                    f"# Windows (PowerShell como Administrador)\n"
-                    f"synapse-agent.exe enroll --server {api_base_hint} --token {fresh_token['enrollment_token']} --interval {int_hint}\n"
-                    f"synapse-agent.exe install-service",
-                    language="bash",
+                st.markdown("**Comandos de primeira conexão (intervalo escolhe entre 60, 120, 180 ou 300 segundos):**")
+                install_instructions = (
+                    "# Linux / macOS\n"
+                    f"sudo {binary_hint} enroll --server {api_base_hint} --token {fresh_token['enrollment_token']} --interval {int_hint}\n"
+                    f"sudo {binary_hint} install-service\n"
+                    + "\n"
+                    + f"# Windows (PowerShell como Administrador)\n"
+                    + f"{binary_hint}.exe enroll --server {api_base_hint} --token {fresh_token['enrollment_token']} --interval {int_hint}\n"
+                    + f"{binary_hint}.exe install-service"
+                )
+                st.code(install_instructions, language="bash")
+                st.info(
+                    "Se o servidor usa certificado autoassinado ou uma CA privada, copie o certificado público confiável para a máquina do agente e acrescente `--ca-cert /caminho/synapse-server-ca.crt` ao comando `enroll` (no Windows, informe o caminho do arquivo PEM). Não use opções para ignorar a verificação TLS."
                 )
 
             with db_ctx() as conn:
-                ensure_monitoring_schema(conn)
-                q_unreg = """
-                    SELECT m.id, m.name, m.client_machine_number, m.client_id,
-                           COALESCE(NULLIF(c.company,''), c.name) AS client_label
-                    FROM machines m
-                    JOIN clients c ON c.id = m.client_id
-                    LEFT JOIN agent_registrations ar ON ar.machine_id = m.id
-                    WHERE ar.id IS NULL
-                """
-                if allowed_client_ids is not None:
-                    if not allowed_client_ids:
-                        unreg_machines = []
-                    else:
-                        ordered = sorted(allowed_client_ids)
-                        ph = ",".join("?" for _ in ordered)
-                        unreg_machines = conn.execute(q_unreg + f" AND m.client_id IN ({ph}) ORDER BY client_label COLLATE NOCASE, m.name COLLATE NOCASE", ordered).fetchall()
-                else:
-                    unreg_machines = conn.execute(q_unreg + " ORDER BY client_label COLLATE NOCASE, m.name COLLATE NOCASE").fetchall()
+                all_pairing_candidates = list_machines_requiring_agent_pairing(
+                    conn, allowed_client_ids=allowed_client_ids
+                )
+            scanned_machine_ids = {int(mid) for mid in st.session_state.get("mon_monitoring_flag_scan_ids", [])}
+            unreg_machines = [
+                row for row in all_pairing_candidates
+                if (
+                    (row.get("agent_registration_id") is None and row.get("monitoring_mode") != "snmp")
+                    or int(row["id"]) in scanned_machine_ids
+                )
+            ]
 
-            with st.expander("Habilitar monitoramento em uma máquina cadastrada", expanded=not enriched):
+            with st.expander("Parear agente de monitoração ou snmp em máquina cadastrada", expanded=not management_enriched):
+                if st.button("Varrer banco por flags de monitoração sem coleta ativa", key="mon_scan_monitoring_flags", type="secondary"):
+                    with db_ctx() as conn:
+                        scan_results = scan_machines_with_monitoring_flags(conn, allowed_client_ids=allowed_client_ids)
+                    st.session_state["mon_monitoring_flag_scan_ids"] = [int(r["id"]) for r in scan_results]
+                    st.session_state["mon_monitoring_flag_scan_time"] = datetime.now().astimezone().strftime("%d/%m/%Y %H:%M:%S")
+                    st.session_state["mon_monitoring_flag_scan_count"] = len(scan_results)
+                    st.rerun()
+                scan_count = st.session_state.get("mon_monitoring_flag_scan_count")
+                if scan_count is not None:
+                    st.info(f"Última varredura: {scan_count} máquina(s) com monitoração configurada, mas sem caminho de coleta funcional — {st.session_state.get('mon_monitoring_flag_scan_time', '')}. Foram adicionadas à lista abaixo; nenhuma configuração foi alterada automaticamente.")
+                st.caption("Alvos SNMP são coletados pelo agente coletor já pareado e não recebem token próprio. A escolha abaixo pode reparar o coletor SNMP ou gerar/reemitir token de agente, conforme o tipo selecionado.")
                 if not unreg_machines:
-                    st.info("Todas as máquinas acessíveis já possuem agente configurado ou não há máquinas cadastradas.")
+                    st.info("Não há máquinas aguardando pareamento ou correção de monitoração neste escopo.")
                 else:
-                    unreg_map = {f"{r['client_label']} · ID{int(r['client_machine_number']):04d} · {r['name']}": int(r["id"]) for r in unreg_machines}
-                    with st.form("provision_agent_form"):
-                        target_label = st.selectbox("Máquina a monitorar", list(unreg_map))
-                        pc1, pc2, pc3 = st.columns(3)
-                        interval_new = pc1.selectbox(
-                            "Intervalo de atualização do agente",
-                            list(AGENT_INTERVAL_OPTIONS),
-                            index=list(AGENT_INTERVAL_OPTIONS).index(DEFAULT_INTERVAL_SECONDS),
-                            format_func=lambda s: AGENT_INTERVAL_LABELS[s],
-                        )
-                        offline_new = pc2.number_input("Marcar offline após (segundos)", min_value=60, max_value=86400, value=DEFAULT_OFFLINE_AFTER_SECONDS, step=30)
-                        ttl_new = pc3.number_input("Validade do token inicial (horas)", min_value=1, max_value=168, value=24, step=1)
-                        services_new = st.text_input("Serviços críticos monitorados (vírgula)", placeholder="ex.: postgresql, nginx, ssh")
-                        processes_new = st.text_input("Processos obrigatórios (vírgula)", placeholder="ex.: postgres, dockerd")
-                        snmp_new = st.checkbox("Habilitar esta máquina como coletor SNMP da rede local", value=False)
-                        if st.form_submit_button("Ativar monitoramento e gerar token inicial", type="primary"):
-                            mid_new = unreg_map[target_label]
-                            with db_ctx() as conn:
-                                created = provision_agent_registration(
-                                    conn, mid_new,
-                                    interval_seconds=int(interval_new),
-                                    offline_after_seconds=int(offline_new),
-                                    monitored_services=[s.strip() for s in services_new.split(",") if s.strip()],
-                                    monitored_processes=[p.strip() for p in processes_new.split(",") if p.strip()],
-                                    snmp_enabled=bool(snmp_new),
-                                    fernet=get_fernet(),
-                                    token_ttl_hours=int(ttl_new),
-                                )
-                            audit_event("PROVISION_AGENT", "machine", mid_new, {"agent_uuid": created["agent_uuid"], "key_generation": created["key_generation"], "interval_seconds": int(interval_new)})
-                            st.session_state["mon_fresh_enrollment_token"] = {**created, "machine_label": target_label, "interval_seconds": int(interval_new)}
-                            st.rerun()
+                    row_by_label = {
+                        f"{r['client_label']} · ID{int(r['client_machine_number']):04d} · {r['name']} [{r.get('repair_reason', 'Não monitorada')}]": r
+                        for r in unreg_machines
+                    }
+                    target_label = st.selectbox("Máquina cadastrada", list(row_by_label), key="mon_pair_target")
+                    target_row = row_by_label[target_label]
+                    pair_mode = st.radio(
+                        "Tipo de monitoração a configurar",
+                        ["Agente", "SNMP"],
+                        index=1 if target_row.get("monitoring_mode") == "snmp" else 0,
+                        horizontal=True,
+                        key="mon_pair_mode",
+                    )
+                    if pair_mode == "Agente":
+                        with st.form("provision_agent_form"):
+                            interval_new = st.selectbox(
+                                "Intervalo de atualização do agente",
+                                list(AGENT_INTERVAL_OPTIONS),
+                                index=list(AGENT_INTERVAL_OPTIONS).index(DEFAULT_INTERVAL_SECONDS),
+                                format_func=lambda s: AGENT_INTERVAL_LABELS[s],
+                            )
+                            pc1, pc2 = st.columns(2)
+                            offline_new = pc1.number_input("Marcar offline após (minutos)", min_value=1, max_value=1440, value=max(1, DEFAULT_OFFLINE_AFTER_SECONDS // 60), step=1)
+                            ttl_new = pc2.number_input("Validade do token inicial (horas)", min_value=1, max_value=168, value=24, step=1)
+                            services_new = st.text_input("Serviços críticos monitorados (vírgula)", placeholder="ex.: postgresql, nginx, ssh")
+                            processes_new = st.text_input("Processos obrigatórios (vírgula)", placeholder="ex.: postgres, dockerd")
+                            snmp_new = st.checkbox("Habilitar esta máquina como coletor SNMP da rede local", value=False)
+                            if st.form_submit_button("Ativar agente e gerar token inicial", type="primary"):
+                                mid_new = int(target_row["id"])
+                                with db_ctx() as conn:
+                                    if target_row.get("agent_registration_id"):
+                                        if target_row.get("agent_status") == "active":
+                                            configure_machine_monitoring(
+                                                conn, mid_new, monitoring_mode="agent", fernet=get_fernet(),
+                                                is_snmp_collector=bool(snmp_new), interval_seconds=int(interval_new),
+                                                actor_username=str(user.get("username") or ""),
+                                            )
+                                            created = {"agent_uuid": "existing", "key_generation": 0, "enrollment_token": ""}
+                                        else:
+                                            created = reissue_agent_enrollment(
+                                                conn, mid_new, actor_username=str(user.get("username") or ""),
+                                                reason="Repareamento solicitado pela varredura de flags de monitoração",
+                                                token_ttl_hours=int(ttl_new),
+                                            )
+                                    else:
+                                        created = provision_agent_registration(
+                                            conn, mid_new,
+                                            interval_seconds=int(interval_new),
+                                            offline_after_seconds=int(offline_new) * 60,
+                                            monitored_services=[s.strip() for s in services_new.split(",") if s.strip()],
+                                            monitored_processes=[s.strip() for s in processes_new.split(",") if s.strip()],
+                                            snmp_enabled=bool(snmp_new),
+                                            fernet=get_fernet(), token_ttl_hours=int(ttl_new),
+                                        )
+                                if created.get("enrollment_token"):
+                                    audit_event("PROVISION_AGENT", "machine", mid_new, {"agent_uuid": created["agent_uuid"], "key_generation": created["key_generation"], "interval_seconds": int(interval_new)})
+                                    st.session_state["mon_fresh_enrollment_token"] = {**created, "machine_label": target_label, "interval_seconds": int(interval_new)}
+                                else:
+                                    audit_event("REACTIVATE_AGENT_MONITORING", "machine", mid_new, {"monitoring_mode": "agent", "snmp_enabled": bool(snmp_new)})
+                                    st.success("Monitoramento via agente reativado usando o registro e as chaves existentes.")
+                                st.session_state.pop("mon_pair_target", None)
+                                st.rerun()
+                    else:
+                        mid_snmp = int(target_row["id"])
+                        with db_ctx() as conn:
+                            snmp_collectors = [c for c in list_snmp_collector_agents(conn, client_id=int(target_row["client_id"]), exclude_machine_id=mid_snmp) if c.get("status") == "active"]
+                        if not snmp_collectors:
+                            st.warning("Não há agente coletor SNMP ativo para este cliente. Pareie primeiro um agente e habilite nele a coleta SNMP.")
+                        else:
+                            old_cfgs = decrypt_snmp_targets(get_fernet(), target_row.get("snmp_config_encrypted"))
+                            old_cfg = old_cfgs[0] if old_cfgs else {}
+                            old_snmp_version = str(old_cfg.get("version") or "v2c").lower()
+                            if old_snmp_version not in SNMP_VERSIONS:
+                                old_snmp_version = "v2c"
+                            collector_map = {
+                                f"{c['machine_name']} · ID{int(c['client_machine_number']):04d} · {_format_local_datetime(c.get('last_seen_at')) if c.get('last_seen_at') else 'sem horário recente'}": int(c["machine_id"])
+                                for c in snmp_collectors
+                            }
+                            with st.form("pair_snmp_machine_form"):
+                                collector_label = st.selectbox("Agente coletor SNMP", list(collector_map))
+                                snmp_c1, snmp_c2 = st.columns(2)
+                                snmp_name = snmp_c1.text_input("Nome do dispositivo", value=str(old_cfg.get("name") or target_row.get("name") or "")[:100])
+                                snmp_host = snmp_c2.text_input("IP ou hostname", value=str(old_cfg.get("host") or target_row.get("ip_address") or "")[:255])
+                                snmp_p1, snmp_p2 = st.columns(2)
+                                snmp_port = snmp_p1.number_input("Porta SNMP", min_value=1, max_value=65535, value=int(old_cfg.get("port") or 161))
+                                snmp_version = snmp_p2.selectbox("Versão SNMP", list(SNMP_VERSIONS), index=list(SNMP_VERSIONS).index(old_snmp_version))
+                                snmp_community = st.text_input("Community (v1/v2c)", value=str(old_cfg.get("community") or ""), type="password")
+                                sv1, sv2, sv3 = st.columns(3)
+                                snmp_v3_user = sv1.text_input("Usuário SNMPv3", value=str(old_cfg.get("v3_username") or ""))
+                                snmp_v3_auth = sv2.text_input("Senha de autenticação v3", value=str(old_cfg.get("v3_auth_password") or ""), type="password")
+                                snmp_v3_priv = sv3.text_input("Senha de privacidade v3", value=str(old_cfg.get("v3_priv_password") or ""), type="password")
+                                if st.form_submit_button("Salvar e ativar monitoração SNMP", type="primary"):
+                                    snmp_cfg = {
+                                        "name": snmp_name, "host": snmp_host, "port": int(snmp_port), "version": snmp_version,
+                                        "community": snmp_community, "v3_username": snmp_v3_user,
+                                        "v3_auth_password": snmp_v3_auth, "v3_priv_password": snmp_v3_priv,
+                                        "v3_security_level": str(old_cfg.get("v3_security_level") or "authPriv"),
+                                        "v3_auth_protocol": str(old_cfg.get("v3_auth_protocol") or "SHA"),
+                                        "v3_priv_protocol": str(old_cfg.get("v3_priv_protocol") or "AES"),
+                                    }
+                                    try:
+                                        with db_ctx() as conn:
+                                            configure_machine_monitoring(conn, mid_snmp, monitoring_mode="snmp", fernet=get_fernet(), snmp_collector_machine_id=collector_map[collector_label], snmp_config=snmp_cfg, actor_username=str(user.get("username") or ""))
+                                    except ValueError as exc:
+                                        st.error(str(exc))
+                                    else:
+                                        audit_event("REPAIR_SNMP_MONITORING", "machine", mid_snmp, {"collector_machine_id": collector_map[collector_label], "version": snmp_version})
+                                        st.success("Configuração SNMP salva criptografada; o equipamento usará o token do agente coletor, sem token próprio.")
+                                        st.session_state.pop("mon_pair_target", None)
+                                        st.rerun()
 
             # Biblioteca de MIBs específicas por equipamento (enviadas cifradas aos agentes)
             with db_ctx() as conn:
@@ -2716,142 +4631,123 @@ def render_monitoring_page(
                         st.warning("Perfil de MIB excluído.")
                         st.rerun()
 
-            # Gestão de Plugins Synapse e pacotes externos .mkp (exchange.checkmk.com)
+            # Catálogo de plugins Synapse e distribuição remota
             with db_ctx() as conn:
                 agent_plugins_list = list_agent_plugins(conn)
             machine_choice_map = {
                 f"{it['client_label']} · ID{int(it['client_machine_number']):04d} · {it['machine_name']} ({it.get('agent_os') or 'SO?'})": int(it["machine_id"])
-                for it in enriched
+                for it in management_enriched
             }
-            with st.expander(f"Plugins de Monitoração (Synapse e .mkp do exchange.checkmk.com) — {len(agent_plugins_list)} cadastrado(s)", expanded=False):
+            with st.expander(
+                f"Modelos prontos Synapse — {len(agent_plugins_list)} plugin(s) cadastrado(s)",
+                expanded=False,
+            ):
                 st.caption(
-                    "Amplie a monitoração dos agentes com pacotes .mkp baixados de https://exchange.checkmk.com, "
-                    "modelos prontos do Synapse ou scripts personalizados (.sh, .py, .ps1). "
+                    "Amplie a monitoração dos agentes com modelos originais do Synapse ou scripts personalizados (.sh, .py, .ps1). "
                     "Os scripts são entregues exclusivamente dentro da resposta criptografada (AES-256-GCM) e assinada (Ed25519), "
-                    "validados por SHA-256 no agente. Por segurança, a execução remota exige habilitação explícita no agente:"
+                    "validados por SHA-256 no agente. A atribuição explícita a máquinas nesta interface administrativa é a autorização para entrega e execução; "
+                    "um bloqueio local de emergência no agente pode impedir a execução. Os scripts rodam diretamente no host, como o usuário do serviço do agente, sem sandbox e com os privilégios desse processo; o timeout, limite de saída, assinatura/hash e triagem não isolam o host nem garantem que o código seja seguro. "
+                    "Dispositivos SNMP pertencem ao cliente e aparecem como hosts monitorados, mas não executam plugins locais: as consultas SNMP são realizadas pelo agente coletor associado. "
+                    "Somente administradores podem cadastrar, editar ou habilitar scripts. Antes de salvar/ativar e novamente antes de cada envio, o servidor compara modelos prontos e scripts personalizados com indicadores mantidos no banco e usa ClamAV do sistema, se instalado. Correspondência ou falha do scanner bloqueia o envio. Ausência de correspondência não comprova segurança."
                 )
-                st.code("sudo synapse-agent plugins mode --allow-remote=true   # Linux/macOS\nsynapse-agent.exe plugins mode --allow-remote=true   # Windows", language="bash")
+                st.code("sudo synapse-agent plugins mode --allow-remote=false   # bloqueio local de emergência", language="bash")
 
-                p_tab_mkp, p_tab_tpl, p_tab_custom, p_tab_assign = st.tabs([
-                    "Importar pacote .mkp (Checkmk Exchange)",
+                p_tab_tpl, p_tab_custom, p_tab_rest, p_tab_assign = st.tabs([
                     "Modelos prontos Synapse",
                     "Criar / editar script",
+                    "Monitoramento API REST",
                     "Atribuir aos agentes e gerenciar",
                 ])
 
-                with p_tab_mkp:
-                    st.warning(
-                        "Aviso — Função experimental: a importação de pacotes .mkp do exchange.checkmk.com é experimental "
-                        "e pode não funcionar com todos os plugins de terceiros (alguns pacotes exigem módulos Python externos, "
-                        "binários específicos ou APIs próprias de versões diferentes). Valide sempre em ambiente de testes antes "
-                        "de atribuir a máquinas em produção."
-                    )
-                    st.caption(
-                        "Baixe qualquer pacote .mkp em https://exchange.checkmk.com/packages e faça upload abaixo. "
-                        "O sistema extrai automaticamente scripts de agente (agents.tar) e definições SNMP (SNMPTree → Perfil de MIB SNMP)."
-                    )
-                    mkp_file = st.file_uploader("Enviar pacote Checkmk (.mkp)", type=["mkp", "gz", "tgz"], key="cmk_mkp_uploader")
-                    if mkp_file is not None:
-                        try:
-                            parsed_mkp = parse_checkmk_mkp_package(mkp_file.getvalue(), mkp_file.name)
-                            st.success(
-                                f"Pacote **{parsed_mkp['title']}** (v{parsed_mkp['version']}) analisado: "
-                                f"**{len(parsed_mkp['agent_scripts'])}** script(s) de agente · "
-                                f"**{len(parsed_mkp['snmp_oids'])}** OID(s) SNMP extraído(s)."
-                            )
-                            if parsed_mkp["description"]:
-                                st.caption(parsed_mkp["description"])
-                            if parsed_mkp["agent_scripts"]:
-                                st.markdown("**Scripts de agente encontrados no .mkp**")
-                                for s_i, sc in enumerate(parsed_mkp["agent_scripts"]):
-                                    with st.container(border=True):
-                                        st.markdown(f"`{sc['path']}` → arquivo `{sc['filename']}` · SO `{sc['target_os']}` · SHA-256 `{sc['sha256'][:16]}...`")
-                                        st.code(sc["script_content"][:1500], language="bash")
-                                        imp_c1, imp_c2, imp_c3 = st.columns([2.4, 1.1, 1.3])
-                                        imp_name = imp_c1.text_input("Nome do plugin no Synapse", value=f"{parsed_mkp['title']} — {sc['filename']}"[:96], key=f"mkp_imp_name_{s_i}")
-                                        imp_int = imp_c2.number_input("Cache (s)", 0, 86400, 120, step=30, key=f"mkp_imp_int_{s_i}")
-                                        preflight_key = f"mkp_preflight_{sc['sha256']}"
-                                        if imp_c3.button("Testar sem executar", key=f"mkp_test_btn_{s_i}", width="stretch"):
-                                            st.session_state[preflight_key] = validate_agent_plugin_script(sc["filename"], sc["target_os"], sc["interpreter"], sc["script_content"])
-                                        preflight = st.session_state.get(preflight_key)
-                                        if preflight:
-                                            if preflight["ok"]:
-                                                st.success("Pré-teste estático aprovado." + (" Sintaxe verificada." if preflight["syntax_checked"] else " Sintaxe não verificada neste servidor."))
-                                            else:
-                                                st.error("Pré-teste encontrou problemas: " + " ".join(preflight["issues"]))
-                                            for warning in preflight["warnings"]:
-                                                st.warning(warning)
-                                        if imp_c3.button("Importar como inativo", key=f"mkp_imp_btn_{s_i}", type="primary", width="stretch", disabled=not bool(preflight and preflight["ok"])):
-                                            with db_ctx() as conn:
-                                                pid_new = upsert_agent_plugin(
-                                                    conn,
-                                                    name=imp_name,
-                                                    filename=sc["filename"],
-                                                    script_content=sc["script_content"],
-                                                    description=parsed_mkp["description"] or f"Importado de {mkp_file.name} ({sc['path']})",
-                                                    source_type="mkp_import",
-                                                    mkp_package_name=parsed_mkp["name"],
-                                                    mkp_version=parsed_mkp["version"],
-                                                    target_os=sc["target_os"],
-                                                    interpreter=sc["interpreter"],
-                                                    interval_seconds=int(imp_int),
-                                                    timeout_seconds=12,
-                                                    enabled=False,
-                                                    actor_username=user["username"],
-                                                )
-                                            audit_event("IMPORT_CHECKMK_MKP_PLUGIN", "agent_plugin", pid_new, {"mkp": mkp_file.name, "script": sc["filename"]})
-                                            st.success(f"Plugin '{imp_name}' importado inativo. Revise e habilite-o na aba de gerenciamento antes de atribuí-lo.")
-                                            st.rerun()
-                            if parsed_mkp["snmp_oids"]:
-                                st.markdown("**OIDs SNMP (`SNMPTree`) extraídos do .mkp — importar como Perfil de MIB SNMP**")
-                                st.dataframe(parsed_mkp["snmp_oids"][:40], width="stretch", hide_index=True)
-                                mib_imp_name = st.text_input("Nome do Perfil de MIB SNMP", value=f"Checkmk Exchange: {parsed_mkp['title']}"[:96], key="mkp_mib_imp_name")
-                                if st.button("Importar OIDs como Perfil de MIB SNMP", key="mkp_mib_imp_btn", type="primary"):
-                                    with db_ctx() as conn:
-                                        mib_pid = upsert_mib_profile(
-                                            conn,
-                                            name=mib_imp_name,
-                                            vendor=parsed_mkp["author"] or "Checkmk Exchange",
-                                            description=parsed_mkp["description"] or f"Extraído de {mkp_file.name}",
-                                            oids=parsed_mkp["snmp_oids"],
-                                            mib_filename=mkp_file.name,
-                                            actor_username=user["username"],
-                                        )
-                                    audit_event("IMPORT_CHECKMK_MKP_MIB", "mib_profile", mib_pid, {"mkp": mkp_file.name, "oids": len(parsed_mkp["snmp_oids"])})
-                                    st.success(f"Perfil de MIB '{mib_imp_name}' salvo com {len(parsed_mkp['snmp_oids'])} OID(s)!")
-                                    st.rerun()
-                            if not parsed_mkp["agent_scripts"] and not parsed_mkp["snmp_oids"]:
-                                st.warning(
-                                    "Nenhum script de agente (agents.tar) ou definição SNMPTree foi encontrado neste .mkp. "
-                                    f"Arquivos internos detectados: {', '.join(parsed_mkp['other_files'][:10]) or 'nenhum'}."
-                                )
-                        except ValueError as exc:
-                            st.error(str(exc))
-
                 with p_tab_tpl:
+                    st.markdown("### Plugins prontos Synapse")
                     tpl_pl_choice = st.selectbox("Escolher modelo pronto do Synapse", list(BUILTIN_SYNAPSE_PLUGIN_TEMPLATES.keys()), key="synapse_tpl_sel")
                     tpl_pl = BUILTIN_SYNAPSE_PLUGIN_TEMPLATES[tpl_pl_choice]
-                    st.caption(f"{tpl_pl['description']} · SO: `{tpl_pl['target_os']}` · Arquivo: `{tpl_pl['filename']}` · Cache: `{tpl_pl['interval_seconds']}s`")
-                    st.code(tpl_pl["script_content"], language="bash" if tpl_pl["target_os"] != "windows" else "powershell")
-                    if st.button("Adicionar este modelo ao catálogo de plugins", key="synapse_tpl_add_btn", type="primary"):
-                        with db_ctx() as conn:
-                            pid_tpl = upsert_agent_plugin(
-                                conn,
-                                name=tpl_pl_choice,
-                                filename=tpl_pl["filename"],
-                                script_content=tpl_pl["script_content"],
-                                description=tpl_pl["description"],
-                                source_type="builtin_synapse",
-                                target_os=tpl_pl["target_os"],
-                                interpreter=tpl_pl["interpreter"],
-                                interval_seconds=tpl_pl["interval_seconds"],
-                                timeout_seconds=tpl_pl["timeout_seconds"],
-                                enabled=True,
-                                actor_username=user["username"],
+                    st.caption(f"{tpl_pl['description']} · SO: `{tpl_pl['target_os']}` · Arquivo: `{tpl_pl['filename']}` · Cache: `{tpl_pl['interval_seconds']}s`. Os modelos Synapse são autorais e executam verificações locais de leitura.")
+                    with st.form("synapse_template_review_form"):
+                        tp_name = st.text_input("Nome do modelo", value=tpl_pl_choice, max_chars=100)
+                        tp_description = st.text_input("Descrição", value=tpl_pl["description"], max_chars=400)
+                        tp_file = st.text_input("Arquivo", value=tpl_pl["filename"], max_chars=96)
+                        tp_os = st.selectbox("Sistema operacional", list(VALID_PLUGIN_OS), index=list(VALID_PLUGIN_OS).index(tpl_pl["target_os"]))
+                        tp_interpreter = st.selectbox("Interpretador", list(VALID_PLUGIN_INTERPRETERS), index=list(VALID_PLUGIN_INTERPRETERS).index(tpl_pl["interpreter"]))
+                        tp1, tp2 = st.columns(2)
+                        tp_interval = tp1.number_input("Intervalo / cache (s)", min_value=60, max_value=86400, value=max(60, int(tpl_pl["interval_seconds"])), step=60)
+                        tp_timeout = tp2.number_input("Timeout (s)", min_value=2, max_value=30, value=int(tpl_pl["timeout_seconds"]), step=1)
+                        threshold_values = {}
+                        for threshold_idx, threshold in enumerate(tpl_pl.get("threshold_fields") or []):
+                            threshold_col = st.columns(2)[threshold_idx % 2]
+                            threshold_key = f"synapse_tpl_threshold_{threshold_idx}_{threshold.get('label', 'value')}"
+                            threshold_values[threshold_idx] = threshold_col.number_input(
+                                threshold["label"], min_value=0, max_value=1_000_000,
+                                value=int(threshold["default"]), step=1, key=threshold_key,
+                                help="Este limite é gravado no script do plugin. Variáveis de ambiente do agente, se configuradas, têm precedência.",
                             )
-                        audit_event("UPSERT_AGENT_PLUGIN", "agent_plugin", pid_tpl, {"name": tpl_pl_choice, "source": "builtin_synapse"})
-                        st.success(f"Modelo '{tpl_pl_choice}' adicionado! Vincule-o às máquinas na aba ao lado.")
-                        st.rerun()
+                        tp_script = st.text_area("Script do modelo", value=tpl_pl["script_content"], height=260)
+                        tpl_risk_ack = st.checkbox(
+                            "Sou administrador e estou ciente: este script será executado no host do agente, sem sandbox, com os privilégios do serviço. Revisei o código e aceito os possíveis impactos ao host.",
+                            key="synapse_template_host_risk_ack",
+                        )
+                        save_template_plugin = st.form_submit_button("Validar e adicionar modelo ao catálogo", type="primary", disabled=not (is_admin_user and tpl_risk_ack))
+                    if save_template_plugin:
+                        if not is_admin_user or not tpl_risk_ack or allowed_client_ids is not None:
+                            st.error("Somente administradores com escopo global podem adicionar modelos; marque a ciência dos riscos de execução local.")
+                            st.stop()
+                        try:
+                            if tpl_pl.get("threshold_fields"):
+                                tp_script = apply_builtin_plugin_thresholds(
+                                    tpl_pl, tp_script,
+                                    [int(threshold_values[i]) for i in range(len(tpl_pl["threshold_fields"]))],
+                                )
+                            preflight = validate_agent_plugin_script(tp_file, tp_os, tp_interpreter, tp_script)
+                            if not preflight["ok"]:
+                                raise ValueError("Pré-teste reprovado: " + " ".join(preflight["issues"]))
+                            is_edited = any((
+                                tp_name.strip() != tpl_pl_choice,
+                                tp_description.strip() != tpl_pl["description"],
+                                tp_file.strip() != tpl_pl["filename"],
+                                tp_os != tpl_pl["target_os"],
+                                tp_interpreter != tpl_pl["interpreter"],
+                                int(tp_interval) != int(tpl_pl["interval_seconds"]),
+                                int(tp_timeout) != int(tpl_pl["timeout_seconds"]),
+                                tp_script != tpl_pl["script_content"],
+                            ))
+                            original_name = (tp_name.strip() or tpl_pl_choice).removesuffix(".editado").rstrip(".")
+                            plugin_name = f"{original_name[:91]}.editado" if is_edited else original_name[:100]
+                            with db_ctx() as scan_conn:
+                                ensure_monitoring_schema(scan_conn)
+                                scan_result = scan_agent_plugin_content(
+                                    scan_conn, tp_script, plugin_name=plugin_name, filename=tp_file,
+                                    phase="catalog_save", actor_username=str(user.get("username") or ""),
+                                )
+                            if not scan_result["ok"]:
+                                findings = "; ".join(match["rule_key"] for match in scan_result.get("matches", [])) or scan_result.get("error") or "scanner indisponível"
+                                st.error(f"Salvamento bloqueado pela triagem de scripts: {findings}. A ocorrência foi registrada para administradores.")
+                                st.stop()
+                            with db_ctx() as conn:
+                                pid_tpl = upsert_agent_plugin(
+                                    conn,
+                                    name=plugin_name,
+                                    filename=tp_file,
+                                    script_content=tp_script,
+                                    description=tp_description,
+                                    source_type="builtin_synapse",
+                                    target_os=tp_os,
+                                    interpreter=tp_interpreter,
+                                    interval_seconds=int(tp_interval),
+                                    timeout_seconds=int(tp_timeout),
+                                    enabled=not is_edited,
+                                    actor_username=user["username"],
+                                )
+                            audit_event("UPSERT_AGENT_PLUGIN", "agent_plugin", pid_tpl, {"name": plugin_name, "source": "builtin_synapse", "edited": is_edited, "host_execution_risk_acknowledged": True})
+                            if is_edited:
+                                st.success(f"Versão editada '{plugin_name}' adicionada inativa. Revise e habilite-a na aba de gerenciamento.")
+                            else:
+                                st.success(f"Modelo '{plugin_name}' adicionado. Vincule-o às máquinas na aba ao lado.")
+                            for warning in preflight["warnings"]:
+                                st.warning(warning)
+                            st.rerun()
+                        except ValueError as exc:
+                            st.error(str(exc))
 
                 with p_tab_custom:
                     st.caption(
@@ -2865,7 +4761,7 @@ def render_monitoring_page(
                         cp_os = cp3.selectbox("SO alvo", list(VALID_PLUGIN_OS), index=1)
                         cp4, cp5, cp6, cp7 = st.columns([1.2, 1.1, 1.1, 1.0])
                         cp_interp = cp4.selectbox("Interpretador", list(VALID_PLUGIN_INTERPRETERS), index=0)
-                        cp_int = cp5.number_input("Cache / intervalo (s)", 0, 86400, 60, step=30)
+                        cp_int = cp5.number_input("Cache / intervalo (s)", 60, 86400, 60, step=60)
                         cp_to = cp6.number_input("Timeout (s)", 2, 30, 10, step=1)
                         cp7.caption("Novo script será salvo inativo")
                         cp_desc = st.text_input("Descrição", placeholder="O que este plugin monitora")
@@ -2874,11 +4770,28 @@ def render_monitoring_page(
                             height=180,
                             placeholder='#!/bin/sh\necho \'P "Meu Servico" latencia_ms=14.2ms;100;500 Resposta saudavel\'\n',
                         )
-                        if st.form_submit_button("Testar sintaxe e salvar como inativo", type="primary"):
+                        cp_risk_ack = st.checkbox(
+                            "Sou administrador e estou ciente: este script será executado no host do agente, sem sandbox, com os privilégios do serviço. Revisei o código e aceito os possíveis impactos ao host.",
+                            key="synapse_custom_host_risk_ack",
+                        )
+                        if st.form_submit_button("Testar sintaxe e salvar como inativo", type="primary", disabled=not (is_admin_user and cp_risk_ack)):
+                            if not is_admin_user or not cp_risk_ack or allowed_client_ids is not None:
+                                st.error("Somente administradores com escopo global podem cadastrar scripts; marque a ciência dos riscos de execução local.")
+                                st.stop()
                             try:
                                 preflight = validate_agent_plugin_script(cp_file, cp_os, cp_interp, cp_code)
                                 if not preflight["ok"]:
                                     raise ValueError("Pré-teste reprovado: " + " ".join(preflight["issues"]))
+                                with db_ctx() as scan_conn:
+                                    ensure_monitoring_schema(scan_conn)
+                                    scan_result = scan_agent_plugin_content(
+                                        scan_conn, cp_code, plugin_name=cp_name, filename=cp_file,
+                                        phase="catalog_save", actor_username=str(user.get("username") or ""),
+                                    )
+                                if not scan_result["ok"]:
+                                    findings = "; ".join(match["rule_key"] for match in scan_result.get("matches", [])) or scan_result.get("error") or "scanner indisponível"
+                                    st.error(f"Salvamento bloqueado pela triagem de scripts: {findings}. A ocorrência foi registrada para administradores.")
+                                    st.stop()
                                 with db_ctx() as conn:
                                     pid_c = upsert_agent_plugin(
                                         conn,
@@ -2894,7 +4807,7 @@ def render_monitoring_page(
                                         enabled=False,
                                         actor_username=user["username"],
                                     )
-                                audit_event("UPSERT_AGENT_PLUGIN", "agent_plugin", pid_c, {"name": cp_name, "filename": cp_file, "target_os": cp_os})
+                                audit_event("UPSERT_AGENT_PLUGIN", "agent_plugin", pid_c, {"name": cp_name, "filename": cp_file, "target_os": cp_os, "host_execution_risk_acknowledged": True})
                                 st.success(f"Pré-teste concluído; plugin '{cp_name}' salvo inativo com SHA-256. Revise e habilite na aba de gerenciamento.")
                                 for warning in preflight["warnings"]:
                                     st.warning(warning)
@@ -2902,9 +4815,48 @@ def render_monitoring_page(
                             except ValueError as exc:
                                 st.error(str(exc))
 
+                with p_tab_rest:
+                    render_rest_api_checks_ui(
+                        st,
+                        db_ctx,
+                        allowed_client_ids,
+                        user,
+                        audit_event,
+                        get_fernet,
+                        can_edit=bool(can_edit_monitoring or is_admin_user),
+                    )
+
                 with p_tab_assign:
+                    if is_admin_user:
+                        st.markdown("#### Triagem de scripts · ocorrências para administradores")
+                        with db_ctx() as scan_conn:
+                            ensure_monitoring_schema(scan_conn)
+                            scan_events = list_agent_plugin_scan_events(scan_conn, limit=100)
+                        if scan_events:
+                            st.dataframe(
+                                [
+                                    {
+                                        "Plugin": event["plugin_name"] or "(script não salvo)",
+                                        "Resultado": "BLOQUEADO" if event["result"] == "blocked" else "ERRO DE SCANNER",
+                                        "Regra": event["rule_key"],
+                                        "Motivo": event["description"],
+                                        "Fase": event["phase"],
+                                        "SHA-256": event["script_sha256"],
+                                        "Primeira detecção": _format_local_datetime(event["first_seen_at"]),
+                                        "Última detecção": _format_local_datetime(event["last_seen_at"]),
+                                        "Ocorrências": event["occurrences"],
+                                        "Fonte": event["source_url"],
+                                    }
+                                    for event in scan_events
+                                ],
+                                width="stretch",
+                                hide_index=True,
+                            )
+                        else:
+                            st.info("Nenhuma correspondência bloqueada ou falha de scanner registrada.")
+                        st.caption("Os registros persistem no banco. Eles identificam correspondência com padrões conhecidos, não provam intenção; revise falsos positivos antes de qualquer liberação manual.")
                     if not agent_plugins_list:
-                        st.info("Nenhum plugin cadastrado ainda. Importe um .mkp, adicione um modelo pronto ou crie um script nas abas anteriores.")
+                        st.info("Nenhum plugin cadastrado ainda. Adicione um modelo pronto ou crie um script nas abas anteriores.")
                     else:
                         st.dataframe(
                             [
@@ -2929,29 +4881,54 @@ def render_monitoring_page(
                         sel_pid = pl_sel_map[sel_pl_lbl]
                         selected_plugin = next(p for p in agent_plugins_list if int(p["id"]) == sel_pid)
                         st.code(selected_plugin["script_content"][:6000], language=selected_plugin["interpreter"])
-                        st.caption(f"SHA-256 completo: `{selected_plugin['sha256']}` · estado: {'ATIVO' if selected_plugin['enabled'] else 'INATIVO'} · atribuição só entrega o script a agentes que também tenham execução remota autorizada localmente.")
+                        st.caption(f"SHA-256 completo: `{selected_plugin['sha256']}` · estado: {'ATIVO' if selected_plugin['enabled'] else 'INATIVO'} · após atribuição, o agente valida assinatura/hash e executa diretamente no host, sem sandbox, como o usuário do serviço.")
                         if selected_plugin["enabled"]:
                             if st.button("Desativar plugin", key=f"synapse_plugin_disable_{sel_pid}"):
+                                if not is_admin_user or allowed_client_ids is not None:
+                                    st.error("Somente administradores com escopo global podem alterar o estado do catálogo de scripts.")
+                                    st.stop()
                                 with db_ctx() as conn:
-                                    conn.execute("UPDATE agent_plugins SET enabled=0,updated_at=? WHERE id=?", (datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), sel_pid))
+                                    conn.execute("UPDATE agent_plugins SET enabled=0,updated_at=%s WHERE id=%s", (datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), sel_pid))
                                 audit_event("DISABLE_AGENT_PLUGIN", "agent_plugin", sel_pid, {"name": selected_plugin["name"], "sha256": selected_plugin["sha256"]})
                                 st.rerun()
                         else:
-                            confirm_plugin_review = st.checkbox("Revisei o código e aceito o risco de execução no host selecionado", key=f"synapse_plugin_review_{sel_pid}")
+                            confirm_plugin_review = st.checkbox(
+                                "Sou administrador, revisei o código e estou ciente de que ele será executado no host selecionado sem sandbox, com os privilégios do serviço do agente.",
+                                key=f"synapse_plugin_review_{sel_pid}",
+                            )
                             if st.button("Testar sintaxe e habilitar", key=f"synapse_plugin_enable_{sel_pid}", disabled=not confirm_plugin_review):
+                                if not is_admin_user or not confirm_plugin_review or allowed_client_ids is not None:
+                                    st.error("Somente administradores com escopo global podem habilitar scripts; confirme a ciência dos riscos.")
+                                    st.stop()
                                 preflight = validate_agent_plugin_script(selected_plugin["filename"], selected_plugin["target_os"], selected_plugin["interpreter"], selected_plugin["script_content"])
                                 if preflight["ok"]:
                                     with db_ctx() as conn:
-                                        conn.execute("UPDATE agent_plugins SET enabled=1,updated_at=? WHERE id=?", (datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), sel_pid))
-                                    audit_event("ENABLE_AGENT_PLUGIN", "agent_plugin", sel_pid, {"name": selected_plugin["name"], "sha256": selected_plugin["sha256"], "syntax_checked": preflight["syntax_checked"]})
+                                        ensure_monitoring_schema(conn)
+                                        scan_result = scan_agent_plugin_content(
+                                            conn, selected_plugin["script_content"], plugin_id=sel_pid,
+                                            plugin_name=selected_plugin["name"], filename=selected_plugin["filename"],
+                                            phase="activation", actor_username=str(user.get("username") or ""),
+                                        )
+                                    if not scan_result["ok"]:
+                                        findings = "; ".join(match["rule_key"] for match in scan_result.get("matches", [])) or scan_result.get("error") or "scanner indisponível"
+                                        st.error(f"Ativação bloqueada pela triagem de scripts: {findings}. A ocorrência foi registrada para administradores.")
+                                        st.stop()
+                                    with db_ctx() as conn:
+                                        conn.execute("UPDATE agent_plugins SET enabled=1,updated_at=%s WHERE id=%s", (datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), sel_pid))
+                                    audit_event("ENABLE_AGENT_PLUGIN", "agent_plugin", sel_pid, {"name": selected_plugin["name"], "sha256": selected_plugin["sha256"], "syntax_checked": preflight["syntax_checked"], "host_execution_risk_acknowledged": True})
                                     for warning in preflight["warnings"]:
                                         st.warning(warning)
-                                    st.success("Pré-teste concluído; plugin habilitado. Isso não executa o código nem substitui homologação em agente de testes.")
+                                    st.success("Pré-teste e triagem concluídos; plugin habilitado. Ao ser atribuído, o script executará localmente no host do agente, sem sandbox.")
                                     st.rerun()
                                 else:
                                     st.error("Pré-teste reprovado: " + " ".join(preflight["issues"]))
                         with db_ctx() as conn:
                             cur_assigned_mids = set(get_plugin_machine_ids(conn, sel_pid))
+                        visible_assigned = [label for label, mid in machine_choice_map.items() if mid in cur_assigned_mids]
+                        if visible_assigned:
+                            st.caption("Atribuído às máquinas com agente: " + ", ".join(visible_assigned))
+                        else:
+                            st.caption("Este plugin ainda não está atribuído a nenhuma máquina com agente no seu escopo.")
                         default_m_lbls = [lbl for lbl, mid_v in machine_choice_map.items() if mid_v in cur_assigned_mids]
                         chosen_m_lbls = st.multiselect(
                             "Máquinas com agente que receberão este plugin (enviado cifrado e assinado no próximo ciclo)",
@@ -2961,17 +4938,210 @@ def render_monitoring_page(
                         )
                         as_c1, as_c2 = st.columns([2.2, 1.1])
                         if as_c1.button("Salvar atribuição de máquinas", key=f"synapse_assign_save_{sel_pid}", type="primary", width="stretch"):
+                            if not (can_edit_monitoring or is_admin_user):
+                                st.error("Sem permissão para atribuir plugins.")
+                                st.stop()
                             chosen_mids = [machine_choice_map[l] for l in chosen_m_lbls]
+                            if not _machines_in_allowed_scope(db_ctx, chosen_mids, allowed_client_ids):
+                                st.error("Uma ou mais máquinas não pertencem ao escopo de clientes autorizado.")
+                                st.stop()
                             with db_ctx() as conn:
                                 set_plugin_machines(conn, sel_pid, chosen_mids, actor_username=user["username"])
                             audit_event("ASSIGN_AGENT_PLUGIN", "agent_plugin", sel_pid, {"machines": chosen_mids})
                             st.success(f"Plugin atribuído a {len(chosen_mids)} máquina(s). Será sincronizado automaticamente na próxima coleta.")
                             st.rerun()
                         if as_c2.button("Excluir plugin", key=f"synapse_assign_del_{sel_pid}", width="stretch"):
+                            if not is_admin_user or allowed_client_ids is not None:
+                                st.error("Excluir do catálogo global exige perfil administrador e escopo global.")
+                                st.stop()
                             with db_ctx() as conn:
                                 delete_agent_plugin(conn, sel_pid)
                             audit_event("DELETE_AGENT_PLUGIN", "agent_plugin", sel_pid, {"label": sel_pl_lbl})
-                            st.warning("Plugin excluído (o agente removerá o arquivo de managed_plugins/ no próximo ciclo).")
+                            st.warning("Plugin excluído; o agente removerá o arquivo de managed_plugins/ no próximo contato autenticado com o servidor.")
+                            st.rerun()
+
+            if can_edit_monitoring or is_admin_user:
+                with st.expander("Descoberta de itens · aprovação e retenção", expanded=False):
+                    st.caption("Novos discos, interfaces, serviços, alvos SNMP e plugins são registrados como pendentes; nada é ativado automaticamente. Entidades ausentes passam a órfãs e depois retidas, sem apagar histórico.")
+                    client_machine_names: dict[int, dict[int, str]] = {}
+                    client_display_names: dict[int, str] = {}
+                    for monitored in management_enriched:
+                        cid = int(monitored.get("client_id") or 0)
+                        mid = int(monitored.get("machine_id") or 0)
+                        if cid and mid:
+                            client_machine_names.setdefault(cid, {})[mid] = str(monitored.get("machine_name") or f"Máquina {mid}")
+                            client_display_names[cid] = str(monitored.get("client_label") or f"Cliente {cid}")
+                    discovery_counts: dict[int, int] = {}
+                    with db_ctx() as discovery_conn:
+                        ensure_monitoring_schema(discovery_conn)
+                        for cid in sorted(client_machine_names):
+                            count_row = discovery_conn.execute("SELECT COUNT(*) FROM discovered_entities WHERE client_id=%s", (cid,)).fetchone()
+                            count = int(count_row[0] if count_row else 0)
+                            if count:
+                                discovery_counts[cid] = count
+                    discovery_client_ids = sorted(discovery_counts)
+                    if discovery_client_ids:
+                        client_choice_map: dict[str, int | None] = {"Todos os clientes disponíveis": None}
+                        for cid in discovery_client_ids:
+                            client_label = client_display_names.get(cid, f"Cliente {cid}")
+                            if client_label in client_choice_map:
+                                client_label = f"{client_label} · ID {cid}"
+                            client_choice_map[client_label] = cid
+                        chosen_client_label = st.selectbox(
+                            "Cliente com itens descobertos",
+                            list(client_choice_map),
+                            key="monitoring_discovery_client",
+                        )
+                        chosen_client_id = client_choice_map[chosen_client_label]
+                        clients_to_load = discovery_client_ids if chosen_client_id is None else [chosen_client_id]
+                        max_count = max(discovery_counts[cid] for cid in clients_to_load)
+                        page_count = max(1, (max_count + 499) // 500)
+                        page = int(st.selectbox("Página de descobertas (até 500 itens por cliente)", list(range(1, page_count + 1)), key=f"monitoring_discovery_page_{chosen_client_id if chosen_client_id is not None else 'all'}"))
+                        offset = (page - 1) * 500
+                        discovered_rows: list[dict[str, Any]] = []
+                        with db_ctx() as discovery_conn:
+                            for cid in clients_to_load:
+                                discovered_rows.extend(list_discovered_entities(discovery_conn, cid, limit=500, offset=offset))
+                        if chosen_client_id is None and max_count > 500:
+                            st.caption("No escopo de todos os clientes, a paginação acompanha a maior lista individual; para revisar um cliente por vez, selecione-o no filtro.")
+                        accessible_ids = set(client_machine_names)
+                        scoped_discoveries = filter_discovered_entities(
+                            discovered_rows,
+                            accessible_client_ids=accessible_ids,
+                            client_id=chosen_client_id,
+                        )
+                        host_keys = discovery_host_pairs(scoped_discoveries)
+                        host_choice_map: dict[str, tuple[int, int]] = {}
+                        for cid, mid in host_keys:
+                            host_name = client_machine_names.get(cid, {}).get(mid, f"Máquina {mid}")
+                            host_label = f"{host_name} · {client_display_names.get(cid, f'Cliente {cid}')}" if chosen_client_id is None else host_name
+                            if host_label in host_choice_map:
+                                host_label = f"{host_label} · {mid}"
+                            host_choice_map[host_label] = (cid, mid)
+                        if host_choice_map:
+                            chosen_host_label = st.selectbox(
+                                "Host com itens descobertos",
+                                list(host_choice_map),
+                                key=f"monitoring_discovery_host_{chosen_client_id if chosen_client_id is not None else 'all'}",
+                            )
+                            selected_cid, selected_mid = host_choice_map[chosen_host_label]
+                            with db_ctx() as discovery_conn:
+                                host_discovery_count = int(discovery_conn.execute(
+                                    "SELECT COUNT(*) FROM discovered_entities WHERE client_id=%s AND machine_id=%s",
+                                    (selected_cid, selected_mid),
+                                ).fetchone()[0])
+                            host_page_count = max(1, (host_discovery_count + 499) // 500)
+                            host_page = int(st.selectbox(
+                                "Página de itens descobertos deste host (até 500 itens)",
+                                list(range(1, host_page_count + 1)),
+                                key=f"monitoring_discovery_items_page_{selected_cid}_{selected_mid}",
+                            ))
+                            with db_ctx() as discovery_conn:
+                                host_discoveries = list_discovered_entities(
+                                    discovery_conn,
+                                    selected_cid,
+                                    machine_id=selected_mid,
+                                    limit=500,
+                                    offset=(host_page - 1) * 500,
+                                )
+                            selected_discoveries = filter_discovered_entities(
+                                host_discoveries,
+                                accessible_client_ids=accessible_ids,
+                                client_id=selected_cid,
+                                machine_id=selected_mid,
+                            )
+                            policy_rules: dict[str, Any] = {}
+                            policy_services: list[str] = []
+                            with db_ctx() as discovery_conn:
+                                policy_row = discovery_conn.execute(
+                                    "SELECT monitoring_rules_json,monitored_services_json FROM agent_registrations WHERE machine_id=%s",
+                                    (selected_mid,),
+                                ).fetchone()
+                                if policy_row:
+                                    policy_rules = normalize_monitoring_rules(policy_row["monitoring_rules_json"])
+                                    try:
+                                        policy_services = json.loads(policy_row["monitored_services_json"] or "[]")
+                                    except (TypeError, json.JSONDecodeError):
+                                        policy_services = []
+                            active_plugin_ids: set[str] = set()
+                            active_snmp_targets: set[str] = set()
+                            try:
+                                with open_telemetry_db(db_path) as discovery_telemetry:
+                                    payload_row = discovery_telemetry.execute(
+                                        "SELECT payload_json FROM telemetry_latest WHERE machine_id=%s", (selected_mid,)
+                                    ).fetchone()
+                                latest_host_payload = json.loads(payload_row["payload_json"] or "{}") if payload_row else {}
+                                if isinstance(latest_host_payload, dict):
+                                    active_plugin_ids = {
+                                        str(value.get("plugin_uid") or value.get("name") or "").casefold()
+                                        for value in latest_host_payload.get("local_plugins", []) if isinstance(value, dict)
+                                    }
+                                    active_snmp_targets = {
+                                        str(value.get("name") or "").casefold()
+                                        for value in latest_host_payload.get("snmp_results", []) if isinstance(value, dict)
+                                    }
+                            except Exception:
+                                # Discovery remains scope-safe; if live policy data is unavailable, retain rows for review.
+                                pass
+                            selected_discoveries = filter_unmonitored_entities(
+                                selected_discoveries,
+                                monitoring_rules=policy_rules,
+                                monitored_services=policy_services,
+                                active_plugin_ids=active_plugin_ids,
+                                active_snmp_targets=active_snmp_targets,
+                            )
+                            discovery_table = [{
+                                "Tipo": str(entity.get("kind") or ""),
+                                "Entidade": str(entity.get("identity") or ""),
+                                "Estado": str(entity.get("status") or ""),
+                                "Última observação": _format_local_datetime(entity.get("last_seen_at")) if entity.get("last_seen_at") else "—",
+                            } for entity in selected_discoveries]
+                            st.dataframe(discovery_table, width="stretch", hide_index=True)
+                            actionable: dict[str, dict[str, Any]] = {}
+                            for entity in selected_discoveries:
+                                if entity.get("status") == "retained":
+                                    continue
+                                item_label = f"{entity.get('kind') or 'Item'} · {entity.get('identity') or 'Sem identificação'} · {entity.get('status') or ''}"
+                                if item_label in actionable:
+                                    item_label = f"{item_label} · #{int(entity.get('id') or 0)}"
+                                actionable[item_label] = entity
+                            selected_entities = st.multiselect(
+                                "Itens deste host para aprovar ou rejeitar",
+                                list(actionable),
+                                key=f"monitoring_discovery_items_{selected_cid}_{selected_mid}",
+                            )
+                            dc_approve, dc_reject = st.columns(2)
+                            if dc_approve.button("Aprovar selecionadas", key="monitoring_discovery_approve", disabled=not selected_entities, width="stretch"):
+                                changed = 0
+                                with db_ctx() as discovery_conn:
+                                    for label in selected_entities:
+                                        entity = actionable[label]
+                                        if int(entity.get("client_id") or 0) == selected_cid and int(entity.get("machine_id") or 0) == selected_mid:
+                                            changed += int(set_discovered_entity_status(discovery_conn, int(entity["id"]), selected_cid, "approved"))
+                                audit_event("APPROVE_MONITORING_DISCOVERY", "discovered_entity", "batch", {"count": changed, "client_id": selected_cid, "machine_id": selected_mid})
+                                st.success(f"{changed} entidade(s) aprovada(s).")
+                                st.rerun()
+                            if dc_reject.button("Rejeitar selecionadas", key="monitoring_discovery_reject", disabled=not selected_entities, width="stretch"):
+                                changed = 0
+                                with db_ctx() as discovery_conn:
+                                    for label in selected_entities:
+                                        entity = actionable[label]
+                                        if int(entity.get("client_id") or 0) == selected_cid and int(entity.get("machine_id") or 0) == selected_mid:
+                                            changed += int(set_discovered_entity_status(discovery_conn, int(entity["id"]), selected_cid, "orphaned"))
+                                audit_event("REJECT_MONITORING_DISCOVERY", "discovered_entity", "batch", {"count": changed, "client_id": selected_cid, "machine_id": selected_mid})
+                                st.success(f"{changed} entidade(s) rejeitada(s); permanece retida sem exclusão física.")
+                                st.rerun()
+                        else:
+                            st.info("O cliente selecionado não tem hosts com itens descobertos para revisar.")
+                    else:
+                        st.info("Ainda não há entidades descobertas para revisar neste escopo.")
+                    if is_admin_user and allowed_client_ids is None:
+                        st.caption("Política padrão: entidades órfãs são marcadas como retidas após 30 dias; nenhum registro ou histórico é apagado.")
+                        if st.button("Marcar órfãs vencidas como retidas", key="prune_discovery_retention"):
+                            with db_ctx() as discovery_conn:
+                                retained_count = prune_discovered_entities(discovery_conn)
+                            audit_event("RETAIN_ORPHANED_MONITORING_ENTITIES", "discovered_entity", "retention", {"days": 30, "count": retained_count})
+                            st.success(f"{retained_count} entidade(s) marcada(s) como retida(s). Nenhum histórico foi apagado.")
                             st.rerun()
 
             with st.expander("Alertas de monitoramento por Telegram e E-mail (se configurados)", expanded=False):
@@ -2980,65 +5150,258 @@ def render_monitoring_page(
                     al_cfg = load_monitoring_alert_config(conn, fernet_al)
                     tg_all = list_available_telegram_configs(conn, fernet_al)
                     smtp_info = load_smtp_config(conn, fernet_al)
+                alert_client_rows = [
+                    client for client in clients
+                    if allowed_client_ids is None or int(client["id"]) in allowed_client_ids
+                ]
+                alert_client_options = client_selector_options(alert_client_rows)
+                alert_client_labels = {int(client["id"]): label for label, cid in alert_client_options.items() for client in alert_client_rows if int(cid) == int(client["id"])}
+                alert_scope_options: dict[str, int | None] = {}
+                if allowed_client_ids is None:
+                    alert_scope_options["Todos os clientes (padrão)"] = None
+                saved_client_configs = al_cfg.get("client_configs") or {}
+                for client_label, client_id in alert_client_options.items():
+                    alert_scope_options[client_label] = client_id
+                if not alert_scope_options:
+                    st.info("Não há clientes disponíveis no escopo deste usuário para configurar alertas.")
+                    st.stop()
+                saved_alert_profiles = []
+                if allowed_client_ids is None:
+                    saved_alert_profiles.append({
+                        "Nome": str(al_cfg.get("name") or "Configuração padrão para todos"),
+                        "Escopo": "Todos os clientes (padrão)",
+                    })
+                saved_alert_profiles.extend(
+                    {"Nome": str(config.get("name") or f"Alertas do cliente {client_id}"), "Escopo": alert_client_labels.get(int(client_id), f"Cliente {client_id}")}
+                    for client_id, config in saved_client_configs.items()
+                    if isinstance(config, dict) and (allowed_client_ids is None or int(client_id) in allowed_client_ids)
+                )
+                st.caption("Configurações salvas — selecione um escopo abaixo para editar; configurações individuais podem ser removidas.")
+                st.dataframe(saved_alert_profiles, width="stretch", hide_index=True)
+                alert_scope_label = st.selectbox(
+                    "Editar ou criar configuração para",
+                    list(alert_scope_options),
+                    key="monitoring_alert_config_scope",
+                )
+                alert_scope_client_id = alert_scope_options[alert_scope_label]
+                alert_scope_token = "all" if alert_scope_client_id is None else str(alert_scope_client_id)
+                alert_form_cfg = resolve_monitoring_alert_config(al_cfg, alert_scope_client_id)
+                has_client_override = (
+                    alert_scope_client_id is not None
+                    and str(alert_scope_client_id) in (al_cfg.get("client_configs") or {})
+                )
+                if alert_scope_client_id is None:
+                    st.caption(f"Editando «{alert_form_cfg.get('name') or 'Configuração padrão para todos'}», usada pelos clientes sem configuração individual.")
+                    confirm_global_alert_reset = st.checkbox(
+                        "Confirmo remover a configuração nomeada e restaurar os valores padrão",
+                        key="monitoring_alert_global_reset_confirm",
+                    )
+                    if st.button(
+                        "Remover configuração global e restaurar padrão",
+                        key="monitoring_alert_global_reset",
+                        disabled=not confirm_global_alert_reset,
+                    ):
+                        default_alert_cfg = dict(DEFAULT_MONITORING_ALERT_CONFIG)
+                        default_alert_cfg["notification_rules"] = al_cfg.get("notification_rules", [])
+                        default_alert_cfg["client_configs"] = al_cfg.get("client_configs", {})
+                        with db_ctx() as conn:
+                            save_monitoring_alert_config(conn, fernet_al, default_alert_cfg)
+                        audit_event("RESET_GLOBAL_MONITORING_ALERT_CONFIG", "integration", "monitoring_alerts", {})
+                        st.success("Configuração global removida e restaurada aos valores padrão.")
+                        st.rerun()
+                elif has_client_override:
+                    st.caption(f"Editando «{alert_form_cfg.get('name') or 'Configuração própria'}», independente do padrão global.")
+                    confirm_alert_override_reset = st.checkbox(
+                        "Confirmo remover a configuração própria e voltar a herdar a configuração padrão",
+                        key=f"monitoring_alert_reset_confirm_{alert_scope_token}",
+                    )
+                    if st.button(
+                        "Remover configuração própria deste cliente",
+                        key=f"monitoring_alert_reset_{alert_scope_token}",
+                        disabled=not confirm_alert_override_reset,
+                    ):
+                        updated_alert_cfg = dict(al_cfg)
+                        updated_client_configs = dict(al_cfg.get("client_configs") or {})
+                        updated_client_configs.pop(str(alert_scope_client_id), None)
+                        updated_alert_cfg["client_configs"] = updated_client_configs
+                        with db_ctx() as conn:
+                            save_monitoring_alert_config(conn, fernet_al, updated_alert_cfg)
+                        audit_event("RESET_CLIENT_MONITORING_ALERT_CONFIG", "client", alert_scope_client_id, {})
+                        st.success("Configuração individual removida; o cliente voltou a herdar a configuração padrão.")
+                        st.rerun()
+                else:
+                    st.caption("Ainda sem configuração própria: os valores abaixo partem do padrão global e só serão específicos após salvar.")
                 tg_enabled = [t for t in tg_all if t.get("enabled")]
                 smtp_ready = bool(smtp_info.get("enabled"))
                 st.caption(
                     f"Status dos canais no sistema: Telegram ativo(s) = **{len(tg_enabled)}** · "
                     f"E-mail SMTP = **{'Configurado e ativo' if smtp_ready else 'Não configurado/inativo'}**. "
-                    "Cadastre os bots Telegram e o servidor SMTP em Configurações."
+                    "Destinatários e configurações salvas podem ser editados mesmo quando o transporte está inativo; isso não ativa nem tenta enviar por um canal indisponível."
                 )
-                with st.form("monitoring_alerts_config_form"):
-                    al_en = st.checkbox("Habilitar envio automático de alertas de monitoramento", value=bool(al_cfg["enabled"]))
+                maintenance_enabled = st.checkbox(
+                    "Suprimir notificações durante janela diária de manutenção",
+                    value=bool(alert_form_cfg.get("maintenance_enabled", False)),
+                    key=f"monitoring_alert_maintenance_enabled_{alert_scope_token}",
+                )
+                with st.form(f"monitoring_alerts_config_form_{alert_scope_token}"):
+                    default_profile_name = str(alert_form_cfg.get("name") or "").strip()
+                    if alert_scope_client_id is not None and not has_client_override:
+                        default_profile_name = f"Alertas · {alert_client_labels.get(int(alert_scope_client_id), 'Cliente')}"
+                    alert_config_name = st.text_input(
+                        "Nome da configuração",
+                        value=default_profile_name,
+                        max_chars=100,
+                        key=f"monitoring_alert_name_{alert_scope_token}",
+                        help="Nome usado para identificar esta configuração na lista de escopos salvos.",
+                    )
+                    al_en = st.checkbox("Habilitar envio automático de alertas de monitoramento", value=bool(alert_form_cfg["enabled"]), key=f"monitoring_alert_enabled_{alert_scope_token}")
                     ch1, ch2 = st.columns(2)
-                    al_tg = ch1.checkbox("Enviar alertas via Telegram", value=bool(al_cfg["send_telegram"]), disabled=not tg_enabled)
-                    tg_map = {f"{t['name']} ({t['id']})": t["id"] for t in tg_enabled}
-                    def_tg_lbls = [lbl for lbl, tid in tg_map.items() if tid in (al_cfg.get("telegram_setting_ids") or [])] or list(tg_map.keys())
-                    sel_tg_lbls = ch1.multiselect("Bots / Grupos Telegram", list(tg_map.keys()), default=def_tg_lbls if tg_map else [], disabled=not tg_enabled)
-                    al_em = ch2.checkbox("Enviar alertas via E-mail (SMTP/OAuth2)", value=bool(al_cfg["send_email"]), disabled=not smtp_ready)
+                    al_tg = ch1.checkbox("Enviar alertas via Telegram", value=bool(alert_form_cfg["send_telegram"]), disabled=not tg_enabled, key=f"monitoring_alert_telegram_{alert_scope_token}")
+                    tg_map = {f"{t['name']} ({t['id']})" + (" · inativo" if not t.get("enabled") else ""): t["id"] for t in tg_all}
+                    def_tg_lbls = [lbl for lbl, tid in tg_map.items() if tid in (alert_form_cfg.get("telegram_setting_ids") or [])]
+                    if not def_tg_lbls:
+                        def_tg_lbls = [lbl for lbl, tid in tg_map.items() if tid in {t["id"] for t in tg_enabled}]
+                    sel_tg_lbls = ch1.multiselect("Bots / Grupos Telegram (inclui configurações inativas)", list(tg_map.keys()), default=def_tg_lbls, key=f"monitoring_alert_telegram_ids_{alert_scope_token}")
+                    al_em = ch2.checkbox("Enviar alertas via E-mail (SMTP/OAuth2)", value=bool(alert_form_cfg["send_email"]), disabled=not smtp_ready, key=f"monitoring_alert_email_{alert_scope_token}")
                     al_em_rec = ch2.text_area(
                         "E-mails destinatários (separados por vírgula ou linha)",
-                        value="\n".join(al_cfg.get("email_recipients") or []),
+                        value="\n".join(alert_form_cfg.get("email_recipients") or []),
                         height=70,
                         placeholder="noc@empresa.com\nadmin@empresa.com",
-                        disabled=not smtp_ready,
+                        key=f"monitoring_alert_recipients_{alert_scope_token}",
                     )
                     ev1, ev2, ev3, ev4, ev5 = st.columns([1, 1, 1.2, 1, 1.3])
-                    ev_crit = ev1.checkbox("CRÍTICO", value=bool(al_cfg["notify_crit"]))
-                    ev_warn = ev2.checkbox("ATENÇÃO", value=bool(al_cfg["notify_warn"]))
-                    ev_rec = ev3.checkbox("Recuperação (OK)", value=bool(al_cfg["notify_recovery"]))
-                    ev_off = ev4.checkbox("Offline", value=bool(al_cfg["notify_offline"]))
-                    ev_cool = ev5.number_input("Cooldown (min)", 0, 1440, int(al_cfg["cooldown_minutes"]), step=5)
+                    ev_crit = ev1.checkbox("CRÍTICO", value=bool(alert_form_cfg["notify_crit"]), key=f"monitoring_alert_crit_{alert_scope_token}")
+                    ev_warn = ev2.checkbox("ATENÇÃO", value=bool(alert_form_cfg["notify_warn"]), key=f"monitoring_alert_warn_{alert_scope_token}")
+                    ev_rec = ev3.checkbox("Recuperação (OK)", value=bool(alert_form_cfg["notify_recovery"]), key=f"monitoring_alert_recovery_{alert_scope_token}")
+                    ev_off = ev4.checkbox("Offline", value=bool(alert_form_cfg["notify_offline"]), key=f"monitoring_alert_offline_{alert_scope_token}")
+                    ev_cool = ev5.number_input("Cooldown (min)", 0, 1440, int(alert_form_cfg["cooldown_minutes"]), step=5, key=f"monitoring_alert_cooldown_{alert_scope_token}")
+                    mc1, mc2 = st.columns(2)
+                    def _maintenance_time(value: Any):
+                        try:
+                            return datetime.strptime(str(value or "00:00"), "%H:%M").time()
+                        except ValueError:
+                            return datetime.strptime("00:00", "%H:%M").time()
+                    maintenance_start = mc1.time_input(
+                        "Início da manutenção (UTC)",
+                        value=_maintenance_time(alert_form_cfg.get("maintenance_start")),
+                        disabled=not maintenance_enabled,
+                        key=f"monitoring_alert_maintenance_start_{alert_scope_token}",
+                    )
+                    maintenance_end = mc2.time_input(
+                        "Fim da manutenção (UTC)",
+                        value=_maintenance_time(alert_form_cfg.get("maintenance_end")),
+                        disabled=not maintenance_enabled,
+                        key=f"monitoring_alert_maintenance_end_{alert_scope_token}",
+                    )
                     if st.form_submit_button("Salvar configuração de alertas", type="primary"):
                         try:
+                            if not alert_config_name.strip():
+                                raise ValueError("Informe um nome para esta configuração de alertas.")
+                            alert_settings = {
+                                "name": alert_config_name.strip(),
+                                "enabled": al_en,
+                                "send_telegram": bool(al_tg) if tg_enabled else bool(alert_form_cfg["send_telegram"]),
+                                "telegram_setting_ids": [tg_map[label] for label in sel_tg_lbls],
+                                "send_email": bool(al_em) if smtp_ready else bool(alert_form_cfg["send_email"]),
+                                "email_recipients": al_em_rec,
+                                "notify_crit": ev_crit,
+                                "notify_warn": ev_warn,
+                                "notify_recovery": ev_rec,
+                                "notify_offline": ev_off,
+                                "cooldown_minutes": int(ev_cool),
+                                "maintenance_enabled": maintenance_enabled,
+                                "maintenance_start": maintenance_start.strftime("%H:%M"),
+                                "maintenance_end": maintenance_end.strftime("%H:%M"),
+                            }
+                            config_to_save = dict(al_cfg)
+                            if alert_scope_client_id is None:
+                                config_to_save.update(alert_settings)
+                            else:
+                                updated_client_configs = dict(al_cfg.get("client_configs") or {})
+                                updated_client_configs[str(alert_scope_client_id)] = alert_settings
+                                config_to_save["client_configs"] = updated_client_configs
                             with db_ctx() as conn:
                                 saved_al = save_monitoring_alert_config(
                                     conn,
                                     fernet_al,
-                                    {
-                                        "enabled": al_en,
-                                        "send_telegram": al_tg and bool(tg_enabled),
-                                        "telegram_setting_ids": [tg_map[l] for l in sel_tg_lbls],
-                                        "send_email": al_em and smtp_ready,
-                                        "email_recipients": al_em_rec,
-                                        "notify_crit": ev_crit,
-                                        "notify_warn": ev_warn,
-                                        "notify_recovery": ev_rec,
-                                        "notify_offline": ev_off,
-                                        "cooldown_minutes": int(ev_cool),
-                                    },
+                                    config_to_save,
                                 )
-                            audit_event("UPDATE_MONITORING_ALERTS", "integration", "monitoring_alerts", {"enabled": saved_al["enabled"], "telegram": saved_al["send_telegram"], "email": saved_al["send_email"], "recipients": len(saved_al["email_recipients"])})
-                            st.success("Configuração de alertas de monitoramento salva cifrada no banco.")
+                            saved_effective = resolve_monitoring_alert_config(saved_al, alert_scope_client_id)
+                            audit_event("UPDATE_MONITORING_ALERTS", "integration", "monitoring_alerts", {"client_id": alert_scope_client_id, "enabled": saved_effective["enabled"], "telegram": saved_effective["send_telegram"], "email": saved_effective["send_email"], "recipients": len(saved_effective["email_recipients"])})
+                            st.success("Configuração de alertas salva cifrada no banco para o escopo selecionado.")
                             st.rerun()
                         except ValueError as exc:
                             st.error(str(exc))
-                if al_cfg.get("send_telegram") or al_cfg.get("send_email"):
-                    if st.button("Enviar alerta de teste agora (Telegram / E-mail)", key="mon_alert_test_btn"):
+                if is_admin_user and allowed_client_ids is None:
+                    st.markdown("#### Fila de notificações")
+                    st.caption("A limpeza remove somente notificações pendentes repetidas com o mesmo tipo, host/coletor, alvo/item e estado. Uma ocorrência representativa é mantida; notificações enviadas/em processamento e o histórico de transições não são alterados.")
+                    confirm_cleanup = st.checkbox(
+                        "Confirmo a remoção das notificações pendentes repetidas",
+                        key="confirm_monitoring_notification_duplicates_cleanup",
+                    )
+                    if st.button(
+                        "Limpar notificações repetidas", key="monitoring_notification_duplicates_cleanup",
+                        disabled=not confirm_cleanup,
+                    ):
+                        with open_telemetry_db(db_path) as notification_conn:
+                            pending_rows = [dict(row) for row in notification_conn.execute(
+                                "SELECT id,batch_key,machine_id,notification_host_id,target_kind,target_name,service_name,new_status,status FROM monitoring_notification_queue WHERE status='pending' ORDER BY id"
+                            ).fetchall()]
+                            duplicate_ids = _pending_notification_duplicate_ids(pending_rows)
+                            if duplicate_ids:
+                                marks = ",".join("%s" for _ in duplicate_ids)
+                                notification_conn.execute(
+                                    f"DELETE FROM monitoring_notification_queue WHERE status='pending' AND id IN ({marks})",
+                                    duplicate_ids,
+                                )
+                                notification_conn.commit()
+                        audit_event("CLEANUP_DUPLICATE_MONITORING_NOTIFICATIONS", "monitoring_notification_queue", "pending", {"deleted": len(duplicate_ids)})
+                        st.success(f"{len(duplicate_ids)} notificação(ões) repetida(s) removida(s). O histórico de transições foi preservado.")
+                        st.rerun()
+                st.markdown("#### Integração automática com chamados")
+                if is_admin_user and allowed_client_ids is None:
+                    bridge_default = {"enabled": False, "target_kinds": [], "open_states": ["WARN", "CRIT"], "only_from_ok": True}
+                    try:
+                        with db_ctx() as bridge_conn:
+                            bridge_row = bridge_conn.execute("SELECT value_encrypted FROM integration_settings WHERE setting_key=%s", ("monitoring_ticket_bridge_policy",)).fetchone()
+                        if bridge_row:
+                            decoded_bridge = json.loads(fernet_al.decrypt(bytes(bridge_row["value_encrypted"])).decode("utf-8"))
+                            if isinstance(decoded_bridge, dict):
+                                bridge_default.update(decoded_bridge)
+                    except Exception:
+                        bridge_default = {"enabled": False, "target_kinds": [], "open_states": ["WARN", "CRIT"], "only_from_ok": True}
+                    target_kind_labels = {"machine": "Estado geral do host", "service": "Itens monitorados do agente", "snmp": "Alvos SNMP", "security": "Alertas de segurança"}
+                    bridge_enabled = st.checkbox(
+                        "Habilitar criação automática de chamados",
+                        value=bool(bridge_default.get("enabled", False)),
+                    )
+                    with st.form("monitoring_ticket_bridge_policy_form"):
+                        bridge_kinds = st.multiselect("Tipos de alerta que podem abrir chamados", list(target_kind_labels), default=[kind for kind in bridge_default.get("target_kinds", []) if kind in target_kind_labels], format_func=lambda kind: target_kind_labels[kind], disabled=not bridge_enabled)
+                        state_col1, state_col2 = st.columns(2)
+                        bridge_warn = state_col1.checkbox("Abrir ao mudar para WARN", value="WARN" in bridge_default.get("open_states", ["WARN", "CRIT"]), disabled=not bridge_enabled)
+                        bridge_crit = state_col2.checkbox("Abrir ao mudar para CRIT", value="CRIT" in bridge_default.get("open_states", ["WARN", "CRIT"]), disabled=not bridge_enabled)
+                        bridge_only_ok = st.checkbox("Criar somente na transição OK → WARN/CRIT", value=bool(bridge_default.get("only_from_ok", True)), disabled=not bridge_enabled)
+                        st.caption("O chamado será relacionado ao cliente/host/alvo. Um chamado ativo será fechado automaticamente quando o mesmo alvo voltar a OK. Chamados existentes não são apagados se a política for desabilitada.")
+                        save_bridge_policy = st.form_submit_button("Salvar configuração de chamados automáticos", type="primary")
+                    if save_bridge_policy:
+                        bridge_policy = {"enabled": bool(bridge_enabled), "target_kinds": bridge_kinds, "open_states": [state for state, selected in (("WARN", bridge_warn), ("CRIT", bridge_crit)) if selected], "only_from_ok": bool(bridge_only_ok), "close_on_ok": True}
+                        encrypted_bridge = fernet_al.encrypt(json.dumps(bridge_policy, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+                        with db_ctx() as bridge_conn:
+                            bridge_conn.execute("INSERT INTO integration_settings(setting_key,value_encrypted,updated_at,updated_by) VALUES(%s,%s,%s,%s) ON CONFLICT(setting_key) DO UPDATE SET value_encrypted=EXCLUDED.value_encrypted,updated_at=EXCLUDED.updated_at,updated_by=EXCLUDED.updated_by", ("monitoring_ticket_bridge_policy", encrypted_bridge, now_fn(), str(user.get("username") or "admin")[:200]))
+                        audit_event("UPDATE_MONITORING_TICKET_BRIDGE_POLICY", "integration", "monitoring_ticket_bridge_policy", {"enabled": bridge_policy["enabled"], "target_kinds": bridge_policy["target_kinds"], "open_states": bridge_policy["open_states"], "only_from_ok": bridge_policy["only_from_ok"]})
+                        st.success("Política de abertura automática de chamados salva cifrada. O fechamento em OK permanece habilitado para relações já abertas.")
+                        st.rerun()
+                else:
+                    st.info("Somente um administrador global pode alterar a política de chamados automáticos.")
+
+                if alert_form_cfg.get("send_telegram") or alert_form_cfg.get("send_email"):
+                    if st.button("Enviar alerta de teste agora (Telegram / E-mail)", key=f"mon_alert_test_btn_{alert_scope_token}"):
                         with db_ctx() as conn:
                             res_t = dispatch_monitoring_alerts(
                                 conn, None, fernet_al,
-                                machine_id=0, client_id=0,
-                                client_label="Synapse Admin", target_name="Teste",
+                                machine_id=0, client_id=int(alert_scope_client_id or 0),
+                                client_label=(alert_scope_label if alert_scope_client_id is not None else "Todos os clientes"), target_name="Teste",
                                 previous_status="", new_status="OK", force_test=True,
                             )
                         if res_t["errors"]:
@@ -3048,10 +5411,707 @@ def render_monitoring_page(
                         elif not res_t["errors"]:
                             st.info("Nenhum canal ativo/configurado para envio de teste.")
 
-            st.markdown("#### Agentes configurados, SNMP (v1 / v2c / v3) e chaves assimétricas")
+            with st.expander("Regra de notificação por host ou item monitorado", expanded=False):
+                st.caption("Defina regras para o estado do host, múltiplos itens monitorados do host ou dispositivos SNMP. Ao selecionar Todos os hosts, a lista reúne itens disponíveis nos hosts autorizados; ao escolher um host, mostra somente os itens coletados por ele. Canais e destinatários Telegram/e-mail continuam independentes.")
+                all_rule_list = list(al_cfg.get("notification_rules") or [])
+                scoped_machine_ids = {int(item["machine_id"]) for item in management_enriched}
+                allowed_client_id_set = {int(cid) for cid in (allowed_client_ids or [])}
+                rule_list = all_rule_list if allowed_client_ids is None else [
+                    rule for rule in all_rule_list
+                    if int(rule.get("machine_id") or 0) in scoped_machine_ids
+                    or bool(scoped_machine_ids.intersection(int(mid) for mid in rule.get("host_ids") or []))
+                    or bool(allowed_client_id_set.intersection(int(cid) for cid in rule.get("client_ids") or []))
+                ]
+                hidden_rule_list = [rule for rule in all_rule_list if rule not in rule_list]
+                rule_labels = {"➕ Nova regra": None}
+                for saved_rule in rule_list:
+                    label_scope = "item" if saved_rule.get("scope") == "service" else saved_rule.get("scope", "host")
+                    rule_labels[f"{saved_rule.get('name') or 'Regra'} · {label_scope} · ID {saved_rule.get('id')}"] = saved_rule
+                selected_rule_label = st.selectbox("Selecionar regra para editar", list(rule_labels), key="mon_notification_rule_select")
+                selected_rule = rule_labels[selected_rule_label] or {}
+                machine_options = {"Todos os hosts": 0} if allowed_client_ids is None else {}
+                rows_m = []
+                with db_ctx() as conn:
+                    try:
+                        machine_scope_sql = ""
+                        machine_scope_params = []
+                        if allowed_client_ids is not None:
+                            if allowed_client_ids:
+                                scoped_ids = sorted({int(cid) for cid in allowed_client_ids})
+                                machine_scope_sql = " WHERE m.client_id IN (" + ",".join("%s" for _ in scoped_ids) + ")"
+                                machine_scope_params.extend(scoped_ids)
+                            else:
+                                machine_scope_sql = " WHERE 1=0"
+                        rows_m = conn.execute("SELECT m.id,m.client_id,m.name,m.hostname,m.category,m.operating_system,m.monitoring_mode,COALESCE(NULLIF(c.company,''),c.name) AS client_label FROM machines m LEFT JOIN clients c ON c.id=m.client_id" + machine_scope_sql + " ORDER BY client_label,m.name", machine_scope_params).fetchall()
+                        snmp_target_by_machine: dict[int, dict[str, Any]] = {}
+                        for snmp_row in snmp_rows:
+                            target_machine_id = int(snmp_row.get("target_machine_id") or 0)
+                            if target_machine_id:
+                                snmp_target_by_machine[target_machine_id] = snmp_row
+                        for row_m in rows_m:
+                            target = snmp_target_by_machine.get(int(row_m["id"]))
+                            if target:
+                                target_label = str(target.get("target_name") or row_m["name"])
+                                target_host = str(target.get("target_host") or row_m["hostname"] or "")
+                                label = f"{row_m['client_label']} · SNMP · {target_label}" + (f" ({target_host})" if target_host else "")
+                            else:
+                                label = f"{row_m['client_label']} · {row_m['name']}"
+                            machine_options[label] = int(row_m["id"])
+                    except Exception:
+                        pass
+                if not machine_options:
+                    machine_options["Nenhum host autorizado"] = 0
+                machine_labels = list(machine_options)
+                current_machine_id = int(selected_rule.get("machine_id") or 0)
+                default_machine_label = next((label for label, mid in machine_options.items() if mid == current_machine_id), machine_labels[0])
+                rule_key = f"mon_nr_{selected_rule.get('id') or 'new'}"
+                r_name = st.text_input("Nome da regra", value=str(selected_rule.get("name") or ""), placeholder="Ex.: Servidor financeiro", key=f"{rule_key}_name")
+                r1, r2, r3 = st.columns([1, 1.5, 1])
+                stored_scope = "item" if selected_rule.get("scope") == "service" else str(selected_rule.get("scope") or "host")
+                scopes = ["host", "item", "snmp"]
+                r_scope = r1.selectbox("Escopo", scopes, index=scopes.index(stored_scope) if stored_scope in scopes else 0, format_func={"host": "Host", "item": "Item monitorado", "snmp": "SNMP"}.get, key=f"{rule_key}_scope")
+                stored_host_ids = [int(x) for x in selected_rule.get("host_ids") or []]
+                legacy_machine_id = int(selected_rule.get("machine_id") or 0)
+                if stored_scope == "host" and legacy_machine_id and legacy_machine_id not in stored_host_ids:
+                    stored_host_ids.append(legacy_machine_id)
+                selected_host_ids: set[int] = set()
+                selected_snmp_targets: set[tuple[int, str, str]] | None = None
+                if r_scope == "host":
+                    selected_client_labels = st.multiselect("Clientes (opcional)", sorted({str(row_m["client_label"] or "") for row_m in rows_m if row_m["client_label"]}), default=[str(row_m["client_label"]) for row_m in rows_m if int(row_m["client_id"]) in set(int(x) for x in selected_rule.get("client_ids") or [])], key=f"{rule_key}_client_ids")
+                    selected_client_ids = {int(row_m["client_id"]) for row_m in rows_m if str(row_m["client_label"] or "") in selected_client_labels}
+                    scoped_host_options = {
+                        label: mid for label, mid in machine_options.items()
+                        if mid and (not selected_client_ids or any(int(row_m["id"]) == mid and int(row_m["client_id"]) in selected_client_ids for row_m in rows_m))
+                    }
+                    host_labels = list(scoped_host_options)
+                    default_hosts = [label for label, mid in scoped_host_options.items() if mid in stored_host_ids]
+                    host_widget_key = f"{rule_key}_host_ids"
+                    if host_widget_key in st.session_state and isinstance(st.session_state[host_widget_key], list):
+                        st.session_state[host_widget_key] = [label for label in st.session_state[host_widget_key] if label in scoped_host_options]
+                    selected_host_labels = st.multiselect("Hosts específicos (opcional)", host_labels, default=default_hosts, key=host_widget_key, help="Ao escolher cliente, somente hosts desse cliente aparecem. Tags e expressão regular também podem incluir hosts correspondentes.")
+                    host_name_regex = st.text_input("Expressão regular para nome/hostname (opcional)", value=str(selected_rule.get("host_name_regex") or ""), key=f"{rule_key}_regex", help="Regex restrita; padrões inseguros ou inválidos não correspondem a nenhum host.")
+                    with db_ctx() as tags_conn:
+                        current_inventory_ids = [int(row_m["id"]) for row_m in rows_m]
+                        if current_inventory_ids:
+                            tag_rows = tags_conn.execute("SELECT DISTINCT tag FROM monitoring_host_tags WHERE machine_id IN (" + ",".join("%s" for _ in current_inventory_ids) + ") ORDER BY tag", current_inventory_ids).fetchall()
+                        else:
+                            tag_rows = []
+                    available_host_tags = [str(x["tag"]) for x in tag_rows]
+                    selected_host_tags = st.multiselect("Tags (opcional; também inclui hosts futuros)", available_host_tags, default=[x for x in selected_rule.get("host_tags") or [] if x in available_host_tags], key=f"{rule_key}_tags")
+                    selected_host_id = 0
+                    r_machine_lbl = machine_labels[0]
+                else:
+                    selected_client_labels = []
+                    scoped_host_options = machine_options
+                    target_choices: dict[str, tuple[str, int, str, str]] = {}
+                    allowed_machine_ids = {int(value) for value in machine_options.values() if int(value)}
+                    registered_agent_ids = {int(item.get("machine_id") or 0) for item in management_enriched}
+                    for label, mid in machine_options.items():
+                        if mid and int(mid) in registered_agent_ids:
+                            target_choices[f"agent:{mid}"] = (label, int(mid), "", "")
+                    if r_scope == "snmp":
+                        collector_names = {int(row_m["id"]): str(row_m["name"] or "") for row_m in rows_m}
+                        for snmp_row in snmp_rows:
+                            collector_id = int(snmp_row.get("collector_machine_id") or 0)
+                            if collector_id not in allowed_machine_ids:
+                                continue
+                            target_name = str(snmp_row.get("target_name") or snmp_row.get("target_host") or "Dispositivo SNMP")
+                            target_host = str(snmp_row.get("target_host") or "")
+                            target_identity = (collector_id, target_name.casefold(), target_host.casefold())
+                            target_choices[f"snmp:{collector_id}:{target_name.casefold()}:{target_host.casefold()}"] = (
+                                f"{target_name} ({target_host}) · SNMP via {collector_names.get(collector_id, 'coletor')}",
+                                collector_id, target_name, target_host,
+                            )
+                    default_target_keys = []
+                    old_machine_id = int(selected_rule.get("machine_id") or 0)
+                    if old_machine_id:
+                        default_target_keys = [key for key, value in target_choices.items() if value[1] == old_machine_id and key.startswith("agent:")]
+                    selected_target_keys = r2.multiselect(
+                        "Hosts/agentes e alvos SNMP (opcional)", list(target_choices), default=default_target_keys,
+                        format_func=lambda key: target_choices[key][0], key=f"{rule_key}_target_hosts",
+                        help="Selecione vários alvos. Alvos SNMP aparecem individualmente; o agente coletor não é listado como alvo SNMP.",
+                    )
+                    selected_host_ids = {target_choices[key][1] for key in selected_target_keys if key.startswith("agent:")}
+                    selected_snmp_targets = {
+                        (target_choices[key][1], target_choices[key][2].casefold(), target_choices[key][3].casefold())
+                        for key in selected_target_keys if key.startswith("snmp:")
+                    }
+                    selected_host_id = next(iter(selected_host_ids), 0) if len(selected_host_ids) == 1 and not selected_snmp_targets else 0
+                    r_machine_lbl = next((label for label, mid in machine_options.items() if mid == selected_host_id), machine_labels[0])
+                    selected_host_labels, selected_client_labels, selected_host_tags, host_name_regex = [], [], [], ""
+                r_enabled = r3.checkbox("Regra ativa", value=bool(selected_rule.get("enabled", True)), key=f"{rule_key}_enabled")
+                item_options: dict[str, str] = {}
+                if r_scope in ("item", "snmp"):
+                    try:
+                        # Reuse the exact discovery catalog used by the dashboard
+                        # picker, rather than rebuilding a smaller parallel list.
+                        with db_ctx() as conn:
+                            discovered_catalog = discover_client_monitoring_items(
+                                management_enriched, snmp_rows,
+                                main_conn=conn, fernet=get_fernet(),
+                            )
+                        snmp_target_lookup = {
+                            (int(row.get("collector_machine_id") or 0), str(row.get("target_name") or "").casefold()): row
+                            for row in snmp_rows
+                        }
+                        item_options, item_storage_keys, stored_to_option = _build_notification_rule_item_options(
+                            discovered_catalog, r_scope, selected_host_id, snmp_target_lookup,
+                            selected_host_ids=selected_host_ids,
+                            selected_snmp_targets=selected_snmp_targets or None,
+                        )
+                    except Exception:
+                        pass
+                saved_items = [str(x) for x in selected_rule.get("selected_items") or []]
+                item_widget_key = f"{rule_key}_{r_scope}_selected_items"
+                default_item_options = list(dict.fromkeys(
+                    stored_to_option.get(value, value) for value in saved_items
+                    if stored_to_option.get(value, value) in item_options
+                ))
+                if item_widget_key in st.session_state:
+                    current_widget_items = st.session_state[item_widget_key]
+                    if isinstance(current_widget_items, list):
+                        st.session_state[item_widget_key] = list(dict.fromkeys(
+                            stored_to_option.get(value, value) for value in current_widget_items
+                            if stored_to_option.get(value, value) in item_options
+                        ))
+                selected_items = st.multiselect(
+                    "Itens monitorados incluídos nesta regra" if r_scope == "item" else "Objetos SNMP incluídos nesta regra",
+                    options=list(item_options), default=default_item_options,
+                    format_func=lambda value: item_options.get(value, value),
+                    disabled=r_scope == "host" or not item_options, key=item_widget_key,
+                    help="Você pode selecionar vários itens. A opção Todos os hosts combina os itens disponíveis em todos os hosts autorizados.",
+                )
+                r_muted = st.checkbox("Silenciar os itens desta regra (sem gerar notificações)", value=bool(selected_rule.get("muted", False)), key=f"{rule_key}_muted")
+                r_auto_ticket = st.checkbox(
+                    "Pode abrir/fechar chamados para este host/item quando houver transição de estado",
+                    value=bool(selected_rule.get("auto_ticket", False)), key=f"{rule_key}_auto_ticket",
+                    help="Exige também que a integração automática global esteja habilitada. Abre em WARN/CRIT permitidos e fecha o chamado correlacionado quando o mesmo alvo volta a OK.",
+                )
+                dependency_options = {
+                    f"{candidate.get('name') or 'Regra'} · ID {candidate.get('id')}": str(candidate.get("id"))
+                    for candidate in rule_list
+                    if str(candidate.get("id") or "") != str(selected_rule.get("id") or "")
+                }
+                dependency_labels = st.multiselect(
+                    "Suprimir esta regra enquanto alguma regra predecessora estiver em alerta",
+                    options=list(dependency_options),
+                    default=[label for label, dep_id in dependency_options.items() if dep_id in (selected_rule.get("depends_on") or [])],
+                    key=f"{rule_key}_depends_on",
+                    help="Use para dependências causais, por exemplo: suprima alertas de serviços enquanto o host estiver indisponível. Ciclos são descartados na validação do servidor.",
+                )
+                modes = ["immediate", "count", "window", "count_window"]
+                mode_labels = {"immediate": "Imediato", "count": "Agrupar por quantidade", "window": "Agrupar durante janela de tempo", "count_window": "Agrupar por quantidade e tempo"}
+                current_mode = selected_rule.get("delivery_mode", "immediate")
+                r_mode = st.selectbox("Política de agrupamento de alertas", modes, index=modes.index(current_mode) if current_mode in modes else 0, format_func=lambda mode: mode_labels[mode], key=f"{rule_key}_mode")
+                r5, r6 = st.columns(2)
+                r_count = r5.number_input("Quantidade máxima antes de enviar", min_value=2, max_value=500, value=int(selected_rule.get("batch_count", 5)), step=1, disabled=r_mode not in ("count", "count_window"), key=f"{rule_key}_count")
+                r_window = r6.number_input("Janela (segundos)", min_value=5, max_value=3600, value=int(selected_rule.get("window_seconds", 60)), step=5, disabled=r_mode not in ("window", "count_window"), key=f"{rule_key}_window")
+                r_flap = st.checkbox("Suprimir alertas enquanto o alvo estiver flapping", value=bool(selected_rule.get("suppress_flapping", False)), key=f"{rule_key}_flap")
+                r7, r8 = st.columns(2)
+                r_flap_window = r7.number_input("Janela de flapping (s)", 30, 3600, int(selected_rule.get("flapping_window_seconds", 300)), step=30, disabled=not r_flap, key=f"{rule_key}_flap_window")
+                r_flap_count = r8.number_input("Transições para detectar flapping", 3, 20, int(selected_rule.get("flapping_min_transitions", 4)), step=1, disabled=not r_flap, key=f"{rule_key}_flap_count")
+                save_rule = st.button("Salvar regra", type="primary", key=f"{rule_key}_save", disabled=allowed_client_ids is not None and not scoped_machine_ids)
+                if save_rule:
+                    selected_scope_machine_ids = (
+                        [machine_options[label] for label in selected_host_labels]
+                        if r_scope == "host"
+                        else sorted(selected_host_ids | {mid for mid, _, _ in selected_snmp_targets or set()})
+                    )
+                    if allowed_client_ids is not None and selected_scope_machine_ids and not _machines_in_allowed_scope(db_ctx, selected_scope_machine_ids, allowed_client_ids):
+                        st.error("Selecione um host pertencente ao escopo de clientes autorizado.")
+                    elif r_scope in ("item", "snmp") and not selected_items:
+                        st.error("Selecione pelo menos um item monitorado para esta regra.")
+                    else:
+                        updated_rule = {
+                            "id": str(selected_rule.get("id") or ""),
+                            "name": r_name.strip() or ("Regra de notificação por item" if r_scope != "host" else "Regra de notificação por host"),
+                            "enabled": r_enabled, "auto_ticket": r_auto_ticket, "scope": r_scope, "machine_id": selected_host_id,
+                            "host_ids": [machine_options[label] for label in selected_host_labels],
+                            "client_ids": [int(row_m["client_id"]) for row_m in rows_m if str(row_m["client_label"] or "") in selected_client_labels],
+                            "scope_client_ids": sorted({int(cid) for cid in allowed_client_ids or []}) if allowed_client_ids is not None else [],
+                            "client_labels": list(selected_client_labels), "host_tags": list(selected_host_tags),
+                            "host_name_regex": host_name_regex.strip(),
+                            "selected_items": list(dict.fromkeys(
+                                stored_key
+                                for option_key in selected_items
+                                for stored_key in item_storage_keys.get(option_key, [option_key])
+                            )) if r_scope in ("item", "snmp") else [],
+                            "service_name": "", "muted": r_muted, "delivery_mode": r_mode,
+                            "depends_on": [dependency_options[label] for label in dependency_labels],
+                            "batch_count": int(r_count), "window_seconds": int(r_window),
+                            "suppress_flapping": r_flap, "flapping_window_seconds": int(r_flap_window),
+                            "flapping_min_transitions": int(r_flap_count),
+                        }
+                        existing_short_ids = {str(rule.get("id") or "") for rule in all_rule_list if rule is not selected_rule}
+                        if not re.fullmatch(r"\d{5}", updated_rule["id"]) or updated_rule["id"] in existing_short_ids:
+                            candidate_ids = {str(rule.get("id") or "") for rule in all_rule_list}
+                            updated_rule["id"] = ""
+                            for _ in range(1000):
+                                candidate = f"{secrets.randbelow(90000) + 10000:05d}"
+                                if candidate not in candidate_ids:
+                                    updated_rule["id"] = candidate
+                                    break
+                            if not updated_rule["id"]:
+                                st.error("Não foi possível gerar um ID único para a regra. Tente novamente.")
+                                st.stop()
+                        original_rule_id = str(selected_rule.get("id") or "")
+                        rules_saved = hidden_rule_list + [r for r in rule_list if str(r.get("id") or "") != original_rule_id] + [updated_rule]
+                        with db_ctx() as conn:
+                            save_monitoring_alert_config(conn, fernet_al, {**al_cfg, "notification_rules": rules_saved})
+                        audit_event("UPSERT_MONITORING_NOTIFICATION_RULE", "integration", updated_rule["id"], {"scope": r_scope, "machine_id": updated_rule["machine_id"], "selected_items": len(updated_rule["selected_items"]), "delivery_mode": r_mode, "muted": r_muted})
+                        st.success("Regra salva cifrada com a configuração de alertas.")
+                        st.rerun()
+                if rule_list:
+                    delete_options = {f"{r.get('name') or 'Regra'} · ID {r.get('id')}": str(r.get("id")) for r in rule_list}
+                    rules_to_delete = st.multiselect("Selecionar regras para exclusão", list(delete_options), key="mon_notification_rules_delete_selection")
+                    confirm_rule_delete = st.checkbox("Confirmo a exclusão permanente das regras selecionadas", key="confirm_mon_notification_rules_delete")
+                    if st.button("Excluir regras selecionadas", key="mon_notification_rules_delete_button", disabled=not (rules_to_delete and confirm_rule_delete)):
+                        delete_ids = {delete_options[label] for label in rules_to_delete}
+                        rules_saved = hidden_rule_list + [r for r in rule_list if str(r.get("id")) not in delete_ids]
+                        with db_ctx() as conn:
+                            save_monitoring_alert_config(conn, fernet_al, {**al_cfg, "notification_rules": rules_saved})
+                        audit_event("DELETE_MONITORING_NOTIFICATION_RULES", "integration", ",".join(sorted(delete_ids)), {"count": len(delete_ids)})
+                        st.success(f"{len(delete_ids)} regra(s) excluída(s).")
+                        st.rerun()
+                if rule_list:
+                    host_name_by_id = {int(row_m["id"]): str(row_m["name"] or "") for row_m in rows_m}
+                    current_host_tags: dict[int, set[str]] = {}
+                    inventory_ids = [int(row_m["id"]) for row_m in rows_m]
+                    if inventory_ids:
+                        with db_ctx() as tags_conn:
+                            marks = ",".join("%s" for _ in inventory_ids)
+                            for tag_row in tags_conn.execute(f"SELECT machine_id,tag FROM monitoring_host_tags WHERE machine_id IN ({marks})", inventory_ids).fetchall():
+                                current_host_tags.setdefault(int(tag_row["machine_id"]), set()).add(str(tag_row["tag"]).casefold())
+                    rule_table_rows = []
+                    for r in rule_list:
+                        scope = r.get("scope")
+                        affected_names: list[str] = []
+                        if scope == "host":
+                            selected_host_ids = {int(mid) for mid in r.get("host_ids") or []}
+                            if int(r.get("machine_id") or 0):
+                                selected_host_ids.add(int(r["machine_id"]))
+                            selected_client_ids = {int(cid) for cid in r.get("client_ids") or []}
+                            wanted_tags = {str(tag).casefold() for tag in r.get("host_tags") or []}
+                            regex_text = str(r.get("host_name_regex") or "")
+                            try:
+                                name_regex = re.compile(regex_text, re.IGNORECASE) if regex_text and regex_text != "(?!)" else None
+                            except re.error:
+                                name_regex = None
+                            no_filters = not (selected_host_ids or selected_client_ids or wanted_tags or regex_text)
+                            for row_m in rows_m:
+                                mid = int(row_m["id"])
+                                text = " ".join(str(row_m.get(key) or "") for key in ("name", "hostname", "category", "operating_system"))
+                                if no_filters or mid in selected_host_ids or int(row_m["client_id"]) in selected_client_ids or bool(wanted_tags & current_host_tags.get(mid, set())) or bool(name_regex and name_regex.search(text)):
+                                    affected_names.append(str(row_m.get("name") or ""))
+                        elif int(r.get("machine_id") or 0) in host_name_by_id:
+                            affected_names = [host_name_by_id[int(r["machine_id"])]]
+                        names_display = ", ".join(affected_names[:8]) or "Nenhum host atual"
+                        if len(affected_names) > 8:
+                            names_display += f" … (+{len(affected_names) - 8}; detalhes abaixo)"
+                        rule_table_rows.append({
+                            "Regra": f"{r.get('name')} · ID {r.get('id')}",
+                            "Escopo": {"host": "Host", "service": "Item monitorado", "item": "Item monitorado", "snmp": "SNMP"}.get(scope, scope),
+                            "Hosts afetados": names_display,
+                            "Itens": ", ".join(r.get("selected_items") or ([f"service|{r.get('service_name')}" ] if r.get("service_name") else [])) or "Todos",
+                            "Agrupamento": {"immediate": "Imediato", "count": f"Por quantidade: {r.get('batch_count')}", "window": f"Janela: {r.get('window_seconds')}s", "count_window": f"{r.get('batch_count')} itens ou {r.get('window_seconds')}s"}.get(r.get("delivery_mode"), "Imediato"),
+                            "Silenciada": "Sim" if r.get("muted") else "Não",
+                            "Flapping": "Suprimir" if r.get("suppress_flapping") else "Não",
+                            "Ativa": "Sim" if r.get("enabled") else "Não",
+                        })
+                    st.dataframe(rule_table_rows, width="stretch", hide_index=True)
+                    for saved_rule in rule_list:
+                        if saved_rule.get("scope") != "host":
+                            continue
+                        host_ids = {int(x) for x in saved_rule.get("host_ids") or []}
+                        legacy_host_id = int(saved_rule.get("machine_id") or 0)
+                        if legacy_host_id:
+                            host_ids.add(legacy_host_id)
+                        client_ids = {int(x) for x in saved_rule.get("client_ids") or []}
+                        wanted_tags = {str(x).casefold() for x in saved_rule.get("host_tags") or []}
+                        host_regex = str(saved_rule.get("host_name_regex") or "")
+                        has_filter = bool(host_ids or client_ids or wanted_tags or host_regex)
+                        if not has_filter:
+                            continue
+                        try:
+                            compiled_host_regex = re.compile(host_regex, re.IGNORECASE) if host_regex and host_regex != "(?!)" else None
+                        except re.error:
+                            compiled_host_regex = None
+                        affected_hosts = []
+                        for inventory_row in rows_m:
+                            mid = int(inventory_row["id"])
+                            host_text = " ".join(str(inventory_row.get(key) or "") for key in ("name", "hostname", "category", "operating_system"))
+                            matches = (mid in host_ids or int(inventory_row["client_id"]) in client_ids
+                                       or bool(wanted_tags & current_host_tags.get(mid, set()))
+                                       or bool(compiled_host_regex and compiled_host_regex.search(host_text)))
+                            if matches:
+                                affected_hosts.append({"Cliente": inventory_row["client_label"], "Host": inventory_row["name"], "Hostname": inventory_row["hostname"] or "—", "Tags": ", ".join(sorted(current_host_tags.get(mid, set()))) or "—"})
+                        label = f"Hosts afetados por {saved_rule.get('name') or 'regra'} · {len(affected_hosts)} atualmente"
+                        with st.expander(label, expanded=False):
+                            if affected_hosts:
+                                st.dataframe(affected_hosts, width="stretch", hide_index=True)
+                            else:
+                                st.caption("Nenhum host atual corresponde. Hosts futuros serão incluídos quando receberem uma das tags/identidades configuradas.")
+                            if wanted_tags:
+                                st.caption("Regra dinâmica por tags: novos hosts com " + ", ".join(sorted(wanted_tags)) + " também serão afetados.")
+
+
+            st.markdown("#### Agentes configurados, SNMP e chaves assimétricas")
             fernet = get_fernet()
-            for item in enriched:
+            editor_client_labels, _ = _build_agent_editor_machine_entries(management_enriched, snmp_rows)
+            collector_by_id = {int(machine["machine_id"]): machine for machine in management_enriched}
+            selected_editor_client = st.selectbox(
+                "Filtrar por cliente",
+                options=[None, *editor_client_labels],
+                format_func=lambda client: client or "Todos os clientes",
+                key="monitoring_agent_editor_client",
+            )
+            _, editor_machine_entries = _build_agent_editor_machine_entries(
+                management_enriched, snmp_rows, selected_editor_client
+            )
+            if editor_machine_entries:
+                selected_editor_machine_key = st.selectbox(
+                    "Máquina monitorada (agente ou SNMP)",
+                    options=list(editor_machine_entries),
+                    format_func=lambda key: editor_machine_entries[key]["label"],
+                    key="monitoring_agent_editor_machine_v2",
+                    help="A lista inclui as máquinas com agente e os dispositivos SNMP coletados. Escolha um cliente ou Todos os clientes.",
+                )
+                selected_editor_machine = editor_machine_entries[selected_editor_machine_key]
+            else:
+                selected_editor_machine = None
+                st.info("Nenhuma máquina monitorada por agente ou SNMP encontrada para este cliente.")
+            if selected_editor_machine and selected_editor_machine.get("kind") == "snmp":
+                selected_snmp_editor_row = selected_editor_machine["snmp"]
+                collector = collector_by_id.get(int(selected_snmp_editor_row.get("collector_machine_id") or 0), {})
+                st.markdown(
+                    f"**{selected_snmp_editor_row.get('target_name') or selected_snmp_editor_row.get('target_host')}** · "
+                    f"{selected_snmp_editor_row.get('target_host') or ''} · "
+                    f"Coletor: {collector.get('machine_name') or 'Agente'} · "
+                    f"Status: {str(selected_snmp_editor_row.get('status') or 'UNKNOWN').upper()}"
+                )
+                _render_snmp_device_dashboard(
+                    st, selected_snmp_editor_row, db_path,
+                    f"agent_editor_snmp_{selected_editor_machine['machine_id']}",
+                    bool(can_edit_monitoring or is_admin_user), palette,
+                )
+                if can_edit_monitoring or is_admin_user:
+                    target_collector_id = int(selected_snmp_editor_row.get("collector_machine_id") or 0)
+                    target_name = str(selected_snmp_editor_row.get("target_name") or "")
+                    target_host = str(selected_snmp_editor_row.get("target_host") or "")
+                    with db_ctx() as conn:
+                        current_targets = resolve_effective_collector_snmp_targets(conn, fernet, target_collector_id)
+                    target_config = next(
+                        (dict(t) for t in current_targets
+                         if str(t.get("name") or "").casefold() == target_name.casefold()
+                         and str(t.get("host") or "").casefold() == target_host.casefold()),
+                        None,
+                    )
+                    if target_config:
+                        st.markdown("#### Configuração individual do host SNMP")
+                        st.caption("Credenciais e política pertencem a este alvo, não ao painel do agente coletor. Os campos de senha ficam vazios e, ao salvar, valores vazios preservam as credenciais existentes.")
+                        current_version = str(target_config.get("version") or "v2c")
+                        version = st.selectbox(
+                            "Versão SNMP", list(SNMP_VERSIONS),
+                            index=list(SNMP_VERSIONS).index(current_version) if current_version in SNMP_VERSIONS else 1,
+                            key=f"snmp_host_version_{target_collector_id}_{hashlib.sha256(target_name.encode()).hexdigest()[:10]}",
+                        )
+                        sec = ""
+                        if version == "v3":
+                            current_sec = str(target_config.get("v3_security_level") or "authPriv")
+                            sec = st.selectbox(
+                                "Nível SNMPv3", list(SNMP_V3_SECURITY_LEVELS),
+                                index=list(SNMP_V3_SECURITY_LEVELS).index(current_sec) if current_sec in SNMP_V3_SECURITY_LEVELS else 2,
+                                key=f"snmp_host_sec_{target_collector_id}_{hashlib.sha256(target_name.encode()).hexdigest()[:10]}",
+                            )
+                        e_name, e_host, e_port = st.columns([2, 2, 1])
+                        edited_name = e_name.text_input("Nome do alvo", value=target_name, key=f"snmp_host_name_{target_collector_id}_{hashlib.sha256(target_name.encode()).hexdigest()[:10]}")
+                        edited_host = e_host.text_input("IP / hostname", value=target_host, key=f"snmp_host_host_{target_collector_id}_{hashlib.sha256(target_name.encode()).hexdigest()[:10]}")
+                        edited_port = e_port.number_input("Porta", 1, 65535, int(target_config.get("port") or 161), key=f"snmp_host_port_{target_collector_id}_{hashlib.sha256(target_name.encode()).hexdigest()[:10]}")
+                        community = st.text_input("Community SNMP (v1/v2c; em v3 é apenas administrativa)", type="password", placeholder="Vazia mantém a community atual", key=f"snmp_host_community_{target_collector_id}_{hashlib.sha256(target_name.encode()).hexdigest()[:10]}")
+                        v3_user = str(target_config.get("v3_username") or "")
+                        v3_auth_proto = str(target_config.get("v3_auth_protocol") or "SHA256")
+                        v3_priv_proto = str(target_config.get("v3_priv_protocol") or "AES")
+                        v3_auth_pass = v3_priv_pass = ""
+                        if version == "v3":
+                            v3_user = st.text_input("Usuário SNMPv3", value=v3_user, key=f"snmp_host_user_{target_collector_id}_{hashlib.sha256(target_name.encode()).hexdigest()[:10]}")
+                            if sec != "noAuthNoPriv":
+                                ec1, ec2 = st.columns(2)
+                                current_auth = str(target_config.get("v3_auth_protocol") or "SHA256")
+                                v3_auth_proto = ec1.selectbox("Protocolo de autenticação", list(SNMP_V3_AUTH_PROTOCOLS), index=list(SNMP_V3_AUTH_PROTOCOLS).index(current_auth) if current_auth in SNMP_V3_AUTH_PROTOCOLS else 2, key=f"snmp_host_authp_{target_collector_id}_{hashlib.sha256(target_name.encode()).hexdigest()[:10]}")
+                                v3_auth_pass = ec2.text_input("Senha de autenticação", type="password", placeholder="Vazia mantém a atual", key=f"snmp_host_auth_{target_collector_id}_{hashlib.sha256(target_name.encode()).hexdigest()[:10]}")
+                            if sec == "authPriv":
+                                ec3, ec4 = st.columns(2)
+                                current_priv = str(target_config.get("v3_priv_protocol") or "AES")
+                                v3_priv_proto = ec3.selectbox("Protocolo de privacidade", list(SNMP_V3_PRIV_PROTOCOLS), index=list(SNMP_V3_PRIV_PROTOCOLS).index(current_priv) if current_priv in SNMP_V3_PRIV_PROTOCOLS else 1, key=f"snmp_host_privp_{target_collector_id}_{hashlib.sha256(target_name.encode()).hexdigest()[:10]}")
+                                v3_priv_pass = ec4.text_input("Senha de privacidade", type="password", placeholder="Vazia mantém a atual", key=f"snmp_host_priv_{target_collector_id}_{hashlib.sha256(target_name.encode()).hexdigest()[:10]}")
+
+                        policy = normalize_snmp_monitoring_policy(target_config.get("monitoring_policy"))
+                        item_rules = policy["items"]
+                        available_items: list[tuple[str, str, Any, str, bool]] = [
+                            ("snmp_metric:status", "Disponibilidade do dispositivo", selected_snmp_editor_row.get("status"), "", False),
+                            ("snmp_metric:cpu_percent", "CPU SNMP", selected_snmp_editor_row.get("cpu_percent"), "%", True),
+                            ("snmp_metric:ram_percent", "RAM SNMP", selected_snmp_editor_row.get("ram_percent"), "%", True),
+                            ("snmp_metric:interfaces_up", "Interfaces SNMP UP", selected_snmp_editor_row.get("interfaces_up"), "", False),
+                            ("snmp_metric:interfaces_down", "Interfaces SNMP DOWN", selected_snmp_editor_row.get("interfaces_down"), "", True),
+                            ("snmp_metric:sys_uptime_seconds", "Uptime SNMP", selected_snmp_editor_row.get("sys_uptime_seconds"), "s", False),
+                        ]
+                        try:
+                            target_interfaces = json.loads(selected_snmp_editor_row.get("interfaces_json") or "[]")
+                        except (TypeError, ValueError):
+                            target_interfaces = []
+                        for iface in target_interfaces[:128] if isinstance(target_interfaces, list) else []:
+                            if not isinstance(iface, dict):
+                                continue
+                            if_name = str(iface.get("name") or f"if{iface.get('index') or ''}").strip()
+                            if not if_name:
+                                continue
+                            available_items.extend([
+                                (f"snmp_interface:{if_name}|status", f"Interface {if_name} · status", iface.get("oper_status"), "", False),
+                                (f"snmp_interface:{if_name}|in_mb", f"Interface {if_name} · RX acumulado", iface.get("in_octets"), "octets", False),
+                                (f"snmp_interface:{if_name}|out_mb", f"Interface {if_name} · TX acumulado", iface.get("out_octets"), "octets", False),
+                                (f"snmp_interface_traffic:{if_name}|ifIndex={int(iface.get('index') or 0)}", f"Interface {if_name} · RX + TX (taxa)", None, "B/s", False),
+                            ])
+                        try:
+                            target_extras = json.loads(selected_snmp_editor_row.get("extra_oids_json") or "{}")
+                        except (TypeError, ValueError):
+                            target_extras = {}
+                        if isinstance(target_extras, dict):
+                            for oid_label, raw_value in list(target_extras.items())[:128]:
+                                if isinstance(raw_value, dict) and isinstance(raw_value.get("values"), dict):
+                                    available_items.append((f"snmp_oid:{oid_label}", f"{oid_label} · conjunto WALK", len(raw_value["values"]), str(raw_value.get("unit") or ""), False))
+                                    for suffix, raw_metric in list(raw_value["values"].items())[:24]:
+                                        available_items.append((f"snmp_oid:{oid_label}::{suffix}", f"{oid_label} · {suffix}", raw_metric, str(raw_value.get("unit") or ""), True))
+                                else:
+                                    value = raw_value.get("value") if isinstance(raw_value, dict) else raw_value
+                                    available_items.append((f"snmp_oid:{oid_label}", str(oid_label), value, str(raw_value.get("unit") or "") if isinstance(raw_value, dict) else "", True))
+                        present_policy_items = {item[0] for item in available_items}
+                        for mib_spec in (target_config.get("mib_oids") or [])[:128]:
+                            if not isinstance(mib_spec, dict):
+                                continue
+                            mib_label = str(mib_spec.get("label") or mib_spec.get("oid") or "").strip()
+                            mib_key = f"snmp_oid:{mib_label}"
+                            if mib_label and mib_key not in present_policy_items:
+                                available_items.append((mib_key, f"{mib_label} · MIB configurada (aguardando coleta)", None, str(mib_spec.get("unit") or ""), False))
+                                present_policy_items.add(mib_key)
+                        if isinstance(target_config.get("extra_oids"), dict):
+                            for oid_label, _oid in list(target_config["extra_oids"].items())[:128]:
+                                mib_key = f"snmp_oid:{str(oid_label).strip()}"
+                                if oid_label and mib_key not in present_policy_items:
+                                    available_items.append((mib_key, f"{oid_label} · OID configurado (aguardando coleta)", None, "", False))
+                                    present_policy_items.add(mib_key)
+
+                        new_item_rules: dict[str, dict[str, Any]] = {}
+                        with st.expander("Habilitar/desabilitar itens e thresholds", expanded=False):
+                            st.caption("Os thresholds numéricos atuam no status SNMP calculado pelo servidor. Interfaces/contadores sem threshold seguem disponíveis como itens individuais.")
+                            for item_key, item_label, current_value, unit, supports_threshold in available_items:
+                                old_rule = item_rules.get(item_key, {})
+                                digest = hashlib.sha256(item_key.encode("utf-8")).hexdigest()[:12]
+                                row_cols = st.columns([3, 1, 1, 1])
+                                enabled = row_cols[0].checkbox(item_label, value=bool(old_rule.get("enabled", True)), key=f"snmp_item_enabled_{target_collector_id}_{digest}", help=f"Atual: {current_value if current_value is not None else 'sem valor reportado'} {unit}".strip())
+                                item_rule: dict[str, Any] = {"enabled": enabled}
+                                if supports_threshold:
+                                    threshold_on = row_cols[1].checkbox("Threshold", value=old_rule.get("warn") is not None or old_rule.get("crit") is not None, key=f"snmp_item_thresh_on_{target_collector_id}_{digest}")
+                                    if threshold_on:
+                                        try:
+                                            default_value = float(current_value) if current_value is not None else 0.0
+                                        except (TypeError, ValueError, OverflowError):
+                                            default_value = 0.0
+                                        default_warn = float(old_rule.get("warn", max(1.0, default_value * 0.75)))
+                                        default_crit = float(old_rule.get("crit", max(default_warn + 1.0, default_value * 0.9)))
+                                        warn_value = row_cols[2].number_input("Warn", min_value=0.0, max_value=1e15, value=default_warn, step=1.0, key=f"snmp_item_warn_{target_collector_id}_{digest}", label_visibility="collapsed")
+                                        crit_value = row_cols[3].number_input("Crit", min_value=0.0, max_value=1e15, value=max(default_warn, default_crit), step=1.0, key=f"snmp_item_crit_{target_collector_id}_{digest}", label_visibility="collapsed")
+                                        item_rule.update({"warn": warn_value, "crit": crit_value})
+                                new_item_rules[item_key] = item_rule
+
+                        st.markdown("""
+                        <style>
+                        div[class*="st-key-snmp_target_save_"] button {
+                            background:#075985 !important; color:#ffffff !important;
+                            border:1px solid #38bdf8 !important; font-weight:650 !important;
+                        }
+                        div[class*="st-key-snmp_target_save_"] button:hover {
+                            background:#0c4a6e !important; border-color:#7dd3fc !important;
+                        }
+                        div[class*="st-key-snmp_target_test_"] button {
+                            background:#164e63 !important; color:#f8fafc !important;
+                            border:1px solid #22d3ee !important; font-weight:600 !important;
+                        }
+                        div[class*="st-key-snmp_target_test_"] button:hover {
+                            background:#155e75 !important; border-color:#67e8f9 !important;
+                        }
+                        div[class*="st-key-snmp_target_remove_"] button {
+                            background:#7f1d1d !important; color:#ffffff !important;
+                            border:1px solid #f87171 !important; font-weight:600 !important;
+                        }
+                        div[class*="st-key-snmp_target_remove_"] button:hover:not(:disabled) {
+                            background:#991b1b !important; border-color:#fca5a5 !important;
+                        }
+                        div[class*="st-key-snmp_target_remove_"] button:disabled {
+                            background:#273449 !important; color:#cbd5e1 !important;
+                            border-color:#64748b !important; opacity:1 !important;
+                        }
+                        </style>
+                        """, unsafe_allow_html=True)
+                        if is_admin_user:
+                            action_cols = st.columns([3.5, 2.5, 1.45, 1.65], vertical_alignment="bottom", gap="small")
+                        else:
+                            action_cols = st.columns([4.8, 1.45, 1.65], vertical_alignment="bottom", gap="small")
+                        save_target = action_cols[0].button("Salvar configuração e política deste alvo", type="primary", key=f"snmp_target_save_{target_collector_id}_{hashlib.sha256(target_name.encode()).hexdigest()[:10]}", width="stretch")
+                        test_target = False
+                        confirm_col, remove_button_col = action_cols[-2:]
+                        if is_admin_user:
+                            test_target = action_cols[1].button("Testar somente a comunicação via agente", key=f"snmp_target_test_{target_collector_id}_{hashlib.sha256((target_name + target_host).encode()).hexdigest()[:12]}", help="O agente fará uma consulta SNMP curta e retornará somente sucesso/falha, sem armazenar medições.", width="stretch")
+                        confirm_remove = confirm_col.checkbox("Confirmo remover", key=f"snmp_target_rm_confirm_{target_collector_id}_{hashlib.sha256(target_name.encode()).hexdigest()[:10]}")
+                        remove_target = remove_button_col.button("Remover alvo", key=f"snmp_target_remove_{target_collector_id}_{hashlib.sha256(target_name.encode()).hexdigest()[:10]}", disabled=not confirm_remove, width="stretch")
+                        if is_admin_user:
+                            test_id_key = f"snmp_target_test_id_{target_collector_id}_{hashlib.sha256((target_name + target_host).encode()).hexdigest()[:12]}"
+                            if test_target:
+                                test_community = community.strip() or str(target_config.get("community") or "")
+                                test_auth = v3_auth_pass.strip() or str(target_config.get("v3_auth_password") or "")
+                                test_priv = v3_priv_pass.strip() or str(target_config.get("v3_priv_password") or "")
+                                if not edited_name.strip() or not edited_host.strip():
+                                    st.error("Informe o nome e o endereço do alvo antes do teste.")
+                                elif version in ("v1", "v2c") and not test_community:
+                                    st.error("Informe a community SNMP v1/v2c antes do teste.")
+                                elif version == "v3" and not v3_user.strip():
+                                    st.error("Informe o usuário SNMPv3 antes do teste.")
+                                elif version == "v3" and sec != "noAuthNoPriv" and not test_auth:
+                                    st.error("Informe a senha de autenticação SNMPv3 antes do teste.")
+                                elif version == "v3" and sec == "authPriv" and not test_priv:
+                                    st.error("Informe a senha de privacidade SNMPv3 antes do teste.")
+                                else:
+                                    test_target = dict(target_config)
+                                    test_target.update({
+                                        "name": edited_name.strip(), "host": edited_host.strip(),
+                                        "port": int(edited_port), "version": version,
+                                        "community": test_community,
+                                        "v3_username": v3_user.strip() if version == "v3" else "",
+                                        "v3_security_level": sec if version == "v3" else "",
+                                        "v3_auth_protocol": v3_auth_proto if version == "v3" else "",
+                                        "v3_auth_password": test_auth if version == "v3" and sec != "noAuthNoPriv" else "",
+                                        "v3_priv_protocol": v3_priv_proto if version == "v3" else "",
+                                        "v3_priv_password": test_priv if version == "v3" and sec == "authPriv" else "",
+                                    })
+                                    agent_test_target = sanitize_snmp_targets_for_agent([test_target])[0]
+                                    test_id = str(uuid.uuid4())
+                                    requested_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                                    expires_at = (datetime.now(timezone.utc) + timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                                    encrypted_target = fernet.encrypt(json.dumps(agent_test_target, separators=(",", ":")).encode("utf-8"))
+                                    with db_ctx() as conn:
+                                        conn.execute(
+                                            "INSERT INTO snmp_test_requests(id,machine_id,requested_by,target_encrypted,status,requested_at,expires_at) VALUES(%s,%s,%s,%s,'pending',%s,%s)",
+                                            (test_id, target_collector_id, str(user.get("username") or "")[:120], encrypted_target, requested_at, expires_at),
+                                        )
+                                    st.session_state[test_id_key] = test_id
+                                    audit_event("REQUEST_SNMP_CONNECTIVITY_TEST", "machine", target_collector_id, {"target_name": edited_name.strip(), "version": version})
+                                    st.rerun()
+                            active_test_id = st.session_state.get(test_id_key)
+                            if active_test_id:
+                                @st.fragment(run_every=timedelta(seconds=3))
+                                def _render_target_snmp_test(test_id: str, machine_id: int) -> None:
+                                    with db_ctx() as conn:
+                                        test_row = conn.execute(
+                                            "SELECT status,expires_at FROM snmp_test_requests WHERE id=%s AND machine_id=%s",
+                                            (test_id, machine_id),
+                                        ).fetchone()
+                                        now_stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                                        if test_row and test_row["status"] in ("pending", "sent") and str(test_row["expires_at"]) <= now_stamp:
+                                            conn.execute(
+                                                "UPDATE snmp_test_requests SET status='expired',target_encrypted=%s,completed_at=%s WHERE id=%s AND machine_id=%s AND status IN ('pending','sent')",
+                                                (b"", now_stamp, test_id, machine_id),
+                                            )
+                                            test_row = conn.execute(
+                                                "SELECT status,expires_at FROM snmp_test_requests WHERE id=%s AND machine_id=%s",
+                                                (test_id, machine_id),
+                                            ).fetchone()
+                                    if not test_row:
+                                        st.warning("Não foi possível localizar o teste SNMP.")
+                                    elif test_row["status"] == "succeeded":
+                                        st.success("Comunicação SNMP realizada com sucesso. Nenhuma medição foi armazenada por este teste.")
+                                    elif test_row["status"] == "failed":
+                                        st.error("O agente não conseguiu estabelecer comunicação SNMP com este alvo.")
+                                    elif test_row["status"] == "expired":
+                                        st.warning("O pedido expirou sem confirmação do agente. Verifique se o coletor está ativo.")
+                                    else:
+                                        st.info("Aguardando o agente buscar o pedido e testar a comunicação...")
+                                _render_target_snmp_test(str(active_test_id), target_collector_id)
+                        if save_target:
+                            if not edited_name.strip() or not edited_host.strip():
+                                st.error("Informe nome e endereço do alvo SNMP.")
+                            elif version in ("v1", "v2c") and not (community.strip() or target_config.get("community")):
+                                st.error("Informe a community SNMP v1/v2c.")
+                            elif version == "v3" and not v3_user.strip():
+                                st.error("Informe o usuário SNMPv3.")
+                            elif version == "v3" and sec != "noAuthNoPriv" and not (v3_auth_pass.strip() or target_config.get("v3_auth_password")):
+                                st.error("Informe a senha de autenticação exigida pelo nível SNMPv3.")
+                            elif version == "v3" and sec == "authPriv" and not (v3_priv_pass.strip() or target_config.get("v3_priv_password")):
+                                st.error("Informe a senha de privacidade exigida pelo nível SNMPv3.")
+                            elif any(rule.get("warn") is not None and rule.get("crit") is not None and float(rule["warn"]) >= float(rule["crit"]) for rule in new_item_rules.values()):
+                                st.error("Em cada item, o threshold Warn deve ser menor que Crit.")
+                            else:
+                                updated_target = dict(target_config)
+                                updated_target.update({
+                                    "name": edited_name.strip(), "host": edited_host.strip(), "port": int(edited_port), "version": version,
+                                    "community": community.strip() or str(target_config.get("community") or ""),
+                                    "v3_username": v3_user.strip() if version == "v3" else "",
+                                    "v3_security_level": sec if version == "v3" else "",
+                                    "v3_auth_protocol": v3_auth_proto if version == "v3" else "",
+                                    "v3_auth_password": (v3_auth_pass.strip() or str(target_config.get("v3_auth_password") or "")) if version == "v3" and sec != "noAuthNoPriv" else "",
+                                    "v3_priv_protocol": v3_priv_proto if version == "v3" else "",
+                                    "v3_priv_password": (v3_priv_pass.strip() or str(target_config.get("v3_priv_password") or "")) if version == "v3" and sec == "authPriv" else "",
+                                    "monitoring_policy": {"items": new_item_rules},
+                                })
+                                try:
+                                    with db_ctx() as conn:
+                                        if target_config.get("target_machine_id"):
+                                            configure_machine_monitoring(conn, int(target_config["target_machine_id"]), monitoring_mode="snmp", fernet=fernet, snmp_collector_machine_id=target_collector_id, snmp_config=updated_target, actor_username=str(user.get("username") or ""))
+                                        else:
+                                            owner = collector_by_id.get(target_collector_id, {})
+                                            current_manual = decrypt_snmp_targets(fernet, owner.get("snmp_targets_encrypted"))
+                                            merged = [t for t in current_manual if not (str(t.get("name") or "").casefold() == target_name.casefold() and str(t.get("host") or "").casefold() == target_host.casefold())]
+                                            merged.append(updated_target)
+                                            update_agent_policy(conn, target_collector_id, interval_seconds=int(owner.get("interval_seconds") or DEFAULT_INTERVAL_SECONDS), offline_after_seconds=int(owner.get("offline_after_seconds") or DEFAULT_OFFLINE_AFTER_SECONDS), thresholds=normalize_thresholds(owner.get("thresholds_json")), monitored_services=json.loads(owner.get("monitored_services_json") or "[]"), monitored_processes=json.loads(owner.get("monitored_processes_json") or "[]"), snmp_enabled=True, snmp_targets=merged, fernet=fernet)
+                                    audit_event("UPDATE_SNMP_TARGET_POLICY", "machine", target_collector_id, {"target_name": updated_target["name"], "item_count": len(new_item_rules)})
+                                    st.success("Configuração e política individual do alvo SNMP salvas. O agente receberá a configuração no próximo contato.")
+                                    st.rerun()
+                                except (ValueError, TypeError, KeyError) as exc:
+                                    st.error(f"Não foi possível salvar o alvo SNMP: {exc}")
+                        if remove_target:
+                            try:
+                                with db_ctx() as conn:
+                                    if target_config.get("target_machine_id"):
+                                        configure_machine_monitoring(conn, int(target_config["target_machine_id"]), monitoring_mode="none", fernet=fernet, actor_username=str(user.get("username") or ""))
+                                    else:
+                                        owner = collector_by_id.get(target_collector_id, {})
+                                        current_manual = decrypt_snmp_targets(fernet, owner.get("snmp_targets_encrypted"))
+                                        remaining = [t for t in current_manual if not (str(t.get("name") or "").casefold() == target_name.casefold() and str(t.get("host") or "").casefold() == target_host.casefold())]
+                                        update_agent_policy(conn, target_collector_id, interval_seconds=int(owner.get("interval_seconds") or DEFAULT_INTERVAL_SECONDS), offline_after_seconds=int(owner.get("offline_after_seconds") or DEFAULT_OFFLINE_AFTER_SECONDS), thresholds=normalize_thresholds(owner.get("thresholds_json")), monitored_services=json.loads(owner.get("monitored_services_json") or "[]"), monitored_processes=json.loads(owner.get("monitored_processes_json") or "[]"), snmp_enabled=True, snmp_targets=remaining, fernet=fernet)
+                                audit_event("REMOVE_SNMP_TARGET", "machine", target_collector_id, {"target_name": target_name})
+                                st.success(f"Alvo '{target_name}' removido da coleta. O histórico permanece preservado.")
+                                st.rerun()
+                            except (ValueError, TypeError, KeyError) as exc:
+                                st.error(f"Não foi possível remover o alvo SNMP: {exc}")
+                    else:
+                        st.warning("O alvo foi removido da política ativa do coletor.")
+            selected_agent_machine = (
+                int(selected_editor_machine["machine_id"])
+                if selected_editor_machine and selected_editor_machine.get("kind") == "agent"
+                else None
+            )
+
+            def _open_snmp_target_entry(collector_id: int, target_name: str, target_host: str) -> None:
+                for entry_key, entry in editor_machine_entries.items():
+                    snmp_row = entry.get("snmp") if entry.get("kind") == "snmp" else None
+                    if (snmp_row and int(snmp_row.get("collector_machine_id") or 0) == int(collector_id)
+                            and str(snmp_row.get("target_name") or "").casefold() == str(target_name).casefold()
+                            and str(snmp_row.get("target_host") or "").casefold() == str(target_host).casefold()):
+                        st.session_state["monitoring_agent_editor_machine_v2"] = entry_key
+                        return
+
+            for item in management_enriched:
                 mid = int(item["machine_id"])
+                if mid != selected_agent_machine:
+                    continue
                 thresholds = normalize_thresholds(item.get("thresholds_json"))
                 svcs_curr = json.loads(item.get("monitored_services_json") or "[]")
                 procs_curr = json.loads(item.get("monitored_processes_json") or "[]")
@@ -3062,6 +6122,17 @@ def render_monitoring_page(
                 discovered_disks = latest_payload.get("disks") or []
                 with db_ctx() as conn:
                     effective_snmp_all = resolve_effective_collector_snmp_targets(conn, fernet, mid) if item["snmp_enabled"] else []
+                    assigned_plugin_rows = conn.execute(
+                        """SELECT p.id, p.name, p.enabled FROM agent_plugins p
+                           JOIN machine_agent_plugins mp ON mp.plugin_id=p.id
+                           WHERE mp.machine_id=%s ORDER BY lower(p.name), p.id""",
+                        (mid,),
+                    ).fetchall()
+                assigned_plugins = [dict(row) for row in assigned_plugin_rows]
+                observed_plugins = [
+                    plugin for plugin in latest_payload.get("local_plugins", [])
+                    if isinstance(plugin, dict) and str(plugin.get("name") or "").strip()
+                ]
                 assigned_snmp_machines = [t for t in effective_snmp_all if t.get("target_machine_id")]
                 curr_int = int(item["interval_seconds"] or DEFAULT_INTERVAL_SECONDS)
                 if curr_int not in AGENT_INTERVAL_OPTIONS:
@@ -3072,11 +6143,20 @@ def render_monitoring_page(
                     st.markdown(
                         f"{_status_badge_html(item['effective_status'])} &nbsp; "
                         f"UUID: `{item['agent_uuid']}` · Fingerprint: `{item['key_fingerprint'] or 'sem chave ativa'}` · "
-                        f"Último contato: `{item['last_seen_at'] or 'nunca'}`",
+                        f"Último contato (horário do sistema): `{_format_local_datetime(item.get('last_seen_at')) if item.get('last_seen_at') else 'nunca'}`",
                         unsafe_allow_html=True,
                     )
+                    collector_metrics = latest_payload.get("collector_metrics") if isinstance(latest_payload.get("collector_metrics"), dict) else {}
+                    if collector_metrics:
+                        try:
+                            metric_goroutines = max(0, min(100000, int(collector_metrics.get("goroutines") or 0)))
+                            metric_checks = max(0, min(1000, int(collector_metrics.get("num_checks") or 0)))
+                            metric_duration = max(0, min(3600000, int(collector_metrics.get("duration_ms") or 0)))
+                            st.caption(f"Carga do coletor: {metric_goroutines} goroutines · {metric_checks} checks de rede · coleta em {metric_duration} ms")
+                        except (TypeError, ValueError, OverflowError):
+                            st.caption("Métricas de carga do coletor inválidas foram ignoradas.")
                     if item.get("revoked_at"):
-                        st.caption(f"Última revogação/rotação em {item['revoked_at']} por {item['revoked_by']}: {item['revoke_reason']}")
+                        st.caption(f"Última revogação/rotação em {_format_local_datetime(item.get('revoked_at'))} por {item['revoked_by']}: {item['revoke_reason']}")
 
                     with st.form(f"agent_policy_form_{mid}"):
                         a1, a2 = st.columns(2)
@@ -3087,16 +6167,7 @@ def render_monitoring_page(
                             format_func=lambda s: AGENT_INTERVAL_LABELS[s],
                             key=f"ag_int_{mid}",
                         )
-                        offline_ed = a2.number_input("Offline após (s)", min_value=60, max_value=86400, value=int(item["offline_after_seconds"]), step=30, key=f"ag_off_{mid}")
-                        st.markdown("**O que monitorar nesta máquina (alertas ativos)**")
-                        mc_cols = st.columns(7)
-                        m_cpu = mc_cols[0].checkbox("CPU", value=rules_curr["metrics"]["cpu"], key=f"rm_cpu_{mid}")
-                        m_ram = mc_cols[1].checkbox("RAM", value=rules_curr["metrics"]["ram"], key=f"rm_ram_{mid}")
-                        m_dsk = mc_cols[2].checkbox("Discos", value=rules_curr["metrics"]["disks"], key=f"rm_dsk_{mid}")
-                        m_tcp = mc_cols[3].checkbox("TCP", value=rules_curr["metrics"]["tcp"], key=f"rm_tcp_{mid}")
-                        m_net = mc_cols[4].checkbox("Rede", value=rules_curr["metrics"]["network"], key=f"rm_net_{mid}")
-                        m_svc = mc_cols[5].checkbox("Serviços", value=rules_curr["metrics"]["services"], key=f"rm_svc_{mid}")
-                        m_prc = mc_cols[6].checkbox("Processos", value=rules_curr["metrics"]["processes"], key=f"rm_prc_{mid}")
+                        offline_ed = a2.number_input("Offline após (minutos)", min_value=1, max_value=1440, value=max(1, int(item["offline_after_seconds"]) // 60), step=1, key=f"ag_off_{mid}")
                         t1, t2, t3, t4 = st.columns(4)
                         cpu_w = t1.number_input("CPU Warn %", 1.0, 100.0, float(thresholds["cpu_warn"]), key=f"cw_{mid}")
                         cpu_c = t1.number_input("CPU Crit %", 1.0, 100.0, float(thresholds["cpu_crit"]), key=f"cc_{mid}")
@@ -3110,50 +6181,126 @@ def render_monitoring_page(
                         procs_ed = st.text_input("Processos obrigatórios (vírgula)", value=", ".join(procs_curr), key=f"pr_{mid}")
                         snmp_en_ed = st.checkbox("Ativar este agente como coletor SNMP (pode coletar várias máquinas)", value=bool(item["snmp_enabled"]), key=f"sn_en_{mid}")
 
-                        new_svc_rules = list(rules_curr["service_rules"])
-                        if discovered_svcs:
-                            st.markdown("**Serviços Linux/Windows detectados automaticamente — escolha o que monitorar e como**")
-                            existing_smap = {r["name"].casefold(): r for r in rules_curr["service_rules"]}
-                            known_first = sorted(discovered_svcs, key=lambda s: (not bool(s.get("known")), str(s.get("category") or "ZZZ"), str(s.get("name") or "")))
-                            chosen_svc_rules: list[dict[str, Any]] = []
-                            for s_idx, dsvc in enumerate(known_first[:25]):
-                                sname = str(dsvc.get("name") or "").strip()
-                                if not sname:
-                                    continue
-                                cur_r = existing_smap.get(sname.casefold())
-                                is_mon = bool(cur_r["enabled"]) if cur_r else (sname.casefold() in {x.casefold() for x in svcs_curr})
-                                cur_sev = cur_r["severity"] if cur_r else "CRIT"
-                                sc1, sc2, sc3 = st.columns([3.0, 1.1, 1.3])
-                                cat_tag = f"[{dsvc.get('category')}] " if dsvc.get("category") else ""
-                                chk = sc1.checkbox(f"{cat_tag}{sname} ({dsvc.get('status', '?')})", value=is_mon, key=f"dsvc_chk_{mid}_{s_idx}_{sname}")
-                                sc2.caption(str(dsvc.get("display_name") or "")[:36])
-                                sev = sc3.selectbox("Como", list(RULE_SEVERITIES), index=RULE_SEVERITIES.index(cur_sev) if cur_sev in RULE_SEVERITIES else 0, key=f"dsvc_sev_{mid}_{s_idx}_{sname}", label_visibility="collapsed")
-                                if chk:
-                                    chosen_svc_rules.append({"name": sname, "severity": sev, "enabled": True})
-                            # Preserve rules for services not in the current top 25 preview
-                            shown_names = {str(s.get("name") or "").strip().casefold() for s in known_first[:25]}
-                            for old_r in rules_curr["service_rules"]:
-                                if old_r["name"].casefold() not in shown_names:
-                                    chosen_svc_rules.append(old_r)
-                            new_svc_rules = chosen_svc_rules
+                        with st.expander("Serviços Linux/Windows detectados automaticamente — escolha o que monitorar e como", expanded=False):
+                            new_svc_rules = list(rules_curr["service_rules"])
+                            if discovered_svcs:
+                                existing_smap = {r["name"].casefold(): r for r in rules_curr["service_rules"]}
+                                known_first = sorted(discovered_svcs, key=lambda s: (not bool(s.get("known")), str(s.get("category") or "ZZZ"), str(s.get("name") or "")))
+                                chosen_svc_rules: list[dict[str, Any]] = []
+                                for s_idx, dsvc in enumerate(known_first[:25]):
+                                    sname = str(dsvc.get("name") or "").strip()
+                                    if not sname:
+                                        continue
+                                    cur_r = existing_smap.get(sname.casefold())
+                                    is_mon = bool(cur_r["enabled"]) if cur_r else (sname.casefold() in {x.casefold() for x in svcs_curr})
+                                    cur_sev = cur_r["severity"] if cur_r else "CRIT"
+                                    sc1, sc2, sc3 = st.columns([3.0, 1.1, 1.3])
+                                    cat_tag = f"[{dsvc.get('category')}] " if dsvc.get("category") else ""
+                                    chk = sc1.checkbox(f"{cat_tag}{sname} ({dsvc.get('status', '%s')})", value=is_mon, key=f"dsvc_chk_{mid}_{s_idx}_{sname}")
+                                    sc2.caption(str(dsvc.get("display_name") or "")[:36])
+                                    sev = sc3.selectbox("Como", list(RULE_SEVERITIES), index=RULE_SEVERITIES.index(cur_sev) if cur_sev in RULE_SEVERITIES else 0, key=f"dsvc_sev_{mid}_{s_idx}_{sname}", label_visibility="collapsed")
+                                    if chk:
+                                        chosen_svc_rules.append({"name": sname, "severity": sev, "enabled": True})
+                                # Preserve rules for services not in the current top 25 preview
+                                shown_names = {str(s.get("name") or "").strip().casefold() for s in known_first[:25]}
+                                for old_r in rules_curr["service_rules"]:
+                                    if old_r["name"].casefold() not in shown_names:
+                                        chosen_svc_rules.append(old_r)
+                                new_svc_rules = chosen_svc_rules
+                            if not discovered_svcs:
+                                st.caption("Nenhum serviço foi reportado por este host neste ciclo.")
 
-                        new_disk_rules = list(rules_curr["disk_rules"])
-                        if discovered_disks:
-                            st.markdown("**Regras por partição de disco detectada (limiares e severidade individuais)**")
-                            existing_dmap = {r["mountpoint"]: r for r in rules_curr["disk_rules"]}
-                            chosen_disk_rules: list[dict[str, Any]] = []
-                            for d_idx, dd in enumerate(discovered_disks[:10]):
-                                mp = str(dd.get("mountpoint") or dd.get("device") or "").strip()
-                                if not mp:
-                                    continue
-                                dr = existing_dmap.get(mp)
-                                dc1, dc2, dc3, dc4 = st.columns([2.2, 1, 1, 1.1])
-                                d_en = dc1.checkbox(f"{mp} ({float(dd.get('percent') or 0):.1f}%)", value=bool(dr["enabled"]) if dr else True, key=f"dd_en_{mid}_{d_idx}")
-                                d_w = dc2.number_input("W%", 1.0, 100.0, float(dr["warn"]) if dr else float(thresholds["disk_warn"]), key=f"dd_w_{mid}_{d_idx}", label_visibility="collapsed")
-                                d_c = dc3.number_input("C%", 1.0, 100.0, float(dr["crit"]) if dr else float(thresholds["disk_crit"]), key=f"dd_c_{mid}_{d_idx}", label_visibility="collapsed")
-                                d_sev = dc4.selectbox("Modo", list(RULE_SEVERITIES), index=RULE_SEVERITIES.index(dr["severity"]) if dr and dr["severity"] in RULE_SEVERITIES else 0, key=f"dd_sev_{mid}_{d_idx}", label_visibility="collapsed")
-                                chosen_disk_rules.append({"mountpoint": mp, "warn": d_w, "crit": max(d_w, d_c), "severity": d_sev, "enabled": d_en})
-                            new_disk_rules = chosen_disk_rules
+                        with st.expander("Habilitar ou desabilitar itens", expanded=False):
+                            st.caption("As opções abaixo controlam os alertas e os itens incluídos na política desta máquina.")
+                            mc_cols = st.columns(7)
+                            m_cpu = mc_cols[0].checkbox("CPU", value=rules_curr["metrics"]["cpu"], key=f"rm_cpu_{mid}")
+                            m_ram = mc_cols[1].checkbox("RAM", value=rules_curr["metrics"]["ram"], key=f"rm_ram_{mid}")
+                            m_dsk = mc_cols[2].checkbox("Discos", value=rules_curr["metrics"]["disks"], key=f"rm_dsk_{mid}")
+                            m_tcp = mc_cols[3].checkbox("TCP", value=rules_curr["metrics"]["tcp"], key=f"rm_tcp_{mid}")
+                            m_net = mc_cols[4].checkbox("Rede", value=rules_curr["metrics"]["network"], key=f"rm_net_{mid}")
+                            m_svc = mc_cols[5].checkbox("Serviços", value=rules_curr["metrics"]["services"], key=f"rm_svc_{mid}")
+                            m_prc = mc_cols[6].checkbox("Processos", value=rules_curr["metrics"]["processes"], key=f"rm_prc_{mid}")
+                            new_rest_checks = [dict(group) for group in rules_curr.get("rest_api_checks", [])]
+                            if new_rest_checks:
+                                st.markdown("**Checks de API REST**")
+                                for check_idx, check in enumerate(new_rest_checks):
+                                    item_names = ", ".join(str(value.get("name") or "") for value in check.get("items", []) if isinstance(value, dict))
+                                    label = f"{check.get('name') or 'API REST'} · {item_names}" if item_names else str(check.get("name") or "API REST")
+                                    check["enabled"] = st.checkbox(
+                                        label,
+                                        value=bool(check.get("enabled", True)),
+                                        key=f"item_rest_{mid}_{check_idx}",
+                                    )
+                            disabled_plugin_names = {
+                                str(name).strip().casefold()
+                                for name in rules_curr.get("disabled_plugin_names", [])
+                                if str(name).strip()
+                            }
+                            plugin_options: dict[str, dict[str, Any]] = {}
+                            for plugin in observed_plugins:
+                                name = " ".join(str(plugin.get("name") or "").split())[:120]
+                                plugin_options.setdefault(name.casefold(), {
+                                    "name": name,
+                                    "status": str(plugin.get("status") or "UNKNOWN").upper(),
+                                    "summary": " ".join(str(plugin.get("summary") or "").split())[:180],
+                                    "assigned": False,
+                                })
+                            for plugin in assigned_plugins:
+                                name = " ".join(str(plugin.get("name") or "").split())[:120]
+                                if name:
+                                    plugin_options.setdefault(name.casefold(), {
+                                        "name": name,
+                                        "status": "Sem resultado recente",
+                                        "summary": "Plugin atribuído a esta máquina; a próxima política do agente confirma a alteração.",
+                                        "assigned": True,
+                                    })
+                                    plugin_options[name.casefold()]["assigned"] = True
+                            for disabled_name in rules_curr.get("disabled_plugin_names", []):
+                                name = " ".join(str(disabled_name or "").split())[:120]
+                                if name:
+                                    plugin_options.setdefault(name.casefold(), {
+                                        "name": name,
+                                        "status": "Desabilitado",
+                                        "summary": "Item desabilitado anteriormente; marque para reabilitá-lo.",
+                                        "assigned": False,
+                                    })
+                            new_enabled_plugins: set[str] = set()
+                            if plugin_options:
+                                st.markdown("**Checks/plugins locais reportados ou atribuídos**")
+                                st.caption("Desmarcar remove o item da monitoração desta máquina. Plugins atribuídos pelo servidor também deixam de ser enviados ao agente e o arquivo gerenciado é removido no próximo contato autenticado.")
+                                for plugin_key, plugin in sorted(plugin_options.items(), key=lambda pair: pair[1]["name"].casefold()):
+                                    digest = hashlib.sha256(plugin_key.encode("utf-8")).hexdigest()[:12]
+                                    label = f"{plugin['name']} · {plugin['status']}"
+                                    enabled = st.checkbox(
+                                        label,
+                                        value=plugin_key not in disabled_plugin_names,
+                                        key=f"item_plugin_{mid}_{digest}",
+                                        help=plugin["summary"] or "Sem detalhe de estado no último relatório.",
+                                    )
+                                    if enabled:
+                                        new_enabled_plugins.add(plugin_key)
+                            new_disabled_plugin_names = [
+                                plugin["name"] for plugin_key, plugin in plugin_options.items()
+                                if plugin_key not in new_enabled_plugins
+                            ]
+                            new_disk_rules = list(rules_curr["disk_rules"])
+                            if discovered_disks:
+                                existing_dmap = {r["mountpoint"]: r for r in rules_curr["disk_rules"]}
+                                chosen_disk_rules: list[dict[str, Any]] = []
+                                for d_idx, dd in enumerate(discovered_disks[:10]):
+                                    mp = str(dd.get("mountpoint") or dd.get("device") or "").strip()
+                                    if not mp:
+                                        continue
+                                    dr = existing_dmap.get(mp)
+                                    dc1, dc2, dc3, dc4 = st.columns([2.2, 1, 1, 1.1])
+                                    d_en = dc1.checkbox(f"{mp} ({float(dd.get('percent') or 0):.1f}%)", value=bool(dr["enabled"]) if dr else True, key=f"dd_en_{mid}_{d_idx}")
+                                    d_w = dc2.number_input("W%", 1.0, 100.0, float(dr["warn"]) if dr else float(thresholds["disk_warn"]), key=f"dd_w_{mid}_{d_idx}", label_visibility="collapsed")
+                                    d_c = dc3.number_input("C%", 1.0, 100.0, float(dr["crit"]) if dr else float(thresholds["disk_crit"]), key=f"dd_c_{mid}_{d_idx}", label_visibility="collapsed")
+                                    d_sev = dc4.selectbox("Modo", list(RULE_SEVERITIES), index=RULE_SEVERITIES.index(dr["severity"]) if dr and dr["severity"] in RULE_SEVERITIES else 0, key=f"dd_sev_{mid}_{d_idx}", label_visibility="collapsed")
+                                    chosen_disk_rules.append({"mountpoint": mp, "warn": d_w, "crit": max(d_w, d_c), "severity": d_sev, "enabled": d_en})
+                                new_disk_rules = chosen_disk_rules
+                            if not discovered_disks:
+                                st.caption("Nenhum disco/partição foi reportado por este host neste ciclo.")
 
                         if st.form_submit_button("Salvar política e regras de monitoramento", type="primary"):
                             updated_rules = {
@@ -3163,12 +6310,14 @@ def render_monitoring_page(
                                 "process_rules": rules_curr["process_rules"],
                                 "critical_disk_mount": rules_curr.get("critical_disk_mount", ""),
                                 "traffic_light_item": rules_curr.get("traffic_light_item"),
+                                "rest_api_checks": new_rest_checks,
+                                "disabled_plugin_names": new_disabled_plugin_names,
                             }
                             with db_ctx() as conn:
                                 update_agent_policy(
                                     conn, mid,
                                     interval_seconds=int(interval_ed),
-                                    offline_after_seconds=int(offline_ed),
+                                    offline_after_seconds=int(offline_ed) * 60,
                                     thresholds={"cpu_warn": cpu_w, "cpu_crit": cpu_c, "ram_warn": ram_w, "ram_crit": ram_c, "disk_warn": dsk_w, "disk_crit": dsk_c, "tcp_warn": tcp_w, "tcp_crit": tcp_c},
                                     monitored_services=[s.strip() for s in svcs_ed.split(",") if s.strip()],
                                     monitored_processes=[p.strip() for p in procs_ed.split(",") if p.strip()],
@@ -3180,6 +6329,44 @@ def render_monitoring_page(
                             audit_event("UPDATE_AGENT_POLICY", "machine", mid, {"interval_seconds": int(interval_ed), "snmp_enabled": bool(snmp_en_ed), "service_rules": len(new_svc_rules)})
                             st.success("Política e regras atualizadas (enviadas cifradas ao agente no próximo ciclo).")
                             st.rerun()
+
+                    st.markdown("**Versão e atualização controlada do agente**")
+                    current_agent_version = str(item.get("agent_version") or "desconhecida")
+                    release_version = str(agent_release.get("version") or "")
+                    st.caption(f"Instalada: `{current_agent_version}` · SO/arquitetura: `{item.get('agent_os') or '%s'}/{item.get('agent_arch') or '%s'}` · Release disponível: `{release_version or 'não publicado no servidor'}`")
+                    pending_update = str(item.get("update_requested_version") or "")
+                    if pending_update:
+                        st.info(f"Atualização para **{pending_update}** solicitada por {item.get('update_requested_by') or 'administrador'} em {item.get('update_requested_at') or '—'}; será aplicada após autenticação no próximo ciclo do agente.")
+                        if st.button("Cancelar pedido de atualização", key=f"cancel_agent_update_{mid}"):
+                            with db_ctx() as conn:
+                                cancelled = cancel_agent_update_request(conn, mid)
+                            if cancelled:
+                                audit_event("CANCEL_AGENT_UPDATE", "machine", mid, {"requested_version": pending_update})
+                                st.success("Pedido de atualização cancelado.")
+                            st.rerun()
+                    elif agent_release.get("available") and current_agent_version != release_version:
+                        agent_asset = find_agent_release_asset(str(item.get("agent_os") or ""), str(item.get("agent_arch") or ""))
+                        connected = item.get("status") == "active" and item.get("effective_status") != "OFFLINE"
+                        if not agent_asset:
+                            st.caption("Não há binário deste release para a plataforma informada pelo agente.")
+                        elif not connected:
+                            st.caption("Atualização disponível, mas o agente está offline; somente agentes conectados podem receber o pedido.")
+                        else:
+                            confirm_update = st.checkbox(
+                                f"Autorizo atualizar {item['machine_name']} de {current_agent_version} para {release_version} no próximo contato",
+                                key=f"confirm_agent_update_{mid}",
+                            )
+                            if st.button("Solicitar atualização segura", key=f"request_agent_update_{mid}", type="primary", disabled=not confirm_update):
+                                try:
+                                    with db_ctx() as conn:
+                                        update_req = request_agent_update(conn, mid, target_version=release_version, actor_username=user["username"])
+                                    audit_event("REQUEST_AGENT_UPDATE", "machine", mid, update_req)
+                                    st.success("Pedido registrado. O agente buscará o binário autenticado e atualizará somente o executável, preservando chaves e config.json.")
+                                    st.rerun()
+                                except ValueError as exc:
+                                    st.error(str(exc))
+                    elif agent_release.get("available"):
+                        st.success("O agente já está na versão publicada.")
 
                     if assigned_snmp_machines:
                         st.markdown(f"**Máquinas cadastradas monitoradas via SNMP por este agente coletor ({len(assigned_snmp_machines)})**")
@@ -3199,115 +6386,67 @@ def render_monitoring_page(
                             hide_index=True,
                         )
 
-                    # Área estruturada para configurar alvos SNMP (v1, v2c, v3)
-                    st.markdown("**Alvos SNMP avulsos adicionais neste agente (v1, v2c e v3 — gerenciados centralmente pela web)**")
-                    if snmp_curr:
-                        st.dataframe(
-                            [
-                                {
-                                    "Nome": s.get("name"),
-                                    "IP / Host": f"{s.get('host')}:{s.get('port', 161)}",
-                                    "Versão": s.get("version"),
-                                    "Credencial": "Community configurada" if s.get("version") in ("v1", "v2c") else f"v3 ({s.get('v3_username')}, {s.get('v3_security_level', 'authPriv')})",
-                                    "MIBs vinculadas": ", ".join(mib_name_by_id.get(int(pid), f"#{pid}") for pid in (s.get("mib_profile_ids") or [])) or "Padrão RFC",
-                                }
-                                for s in snmp_curr
-                            ],
-                            width="stretch",
-                            hide_index=True,
-                        )
-                        rm_names = [s.get("name") for s in snmp_curr]
-                        rm_col1, rm_col2 = st.columns([3, 1.2])
-                        rm_choice = rm_col1.selectbox("Remover alvo SNMP", rm_names, key=f"snmp_rm_sel_{mid}")
-                        if rm_col2.button("Remover alvo", key=f"snmp_rm_btn_{mid}", width="stretch"):
-                            updated_targets = [s for s in snmp_curr if s.get("name") != rm_choice]
-                            with db_ctx() as conn:
-                                update_agent_policy(
-                                    conn, mid,
-                                    interval_seconds=curr_int,
-                                    offline_after_seconds=int(item["offline_after_seconds"]),
-                                    thresholds=thresholds,
-                                    monitored_services=svcs_curr,
-                                    monitored_processes=procs_curr,
-                                    snmp_enabled=bool(item["snmp_enabled"]),
-                                    snmp_targets=updated_targets,
-                                    fernet=fernet,
-                                )
-                            audit_event("REMOVE_SNMP_TARGET", "machine", mid, {"target_name": rm_choice})
-                            st.warning(f"Alvo SNMP '{rm_choice}' removido.")
-                            st.rerun()
+                    if effective_snmp_all:
+                        st.markdown(f"**Alvos SNMP coletados por este agente ({len(effective_snmp_all)})**")
+                        st.caption("A configuração de cada dispositivo fica em sua entrada individual. Use o atalho para editar/remover o alvo sem alterar a política geral do agente.")
+                        for target in effective_snmp_all:
+                            target_name = str(target.get("name") or "Alvo SNMP")
+                            target_host = str(target.get("host") or "")
+                            target_col, action_col = st.columns([4, 1.5], vertical_alignment="center")
+                            target_col.caption(f"{target_name} · {target_host}:{int(target.get('port') or 161)} · {str(target.get('version') or 'v2c').upper()}")
+                            action_col.button(
+                                "Gerenciar alvo",
+                                key=f"snmp_manage_target_{mid}_{hashlib.sha256((target_name + target_host).encode()).hexdigest()[:12]}",
+                                on_click=_open_snmp_target_entry,
+                                args=(mid, target_name, target_host),
+                                disabled=not bool(can_edit_monitoring or is_admin_user),
+                                width="stretch",
+                            )
 
-                    snmp_ver_pick = st.selectbox("Versão SNMP do novo alvo", list(SNMP_VERSIONS), index=1, key=f"snmp_ver_pick_{mid}")
-                    with st.form(f"add_snmp_target_form_{mid}"):
-                        sc_a, sc_b, sc_c = st.columns([2, 2, 1])
-                        sn_name = sc_a.text_input("Nome do equipamento", placeholder="Ex.: Switch-Core-01")
-                        sn_host = sc_b.text_input("IP ou Hostname", placeholder="192.168.10.2")
-                        sn_port = sc_c.number_input("Porta", min_value=1, max_value=65535, value=161)
-                        sn_comm = ""
-                        sn_v3_user = sn_v3_sec = sn_v3_ap = sn_v3_apw = sn_v3_pp = sn_v3_ppw = ""
-                        if snmp_ver_pick in ("v1", "v2c"):
-                            sn_comm = st.text_input("Community SNMP", type="password", placeholder="public")
-                        else:
-                            v1c, v2c = st.columns(2)
-                            sn_v3_user = v1c.text_input("Usuário SNMP v3")
-                            sn_v3_sec = v2c.selectbox("Nível de segurança", list(SNMP_V3_SECURITY_LEVELS), index=2)
-                            v3c, v4c = st.columns(2)
-                            sn_v3_ap = v3c.selectbox("Protocolo de autenticação", list(SNMP_V3_AUTH_PROTOCOLS), index=2)
-                            sn_v3_apw = v4c.text_input("Senha de autenticação", type="password")
-                            v5c, v6c = st.columns(2)
-                            sn_v3_pp = v5c.selectbox("Protocolo de privacidade", list(SNMP_V3_PRIV_PROTOCOLS), index=1)
-                            sn_v3_ppw = v6c.text_input("Senha de privacidade", type="password")
-                        sn_oids_raw = st.text_input("OIDs extras opcionais (formato nome=oid separados por vírgula)", placeholder="ex.: temp=.1.3.6.1.4.1.9.9.13.1.3.1.3.1")
-                        sn_mib_labels = st.multiselect(
-                            "Perfis de MIB específicos para enviar ao agente",
-                            list(mib_profile_map.keys()),
-                            key=f"sn_mibs_{mid}",
-                        )
-                        if st.form_submit_button("Adicionar / atualizar alvo SNMP", type="primary"):
-                            if not sn_name.strip() or not sn_host.strip():
-                                st.error("Informe o nome e o IP/hostname do equipamento SNMP.")
-                            elif snmp_ver_pick in ("v1", "v2c") and not sn_comm.strip():
-                                st.error("Informe a community para SNMP v1/v2c.")
-                            elif snmp_ver_pick == "v3" and not sn_v3_user.strip():
-                                st.error("Informe o usuário para SNMP v3.")
-                            else:
-                                extra_oids = {}
-                                for part in sn_oids_raw.split(","):
-                                    if "=" in part:
-                                        k, v = part.split("=", 1)
-                                        if k.strip() and v.strip():
-                                            extra_oids[k.strip()[:50]] = v.strip()[:120]
-                                new_entry = {
-                                    "name": sn_name.strip(),
-                                    "host": sn_host.strip(),
-                                    "port": int(sn_port),
-                                    "version": snmp_ver_pick,
-                                    "community": sn_comm.strip(),
-                                    "v3_username": sn_v3_user.strip(),
-                                    "v3_security_level": sn_v3_sec,
-                                    "v3_auth_protocol": sn_v3_ap,
-                                    "v3_auth_password": sn_v3_apw.strip(),
-                                    "v3_priv_protocol": sn_v3_pp,
-                                    "v3_priv_password": sn_v3_ppw.strip(),
-                                    "extra_oids": extra_oids,
-                                    "mib_profile_ids": [mib_profile_map[lbl] for lbl in sn_mib_labels if lbl in mib_profile_map],
-                                }
-                                merged = [s for s in snmp_curr if s.get("name") != new_entry["name"]] + [new_entry]
+                    if is_admin_user:
+                        current_test_id = st.session_state.get(f"snmp_test_id_{mid}")
+                        if not current_test_id:
+                            recent_cutoff = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                            with db_ctx() as conn:
+                                recent_test = conn.execute(
+                                    "SELECT id FROM snmp_test_requests WHERE machine_id=%s AND requested_at>=%s ORDER BY requested_at DESC LIMIT 1",
+                                    (mid, recent_cutoff),
+                                ).fetchone()
+                            if recent_test:
+                                current_test_id = str(recent_test["id"])
+                                st.session_state[f"snmp_test_id_{mid}"] = current_test_id
+                        if current_test_id:
+                            st.caption("O resultado é atualizado automaticamente enquanto o agente executa o teste.")
+
+                            @st.fragment(run_every=timedelta(seconds=3))
+                            def _render_snmp_test_result(test_id: str, machine_id: int) -> None:
                                 with db_ctx() as conn:
-                                    update_agent_policy(
-                                        conn, mid,
-                                        interval_seconds=curr_int,
-                                        offline_after_seconds=int(item["offline_after_seconds"]),
-                                        thresholds=thresholds,
-                                        monitored_services=svcs_curr,
-                                        monitored_processes=procs_curr,
-                                        snmp_enabled=True,
-                                        snmp_targets=merged,
-                                        fernet=fernet,
-                                    )
-                                audit_event("UPSERT_SNMP_TARGET", "machine", mid, {"target_name": new_entry["name"], "version": snmp_ver_pick})
-                                st.success(f"Alvo SNMP '{new_entry['name']}' salvo com credenciais criptografadas.")
-                                st.rerun()
+                                    test_row = conn.execute(
+                                        "SELECT status,expires_at FROM snmp_test_requests WHERE id=%s AND machine_id=%s",
+                                        (test_id, machine_id),
+                                    ).fetchone()
+                                    current_stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                                    if test_row and test_row["status"] in ("pending", "sent") and str(test_row["expires_at"]) <= current_stamp:
+                                        conn.execute(
+                                            "UPDATE snmp_test_requests SET status='expired',target_encrypted=%s,completed_at=%s WHERE id=%s AND machine_id=%s AND status IN ('pending','sent')",
+                                            (b"", current_stamp, test_id, machine_id),
+                                        )
+                                        test_row = conn.execute(
+                                            "SELECT status,expires_at FROM snmp_test_requests WHERE id=%s AND machine_id=%s",
+                                            (test_id, machine_id),
+                                        ).fetchone()
+                                if not test_row:
+                                    st.warning("Não foi possível localizar o resultado deste teste SNMP.")
+                                elif test_row["status"] == "succeeded":
+                                    st.success("Teste SNMP: comunicação realizada com sucesso.")
+                                elif test_row["status"] == "failed":
+                                    st.error("Teste SNMP: não foi possível estabelecer comunicação.")
+                                elif test_row["status"] == "expired":
+                                    st.warning("Teste SNMP: pedido expirou sem confirmação do agente. Verifique se ele está ativo e aguardando uma nova telemetria.")
+                                else:
+                                    st.info("Teste SNMP: aguardando o agente buscar o pedido e confirmar o resultado.")
+
+                            _render_snmp_test_result(str(current_test_id), int(mid))
 
                     if is_admin_user:
                         st.markdown("**Controle administrativo de chaves assimétricas**")
@@ -3327,7 +6466,7 @@ def render_monitoring_page(
                             st.rerun()
 
     if show_reports_tab:
-        with tabs[-1]:
+        with tabs[tab_names.index("Relatórios de Monitoração")]:
             render_monitoring_reports_ui(
                 st,
                 enriched=enriched,
@@ -3342,3 +6481,7 @@ def render_monitoring_page(
                 custom_report_title=custom_report_title,
                 key_prefix="mon_tab_rep",
             )
+
+    if show_agents_tab:
+        with tabs[tab_names.index("Agentes")]:
+            render_agent_downloads_ui(st)

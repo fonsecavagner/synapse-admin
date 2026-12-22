@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Vagner Fonseca / Synapse Admin Project.
+// SPDX-License-Identifier: AGPL-3.0-only; see LICENSE for the full text.
+
 package crypto
 
 import (
@@ -28,16 +31,16 @@ type AgentIdentity struct {
 
 // EnrollResponse mirrors the JSON payload returned by POST /api/agent/v1/enroll.
 type EnrollResponse struct {
-	AgentUUID       string `json:"agent_uuid"`
-	KeyGeneration   int    `json:"key_generation"`
-	ServerX25519Pub string `json:"server_x25519_pub"`
+	AgentUUID        string `json:"agent_uuid"`
+	KeyGeneration    int    `json:"key_generation"`
+	ServerX25519Pub  string `json:"server_x25519_pub"`
 	ServerEd25519Pub string `json:"server_ed25519_pub"`
-	HKDFSalt        string `json:"hkdf_salt"`
-	IntervalSeconds int    `json:"interval_seconds"`
-	KeyFingerprint  string `json:"key_fingerprint"`
-	Signature       string `json:"signature"`
-	MachineID       int    `json:"machine_id"`
-	ClientID        int    `json:"client_id"`
+	HKDFSalt         string `json:"hkdf_salt"`
+	IntervalSeconds  int    `json:"interval_seconds"`
+	KeyFingerprint   string `json:"key_fingerprint"`
+	Signature        string `json:"signature"`
+	MachineID        int    `json:"machine_id"`
+	ClientID         int    `json:"client_id"`
 }
 
 // Envelope is the signed and AES-256-GCM encrypted payload sent to POST /api/agent/v1/ingest.
