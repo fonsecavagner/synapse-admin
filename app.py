@@ -41,7 +41,12 @@ from ticket_history import administrator_can_reopen_ticket, operator_can_triage,
 from ticket_sla import ticket_sla_deadline, visible_overdue_ticket_ids
 from ticket_dashboard import TICKET_QUEUE_CATEGORIES, aggregate_ticket_activity_by_month, clear_ticket_selection, ticket_chart_style, ticket_month_labels, ticket_queue_predicate
 from ticket_timeline import SERVICE_MODES, WORK_CAUSES, WORK_RESULTS, activity_kind_for_status, build_timeline, format_duration, format_local_activity_datetime, matching_reply_templates, total_activity_minutes, visible_timeline_events
-from activity_reporting import sort_activities_for_report
+from activity_reporting import (
+    ACTIVITY_ORDER_NEWEST_FIRST,
+    ACTIVITY_ORDER_OPTIONS,
+    activity_order_label,
+    sort_activities_for_report,
+)
 from pagination_state import reset_page_on_signature_change
 from ticket_notifications import format_ticket_notification, send_telegram_message, validate_telegram_settings
 from ticket_worker import start_background_worker
@@ -7761,6 +7766,7 @@ def _render_main_page_content():
         include_activities = False
         include_machine_accesses = False
         period_valid = True
+        activities_newest_first = False
         activity_date_from = ""
         activity_date_to = ""
 
@@ -7769,15 +7775,24 @@ def _render_main_page_content():
             p1, p2 = st.columns(2)
             raw_from = p1.text_input("Data inicial (DD/MM/AAAA)", key=f"{key_prefix}_activity_from", placeholder="Sem limite inicial")
             raw_to = p2.text_input("Data final (DD/MM/AAAA)", key=f"{key_prefix}_activity_to", placeholder="Sem limite final")
+            order_choice = st.radio(
+                "Ordem das atividades",
+                list(ACTIVITY_ORDER_OPTIONS),
+                index=0,
+                horizontal=True,
+                key=f"{key_prefix}_activity_order",
+                help="Por padrão o relatório segue a ordem cronológica, da atividade mais antiga para a mais nova.",
+            )
+            newest_first = order_choice == ACTIVITY_ORDER_NEWEST_FIRST
             try:
                 parsed_from = normalize_date(raw_from) if raw_from.strip() else ""
                 parsed_to = normalize_date(raw_to) if raw_to.strip() else ""
                 if parsed_from and parsed_to and parsed_from > parsed_to:
                     raise ValueError("A data inicial deve ser anterior ou igual à data final.")
-                return parsed_from, parsed_to, True
+                return parsed_from, parsed_to, True, newest_first
             except ValueError as exc:
                 st.error(str(exc))
-                return "", "", False
+                return "", "", False, newest_first
 
         if report_scope.startswith("Geral"):
             report_category = st.selectbox("Tipo de relatório geral", ["Geral", "Estatísticas da visão geral", "Máquinas", "Contratos", "Valores"])
@@ -7785,7 +7800,7 @@ def _render_main_page_content():
                 report_limit_exceeded = True
             include_activities = st.checkbox("Incluir atividades no relatório", value=True, key="general_report_include_activities") if report_category == "Máquinas" else False
             if include_activities:
-                activity_date_from, activity_date_to, period_valid = show_activity_period("general")
+                activity_date_from, activity_date_to, period_valid, activities_newest_first = show_activity_period("general")
             with db() as conn:
                 machine_counts = {row["client_id"]: row["machine_count"] for row in conn.execute("SELECT client_id,COUNT(*) AS machine_count FROM machines GROUP BY client_id")}
             monthly_total = sum(float(client["monthly_fee"] or 0) for client in clients)
@@ -7846,7 +7861,7 @@ def _render_main_page_content():
                     activities_by_machine = get_machine_activities_bulk(all_report_machines, activity_date_from, activity_date_to)
                     machines_by_id = {int(machine["id"]): machine for machine in all_report_machines}
                     activity_records = [activity for machine_activities in activities_by_machine.values() for activity in machine_activities]
-                    for activity in sort_activities_for_report(activity_records):
+                    for activity in sort_activities_for_report(activity_records, newest_first=activities_newest_first):
                         machine = machines_by_id.get(int(activity["machine_id"]))
                         if machine is None:
                             continue
@@ -7869,7 +7884,7 @@ def _render_main_page_content():
                 report_summary.append(f"Total mensal contratado: {currency(monthly_total)} · Projeção até vencimentos/fim do ano: {currency(total_projection)}")
                 report_summary.append("Estimativa proporcional aos dias, do dia de emissão até o limite indicado para cada contrato; contratos vencidos têm projeção zero.")
                 report_sections = [{"title": "Valores por cliente", "headers": ["Empresa", "Contato", "Valor mensal", "Projeção estimada", "Projetado até", "Forma de pagamento"], "rows": value_rows}]
-            report_signature = json.dumps([report_scope, report_category, include_activities, activity_date_from, activity_date_to], ensure_ascii=False)
+            report_signature = json.dumps([report_scope, report_category, include_activities, activity_date_from, activity_date_to, include_activities and activities_newest_first], ensure_ascii=False)
         else:
             if not clients:
                 st.info("Cadastre ao menos um cliente para emitir um relatório individual.")
@@ -7905,7 +7920,7 @@ def _render_main_page_content():
                     selected_machine_ids = [machine_options[label] for label in selected_labels]
                     client_machines = [machine for machine in client_machines if machine["id"] in selected_machine_ids]
                 if include_activities:
-                    activity_date_from, activity_date_to, period_valid = show_activity_period("individual")
+                    activity_date_from, activity_date_to, period_valid, activities_newest_first = show_activity_period("individual")
                 report_title = f"Relatório de {company_label(client_for_report)} — {individual_type}"
                 report_summary = [f"Cliente: {company_label(client_for_report)}", f"Contato: {client_for_report['name']}"]
                 if individual_type in ("Contrato e valores", "Completo (contrato, valores e máquinas)"):
@@ -7932,18 +7947,18 @@ def _render_main_page_content():
                     activities_by_machine = get_machine_activities_bulk(client_machines, activity_date_from, activity_date_to)
                     machines_by_id = {int(machine["id"]): machine for machine in client_machines}
                     activity_records = [activity for machine_activities in activities_by_machine.values() for activity in machine_activities]
-                    for activity in sort_activities_for_report(activity_records):
+                    for activity in sort_activities_for_report(activity_records, newest_first=activities_newest_first):
                         machine = machines_by_id.get(int(activity["machine_id"]))
                         if machine is None:
                             continue
                         activity_rows.append([f"ID{machine['client_machine_number']:04d}", machine["name"], display_date(activity["activity_date"]), activity["start_time"], activity["end_time"], activity["description"]])
                     section_title = "Atividades do cliente no período" if individual_type == "Somente atividades" else "Atividades das máquinas no período"
                     report_sections.append({"title": section_title, "headers": ["ID", "Máquina", "Data", "Início", "Fim", "Descrição"], "rows": activity_rows})
-                report_signature = json.dumps([report_scope, client_for_report["id"], individual_type, selected_machine_ids, include_activities, include_machine_accesses, activity_date_from, activity_date_to], ensure_ascii=False)
+                report_signature = json.dumps([report_scope, client_for_report["id"], individual_type, selected_machine_ids, include_activities, include_machine_accesses, activity_date_from, activity_date_to, include_activities and activities_newest_first], ensure_ascii=False)
 
         if include_activities:
             period_label = "Todas as datas" if not activity_date_from and not activity_date_to else f"{display_date(activity_date_from) or '...'} a {display_date(activity_date_to) or '...'}"
-            report_summary.append(f"Período das atividades incluídas: {period_label}")
+            report_summary.append(f"Período das atividades incluídas: {period_label} · {activity_order_label(activities_newest_first)}")
 
         effective_report_title = custom_report_title.strip() or report_title
         if custom_report_title.strip() and custom_report_title.strip() != report_title:

@@ -192,7 +192,7 @@ OFX 1.x/2.x é limitado a **10 MB/50.000 transações únicas**, FITID obrigató
 
 ### Relatórios e Minha empresa
 
-Relatórios fornece PDFs de clientes, máquinas, contratos, atividades, chamados e monitoração autorizados. Atividades do cliente são ordenadas por data e período. Saída usa título/empresa/logo, data-hora do servidor e páginas. **Minha Empresa** mantém dados cadastrais/endereço/contatos da prestadora e configuração dos PDFs; o admin é quem administra essas configurações.
+Relatórios fornece PDFs de clientes, máquinas, contratos, atividades, chamados e monitoração autorizados. Atividades do cliente são ordenadas por data e hora, da mais antiga para a mais nova (opção *Mais recentes primeiro* só se selecionada no relatório), com filtro de período. Saída usa título/empresa/logo, data-hora do servidor e páginas. **Minha Empresa** mantém dados cadastrais/endereço/contatos da prestadora e configuração dos PDFs; o admin é quem administra essas configurações.
 
 ## 9. Monitoração e dashboards
 
