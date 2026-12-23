@@ -113,8 +113,10 @@ def test_fullscreen_escape_restores_module_without_full_page_navigation():
     assert 'st.session_state.get("dash_fullscreen_return_page")' in MONITORING_UI
     assert 'st.session_state["current_page"] = return_page' in MONITORING_UI
     exit_handler = MONITORING_UI[MONITORING_UI.index("def _exit_dashboard_fullscreen") : MONITORING_UI.index("if not fullscreen_mode", MONITORING_UI.index("def _exit_dashboard_fullscreen"))]
-    assert 'st.rerun(scope="fragment")' in exit_handler
-    assert 'st.rerun(scope="app")' not in exit_handler
+    assert 'st.session_state["dash_fullscreen_rotation"] = False' in exit_handler
+    assert 'st.session_state[f"dash_rot_active_{client_id}"] = False' in exit_handler
+    assert 'st.rerun(scope="app")' in exit_handler
+    assert 'st.rerun(scope="fragment")' not in exit_handler
     assert 'dash_fullscreen_restore_pending' not in MONITORING_UI
     assert 'dash_fullscreen_restore_pending' not in APP
     assert 'w.location.assign' not in MONITORING_UI
