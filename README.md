@@ -104,9 +104,8 @@ Instalação do agente, plataformas e resolução de problemas: [INSTALACAO_AGEN
 - [Manual de uso completo](docs/MANUAL_DE_USO.md): menus, submódulos, campos, permissões e passo a passo.
 - [Documentação técnica completa](docs/DOCUMENTACAO_COMPLETA.md): arquitetura, esquemas, implantação, segurança, permissões, agentes, logs, backup e limites.
 - [Servidor e configuração](docs/INSTALACAO_SERVIDOR_E_CONFIGURACAO.md)
-- [Instalação Linux](docs/INSTALACAO_LINUX.md)
-- [Instalação Windows](docs/INSTALACAO_WINDOWS.md)
-- [Instalação dos agentes](docs/INSTALACAO_AGENTES.md)
+- [Instalação dos agentes](docs/INSTALACAO_AGENTES.md) (comandos e flags: seção "Comandos do agente" do manual)
+- [Agente offline no painel: diagnóstico](docs/AGENTE_OFFLINE_E_DIAGNOSTICO.md)
 - [Política pendente no agente](docs/CHECK_POLICY_PENDING.md)
 - [Segurança e triagem de scripts](docs/SEGURANCA_TRIAGEM_SCRIPTS.md)
 
