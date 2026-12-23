@@ -2,7 +2,7 @@
 
 ## 1. Visão geral do sistema
 
-Synapse Admin é uma aplicação de gestão e monitoração para prestadores de TI. Reúne cadastros de clientes, inventário de máquinas, credenciais de acessos, chamados manuais/importados por e-mail, painéis de monitoração, CRM, propostas, acompanhamento financeiro e relatórios. A interface é Python/Streamlit e o banco é **PostgreSQL**, com schemas `app` e `telemetry` no mesmo banco. O backend do site institucional estático é separado da aplicação.
+Synapse Admin é uma aplicação de gestão e monitoração para prestadores de TI. Reúne cadastros de clientes, inventário de máquinas, credenciais de acessos, chamados manuais/importados por e-mail, painéis de monitoração, CRM, propostas, acompanhamento financeiro e relatórios. A interface é Python/Streamlit e o banco é **PostgreSQL**, com schemas `app` e `telemetry` no mesmo banco. O site institucional é mantido separadamente, no repositório `fonsecavagner/fonsecavagner.github.io` (GitHub Pages, https://fonsecavagner.github.io/), e não faz parte do pacote nem deste repositório.
 
 O servidor oferece o aplicativo HTTPS, a API de agentes e o gateway de cookies de autenticação. Agentes Go opcionais iniciam conexões de saída e enviam coletas. Um agente pode consultar alvos SNMP da rede local. A aplicação não inicia conexões para verificar DNS/TCP/TLS/HTTP/SSH de clientes: o antigo menu desses checks foi removido. A aba de API REST existe como verificação local configurável no agente.
 
