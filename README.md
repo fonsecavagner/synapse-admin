@@ -120,6 +120,7 @@ Instalação do agente, plataformas e resolução de problemas: [INSTALACAO_AGEN
 ├── crm.py, proposals.py       # CRM, propostas, modelos e aceite público
 ├── finance_integrations.py    # OFX, SMTP/assinaturas e regras financeiras auxiliares
 ├── activity_reporting.py      # Ordenação cronológica das atividades dos clientes
+├── report_layout.py           # Larguras de coluna por conteúdo nas tabelas dos relatórios
 ├── telemetry.py               # Chaves, ingestão, histórico e avaliação dos agentes
 ├── agent_*.py                 # API, downloads e releases dos agentes
 ├── plugin_security.py         # Proteção dos caminhos físicos dos plugins
@@ -127,7 +128,6 @@ Instalação do agente, plataformas e resolução de problemas: [INSTALACAO_AGEN
 ├── session_*.py               # Gateway de cookies e diagnósticos privados
 ├── *backup*.py, record_locks.py, client_scope.py
 ├── synapse-agent/             # Código-fonte Go, instaladores, scripts e dist/ dos binários
-├── site/                      # Site institucional estático; separado do backend de gestão
 ├── docs/                      # Manuais, implantação, configuração e segurança
 ├── systemd/                   # Unidades de serviço do painel e worker de backup
 ├── tests/                     # Testes automatizados
@@ -138,7 +138,7 @@ Instalação do agente, plataformas e resolução de problemas: [INSTALACAO_AGEN
 └── LICENSE, THIRD_PARTY_*     # Licença principal, avisos e documentos de terceiros
 ```
 
-Os módulos `.py` na raiz fornecem tanto interface quanto regras e serviços de apoio. `site/` é a presença institucional estática, não um módulo de CRM com backend. O `dist/` dentro do agente é separado da distribuição do servidor e contém os binários oficiais publicados.
+Os módulos `.py` na raiz fornecem tanto interface quanto regras e serviços de apoio. O site institucional estático (GitHub Pages, https://fonsecavagner.github.io/) fica no repositório separado `fonsecavagner/fonsecavagner.github.io` e não faz parte deste projeto. O `dist/` dentro do agente é separado da distribuição do servidor e contém os binários oficiais publicados.
 
 ## Licença
 
