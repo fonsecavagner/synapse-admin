@@ -43,6 +43,7 @@ A análise do diff e dos caminhos de sessão não demonstrou um defeito novo de 
 - Testes Python focados: **16 aprovados**.
 - Suíte Python completa: **343 aprovados, 1 ignorado e 38 subtestes aprovados**.
 - `make test` do agente Go: **aprovado**.
+- Referência de todos os comandos do agente: `docs/MANUAL_DE_USO.md` (§ Comandos do agente).
 - `make build-all`: **nove binários multiplataforma** compilados; manifesto da versão **1.2.3** gerado.
 - `git diff --check`: sem erros de whitespace.
 
