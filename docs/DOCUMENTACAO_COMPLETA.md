@@ -1,77 +1,318 @@
-# Documentação do Synapse Admin
+# Documentação completa do Synapse Admin
 
-> Instalação nova com PostgreSQL. Não conecte esta distribuição a um banco de produção sem um plano de backup e validação.
+## 1. Visão geral do sistema
 
-Synapse Admin é uma aplicação de gestão para prestadores de serviços e pequenas empresas. Reúne clientes, ativos, chamados, monitoramento, CRM, propostas, financeiro e relatórios. O código é distribuído sob GNU AGPL-3.0; consulte [`LICENSE`](../LICENSE) e o [`README`](../README.md).
+Synapse Admin é uma aplicação de gestão e monitoração para prestadores de TI. Reúne cadastros de clientes, inventário de máquinas, credenciais de acessos, chamados manuais/importados por e-mail, painéis de monitoração, CRM, propostas, acompanhamento financeiro e relatórios. A interface é Python/Streamlit e o banco é **PostgreSQL**, com schemas `app` e `telemetry` no mesmo banco. O backend do site institucional estático é separado da aplicação.
 
-## Guias
+O servidor oferece o aplicativo HTTPS, a API de agentes e o gateway de cookies de autenticação. Agentes Go opcionais iniciam conexões de saída e enviam coletas. Um agente pode consultar alvos SNMP da rede local. A aplicação não inicia conexões para verificar DNS/TCP/TLS/HTTP/SSH de clientes: o antigo menu desses checks foi removido. A aba de API REST existe como verificação local configurável no agente.
 
-| Documento | Conteúdo |
+Esta distribuição é para **instalação nova**. O bootstrap cria os schemas e tabelas e permite criar o primeiro administrador. Não inclui conversão de bancos legados. Use instância/banco descartável em testes; nunca teste restauração ou recriação em produção.
+
+## 2. Arquitetura e componentes
+
+- `app.py`: autenticação, menu, permissões, telas de cadastro, chamados, financeiro, configurações e coordenação dos workers. Os cartões de clientes usam `company_label`, com empresa ou contato.
+- `monitoring_ui.py` e `client_dashboard_ui.py`: painéis de clientes, dashboards por página, grade, mapas, rotação, tela cheia, inventário, agentes, chaves, scripts e regras de notificação.
+- `telemetry.py`: negociação de chaves, ingestão, histórico PostgreSQL, avaliação de saúde, retenção e entrega de política aos agentes.
+- `agent_api.py`: API HTTPS de pareamento, autenticação dos agentes, ingestão e respostas assinadas/cifradas. `agent_release.py`/`agent_downloads.py` distribuem assets oficiais do manifesto.
+- `ticket_*.py`: fila, email/IMAP, worker, anexos, histórico, linha do tempo, SLA, retenção, customização e ponte com monitoração. `ticket_worker.py` roda no processo da aplicação, com lock para evitar duplicação.
+- `crm.py` e `proposals.py`: oportunidades, propostas, revisões, modelos, tokens públicos e aceite.
+- `finance_integrations.py`: OFX, aritmética monetária e auxiliares SMTP/assinatura. `activity_reporting.py`: ordem cronológica das atividades dos clientes.
+- `login_security.py`, `mfa.py`, `session_cookie_gateway.py`, `session_logging.py`: bloqueio de login, TOTP, cookie HttpOnly e diagnósticos privados.
+- `record_locks.py`, `client_scope.py`: bloqueios por sessão/registro e filtros de clientes em todas as rotas relevantes.
+- `postgres_backup.py`, `backup_worker.py`, `backup_format.py`, `backup_streaming.py`: dump/restauração cifrados, automação e retenção.
+- `database.py`, `server_time.py`, `pagination_state.py`, `dashboard_components.py`: conectividade, horários do servidor, paginação e componentes de interface.
+- `licensing.py`: catálogo de licença principal/avisos/dependências e link do código-fonte público.
+
+`plugin_security.py` protege os caminhos físicos dos scripts. O servidor não é um executor de plugins: o agente verifica integridade e executa o código na máquina cliente, sem sandbox.
+
+## 3. Instalação nova do servidor
+
+Siga [INSTALACAO_SERVIDOR_E_CONFIGURACAO.md](INSTALACAO_SERVIDOR_E_CONFIGURACAO.md). O guia Linux é o procedimento de produção recomendado; o Windows suporta execução local ou implantação atrás de proxy HTTPS. Consulte [INSTALACAO_LINUX.md](INSTALACAO_LINUX.md) e [INSTALACAO_WINDOWS.md](INSTALACAO_WINDOWS.md) para detalhes.
+
+Requisitos: Python **3.10 ou superior**, `venv`, `pip`, PostgreSQL com acesso permitido e `pg_dump`/`pg_restore` para backup. No Linux, o launcher exige OpenSSL para validar o par TLS. Capacidade depende da quantidade de agentes, histórico e backups; o guia recomenda como ponto de partida 2 vCPUs, 2 GB de RAM e 10 GB livres. Go **1.24+** é necessário somente para recompilar o agente; os clientes recebem binário estático.
+
+```bash
+sudo apt install python3-venv python3-pip postgresql postgresql-client unzip
+getent passwd synapse >/dev/null || sudo useradd --system --home /opt/Synapse --shell /usr/sbin/nologin synapse
+sudo -u postgres createuser --login synapse
+sudo -u postgres createdb --owner=synapse synapse_admin
+sudo mkdir -p /opt/Synapse
+sudo chown -R "$USER":"$USER" /opt/Synapse
+cd /opt/Synapse
+python3 -m venv .venv
+source .venv/bin/activate
+pip install --upgrade pip
+pip install -r requirements.txt
+cp .env.example .env
+chmod 600 .env
+.venv/bin/python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+chmod +x run_https.sh
+./run_https.sh
+```
+
+Copie a distribuição/clone para `/opt/Synapse` antes de instalar as dependências. O role PostgreSQL deve corresponder ao usuário do serviço quando usar autenticação peer no socket Unix. `DATABASE_URL` é obrigatória. Os schemas são criados pela inicialização; `SYNAPSE_SCHEMA_ONLY=1` permite preparar um banco vazio sem iniciar o uso normal, para importação/restauração.
+
+### Variáveis de configuração
+
+| Variável | Função |
 |---|---|
-| [Instalação do servidor](INSTALACAO_SERVIDOR_E_CONFIGURACAO.md) | Dependências, PostgreSQL, HTTPS, portas e configuração inicial. |
-| [Instalação de agentes](INSTALACAO_AGENTES.md) | Sistemas operacionais, instalação, atualização e operação dos agentes. |
-| [Manual de uso](MANUAL_DE_USO.md) | Módulos, fluxos e permissões. |
-| [Política de checks pendente](CHECK_POLICY_PENDING.md) | Diagnóstico da confirmação de política pelo agente. |
-| [Triagem de scripts](SEGURANCA_TRIAGEM_SCRIPTS.md) | Auditoria de scripts e limitações de detecção. |
-| [Teste SNMP e chamados automáticos](TESTE_SNMP_E_CHAMADOS_AUTOMATICOS.md) | Teste de comunicação e integração de estados. |
+| `DATABASE_URL` | Conexão PostgreSQL; backend suportado: `postgresql`. |
+| `APP_ENCRYPTION_KEY` | Chave Fernet usada em credenciais, configurações sensíveis e backups cifrados. |
+| `BOOTSTRAP_ADMIN_USERNAME`, `BOOTSTRAP_ADMIN_NAME`, `ADMIN_PASSWORD` | Primeiro admin, somente quando não há usuários; senha mínima de 12 caracteres. |
+| `PORT` | Porta do Streamlit, padrão 8501. |
+| `TLS_CERT_PATH`, `TLS_KEY_PATH` | Certificado/chave; padrão em `tls/server.crt` e `tls/server.key`. |
+| `PUBLIC_APP_URL` | Origem HTTPS pública para links de aceite de propostas, sem parâmetros/fragmento. |
+| `SESSION_COOKIE_GATEWAY_ALLOWED_ORIGIN`, `SESSION_COOKIE_GATEWAY_URL` | Origem exata do navegador e URL do gateway, exigidas ao iniciar HTTPS. |
+| `SESSION_COOKIE_GATEWAY_BIND`, `SESSION_COOKIE_GATEWAY_PORT` | Bind e porta do gateway; padrão local 127.0.0.1:8767. |
+| `SESSION_COOKIE_SECURE` | Indica HTTPS; usar somente quando todo acesso externo exigir HTTPS, especialmente com proxy. |
+| `SYNAPSE_AGENT_API_ENABLED`, `SYNAPSE_AGENT_API_BIND`, `SYNAPSE_AGENT_API_PORT`, `SYNAPSE_AGENT_API_TLS` | API de agentes; padrão HTTPS 8766. Bind 0.0.0.0 para agentes externos/VPN. |
+| `SYNAPSE_TELEMETRY_RETENTION_DAYS` | Histórico de telemetria: 30, 60, 120, 365 ou 730 dias; padrão 30. |
+| `SYNAPSE_SECURITY_EVENT_RETENTION_DAYS` | Histórico de eventos de segurança/alertas: padrão 90 dias; 0 desabilita expurgo. |
+| `SYNAPSE_AUTO_BACKUP_KEY` | Chave dedicada opcional para automação sem senha própria configurada na interface. |
+| `AGENT_API_LOG`, `SESSION_CONTROL_LOG` | Caminhos dos logs privados de API/sessão. |
+| `SESSION_CONTROL_LOG_RETENTION_MONTHS` | Retenção de diagnósticos de sessão, padrão 12 meses; valor validado de 1 a 120. |
+| `TICKET_WORKER_LOG`, `BACKUP_WORKER_LOG` | Caminhos opcionais dos logs dos workers. |
 
-## Arquitetura
+Mantenha `.env` com permissões `0600`, arquivo regular do usuário do serviço, não gravável por grupo/outros, e sem comandos arbitrários. O launcher recusa `.env` com permissões inseguras.
 
-O servidor usa Python e Streamlit, PostgreSQL e processos auxiliares para API de agentes, sincronização IMAP e backup. O PostgreSQL é o único backend implementado. A instalação inicial cria os schemas `app` e `telemetry` no mesmo banco; esta distribuição não oferece conversão de bancos legados.
+### Primeiro acesso e HTTPS
 
-Agentes escritos em Go iniciam conexões de saída para a API do servidor. Alvos SNMP são consultados pelo agente coletor. A interface, o gateway de sessão e a API de agentes podem usar portas separadas. Consulte o guia de instalação e `run_https.sh` para os binds efetivos da versão instalada.
+Sem o par TLS, o launcher mantém o painel acessível localmente via túnel SSH. Depois do primeiro login e configuração MFA, instale o certificado pela tela **Configuração de certificado HTTPS** e reinicie. O launcher valida certificado/chave, protege a chave e exige as duas variáveis do gateway. Com proxy reverso, encaminhe os portos necessários preservando o protocolo HTTPS até cada serviço; o gateway deve ter a mesma origem pública usada pelo navegador.
 
-## Módulos
+A configuração em `SYNAPSE_AGENT_API_BIND` tem prioridade sobre o padrão do launcher. Libere 8766/tcp no servidor somente para as máquinas/VPN autorizadas. Não existe necessidade de abrir portas de entrada no cliente para o agente fazer coletas.
 
-| Módulo | Funções documentadas |
+## 4. Esquema PostgreSQL `app`
+
+As tabelas são criadas idempotamente e complementadas por migrações da aplicação. Os principais grupos são:
+
+- Identidade/controle: `users`, `auth_sessions`, `auth_session_tabs`, `login_rate_limits`, `user_interface_preferences`, `audit_logs`, `system_control`.
+- Inventário: `clients`, `client_emails`, `machines`, `accesses`, `machine_activities`, `monitoring_host_tags`.
+- Atendimento: `tickets`, `ticket_history`, `ticket_activities`, `ticket_attachments`, `ticket_attachment_objects`, `ticket_email_messages`, `ticket_custom_fields`, `ticket_custom_field_options`, `ticket_custom_field_values`, `ticket_reply_templates`, `ticket_reply_template_favorites`, `ticket_reply_suggestion_rules`, `user_notifications`.
+- Monitoração/ponte: `agent_registrations`, `snmp_test_requests`, `monitoring_dashboards`, `client_dashboard_edit_locks`, `record_edit_locks`, `monitoring_client_dashboard_preferences`, `monitoring_client_dashboard_fullscreen_preferences`, `machine_dashboard_preferences`, `telemetry_events`, `monitoring_service_latest`, `monitoring_service_count_samples`, `security_alert_events`, `monitoring_ticket_links`, `monitoring_ticket_events`, `discovered_entities`.
+- Comercial/financeiro: `crm_opportunities`, `crm_activities`, `proposals`, `proposal_revisions`, `proposal_templates`, `proposal_settings`, `proposal_acceptance_tokens`, `financial_invoices`, `financial_entries`, `financial_reconciliations`, `financial_payment_methods`.
+- Configuração: `provider_company`, `report_settings`, `integration_settings`; tabelas auxiliares mantêm escopos e vínculos entre usuários/clientes, incluindo os registros de escopo criados pelo módulo de clientes.
+
+Campos monetários financeiros usam centavos inteiros (`amount_cents`) para evitar erro decimal. Credenciais e integrações sensíveis usam campos cifrados, não texto claro. Senhas de usuário são hashes; tokens de sessão são armazenados como hash, sem cópia do token privado. Não altere registros de produção diretamente para contornar uma tela.
+
+## 5. Esquema `telemetry` e política dos agentes
+
+Telemetria reside no **PostgreSQL, schema `telemetry`**, sem necessidade de outro arquivo/banco. Tabelas incluem `telemetry_samples`/históricos, `telemetry_latest`, registros SNMP, `agent_plugins`, `machine_agent_plugins`, `agent_plugin_scan_rules`, `agent_plugin_scan_events`, eventos de itens descobertos e configuração de alertas. As tabelas administrativas do agente podem estar em `app`, com referências explícitas a `app.machines`/`app.clients`.
+
+`agent_registrations` mantém identidade UUID, chaves públicas, privadas cifradas do servidor, geração, fingerprint, status, token de pareamento hasheado, último contato, sequência, versão/SO/arquitetura, política, limites e pedido de atualização. Geração de chave é incrementada ao revogar/reinstalar. `snmp_test_requests` acompanha pedido, resultado e expiração. `monitoring_dashboards` conserva páginas, ordem, rotação, grade/mapa, proporção de tela cheia e planta/topologia.
+
+A telemetria preserva `collected_at` original e sequência. O histórico é expurgado conforme a retenção configurada; a ficha pode manter o último registro sem nova coleta. Os eventos de segurança têm retenção independente de 90 dias. Descobertas de entidades têm estados pendente/aprovado/rejeitado/órfão/retido; retenção não apaga todo o histórico automaticamente.
+
+## 6. Autenticação, sessão e segurança
+
+### Login, MFA e bloqueio
+
+O primeiro administrador recebe senha configurada no bootstrap; demais usuários precisam de pelo menos 12 caracteres. Contas ativas precisam cadastrar MFA no primeiro login, salvo exceção administrativa. O QR code/chave TOTP é exibido no cadastro; a verificação aceita uma janela de tolerância, mas impede reutilização do mesmo contador. O segredo é cifrado com Fernet. Códigos de recuperação são de uso único, mostrados somente na criação e armazenados como SHA-256. **Redefinir MFA** revoga sessões e exige novo cadastro; admin pode emitir códigos novos ao reconfigurar sua conta.
+
+Há proteção por chave de origem e conta, com janela de 15 minutos. A partir de **10 falhas**, a chave de origem recebe cooldown exponencial de 60 s até o máximo de 15 min. O bloqueio da conta usa a política administrativa de número de tentativas e horas de duração; falhas de MFA também registram a tentativa. Falhas bem-sucedidas limpam os contadores da conta/origem. O cooldown é retornado no login e a conta ativa é revalidada antes da permissão.
+
+Sessões são armazenadas no banco com token criptograficamente aleatório/hash e `last_activity`. As opções ociosas são **5, 10, 15, 20, 25, 30 ou 35 minutos**; o padrão é 15. O modo `dashboard_viewer` pode dispensar ociosidade somente quando `dashboard_viewer_no_idle_expiration` estiver marcado. Desativar a conta ou apagar a sessão invalida a autenticação.
+
+### Cookie HttpOnly e abas
+
+A aplicação usa cookie de autenticação HttpOnly, SameSite Strict e proteção Secure quando configurada, com gateway separado `session_cookie_gateway.py`. O gateway emite/renova/consulta/remove sessão, acompanha atividade e leases por aba, aceita somente origens autorizadas e limita corpo/MIME. Endpoints permitidos são `/session`, `/session-browser`, `/activity` e `/tab`; não é API pública de gestão de contas.
+
+O cookie de autenticação não é um JWT com permissões gravadas para sempre. O servidor confere sessão e usuário no banco. Bloqueios por registro impedem que duas sessões gravem o mesmo item; tempo de abandono é configurável de **1 a 15 minutos**, padrão 15. O lock é renovado durante a edição e não é substituído por outro navegador. Ao expirar, cancelar/reabrir é necessário.
+
+### Criptografia e acesso aos clientes
+
+A criptografia Fernet protege credenciais e configurações sensíveis. A API de agentes usa negociação **X25519 + Ed25519 + HKDF-SHA256 + AES-256-GCM**, com autenticação mútua, chave individual por máquina e geração/revogação. A assinatura protege a resposta de política; TLS protege o transporte. A diferença máxima aceita no relógio cliente/servidor é **±5 minutos**. Em produção, configure CA confiável e valide o certificado; CA interna/autoassinada deve ser explicitamente confiável no cliente.
+
+`restrict_clients` e o conjunto autorizado filtram clientes, máquinas, acessos, atividades, chamados, financeiro, dashboards, SNMP e relatórios. O servidor impede gravações fora do escopo. Revelar uma senha exige `can_view_access_passwords` e revalida o vínculo; gera `REVEAL_ACCESS_PASSWORD`. Não logue credenciais nem transmita `config.json`/token para suporte não autorizado.
+
+## 7. Matriz de permissões
+
+A tabela mostra o controle efetivo implementado. Admin tem acesso integral. Operador depende de módulos e flags; visualizador sem dashboard_viewer somente consulta módulos marcados. Um módulo com `none` não é listado/autenticado. `finance` usa também os aliases legados `full`.
+
+| Controle | Efeito e aplicação |
 |---|---|
-| Clientes, máquinas e acessos | Cadastro, dados de contrato/SLA, ativos, atividades técnicas e cofre de credenciais. Acesso às telas pode ser limitado por módulo e por cliente. |
-| Chamados | Criação manual e por IMAP, estados, triagem, comentários, atividades, anexos em diretório privado, timeline e notificações. Anexos têm limite de 20 MiB por arquivo, 50 MiB por lote e até 10 arquivos. |
-| CRM e propostas | Pipeline de oportunidades, atividades comerciais, propostas pontuais/recorrentes, revisões imutáveis, PDF e link de aceite. |
-| Financeiro | Faturas, lançamentos, importação OFX e reconciliação. Emissão de NFS-e é manual; integrações bancárias não enviam cobranças automaticamente. |
-| Monitoramento | Agentes, SNMP v1/v2c/v3, checks REST, discovery com aprovação, dashboards, notificações, relatórios e integração opcional com chamados. |
-| Administração | Usuários, MFA, permissões, auditoria, e-mail, Telegram, backups, certificados e configurações. |
+| `module_permissions` / `module_access_level` | `none`, `view` ou `edit` por módulo: clients, machines, accesses, monitoring, reports, crm, proposals, tickets e finance. View não libera gravação. |
+| `can_edit_module` | Exige `edit`; cadastro/edição de clientes, máquinas e acessos; configuração/atribuição de monitoração. |
+| `can_delete_clients`, `can_delete_machines` | Exclusão para operador; admin também autorizado; não concedem permissão de consulta por si. |
+| `can_view_access_passwords` | Revelar/ocultar senha, com verificação do cliente e auditoria; não exige imprimir o segredo no log. |
+| `can_access_reports` | Menu Relatórios e exportação/visualizações autorizadas; integrado a `reports=view/edit`. |
+| `can_access_finance`, `finance_access_level` | `view` consulta; `full` altera/importa/concilia. `edit` financeiro é normalizado para full. |
+| `can_access_tickets` | Consulta do módulo; edição exige permissão de tickets=edit. |
+| `can_log_ticket_activity` | Registrar atividade vinculada ao chamado, além de edição; exclusiva admin ou flag de operador. |
+| `can_delete_tickets` | Exclusão destrutiva de chamado para operador; admin autorizado. Arquivamento é governado pela edição, não pelo mesmo flag. |
+| `can_receive_payment_alerts` | Receber alertas financeiros, exige acesso financeiro autorizado e conta ativa. |
+| `dashboard_viewer`, `dashboard_viewer_no_idle_expiration` | Somente painéis para não-admin; exceção ociosa depende da combinação dos dois flags. |
+| `restrict_clients`, vínculo usuário/cliente | Limita todo registro consultado/gravado aos clientes selecionados; lista vazia com restrição impede novas operações fora do escopo. |
+| `idle_timeout_minutes` | Limite ocioso da conta: 5,10,15,20,25,30,35 minutos; default 15. |
+| `role`, `active` | Admin/operator/viewer; conta inativa não autentica nem grava. Reabertura é somente admin. |
+| `mfa_exempt`, MFA configurado | Exceção administrativa explícita; padrão exige TOTP; redefinição revoga sessões. |
+
+Módulos não podem ser escolhidos como `edit` no visualizador; a edição de usuários/administração é do admin. Operador não recebe acesso automático a configurações por ter edição em clientes/máquinas. A ficha de usuário controla cadastros, mas não contorna proteções do servidor.
+
+## 8. Módulos e fluxos detalhados
+
+### Clientes, máquinas e acessos
+
+Clientes usa uma entrada com cartões, nome de exibição `company_label`, busca, **Visualizar**, **Editar** e **Cadastrar cliente**. Detalhe/edição usam a área principal e voltam à lista. Campos cobrem contato/empresa, e-mails adicionais, documentos validados, domínios de triagem, canais/Telegram, contrato, SLA, tipo de atendimento VIP/NORMAL/AVULSO, valor mensal, cobrança manual e cadastro fiscal/notas.
+
+Máquinas tem filtro por empresa e paginação 25/50/100. Cadastro inclui tipo, SO, IP IPv4/IPv6, série, serviços, observações e tags. IDs são por cliente. Servidores podem ser virtualizadores; VMs precisam de virtualizador do mesmo cliente. Plataformas de virtualização incluem Hyper-V, ProMox, VMware, Xen, VirtualBox, KVM e Nutanix. Atividades guardam data, início/fim, descrição e classificação.
+
+Acessos lista credenciais por máquina/cliente, com filtro e paginação. Cadastro exige serviço e senha; o formulário mostra somente clientes com máquinas e máquinas do cliente. Senhas são cifradas e reveladas apenas com permissão específica.
 
 ### Chamados
 
-Os estados incluem Novo, Em triagem, Em andamento, Aguardando cliente, Resolvido, Fechado e Cancelado. IMAP, SMTP e notificações dependem de configuração válida. Threading de e-mail é conservador; chamados resolvidos ou fechados são somente leitura para interação normal. Administrador pode reabrir ou corrigir com justificativa. SLA usa duração explícita em tempo corrido. Retenção é opcional e configurada pelo administrador.
+A fila agrega **Novo + Em triagem** em Aguardando atendimento, filtra por texto/status/prioridade/responsável e pagina 100. Estados: Novo, Em triagem, Em andamento, Aguardando cliente, Resolvido, Fechado, Cancelado. Prioridades: Baixa, Normal, Alta, Urgente. Os chamados arquivados são separados, não uma fila ativa.
 
-### Monitoramento e segurança de execução
+Novo chamado registra cliente, máquina opcional, solicitante/e-mail, título, descrição, prioridade, responsável e campos personalizados. Triagem corrige associação com escopo; mesclagem referencia o destino. Atividade vinculada usa autorização específica. Anexos são armazenados fora do banco com limites **20 MiB/arquivo, 50 MiB/lote, 10 arquivos**.
 
-A API de agentes recebe telemetria pela conexão iniciada pelo agente. Checks REST têm limites e restrições de rede definidos no código. Plugins remotos são executados localmente com os privilégios do serviço do agente e **não são isolados por sandbox**. Assinatura, análise estática ou ClamAV opcional não provam que um script é seguro. Use conta de serviço com privilégio mínimo, revise código e valide em ambiente descartável antes de atribuir plugins.
+A linha do tempo reúne edição, estados, atribuições, anexos, atividade e marcos. Resolvidos/Fechados são somente leitura; **somente admin reabre**. Comentário interno não é enviado ao cliente. Resposta externa é envio explícito. Arquivar/desarquivar é distinto de excluir. Exclusão remove dependentes e exige permissão própria.
 
-## Identidade, permissões e dados
+SLA aceita texto contratual e extrai duração numérica explícita de minutos/horas/dias, em tempo corrido do servidor, sem calendário comercial. Não interpreta SLA 24x7 ou com **úteis** como duração de vencimento. Prazo não muda estado. Limpar a marcação de SLA e arquivar são ações distintas.
 
-Os papéis incluem `admin`, `operator`, `viewer` e **Visualizador de painéis**. O administrador configura acesso por módulo e pode restringir usuários a clientes específicos. MFA TOTP é exigido por padrão; a exceção individual depende do administrador. Bloqueio inicial de login é de 4 tentativas por 4 horas, sujeito à configuração administrativa e controles adicionais por origem.
+### E-mail de chamados e campos encadeados
 
-`APP_ENCRYPTION_KEY` protege credenciais e dados sensíveis cifrados pela aplicação. Tokens de sessão são aleatórios, persistidos como hash e usados por cookie gerido pelo gateway. A chave não cifra as páginas do PostgreSQL; proteja cluster, backups, arquivos e segredo separadamente.
+Configuração IMAP aceita provedor comum, Google, Microsoft 365 ou OAuth2 genérico, host/porta/pasta/usuário/credenciais, intervalo **2/5/10/15/20 min**, validação e estado. Worker roda com o servidor; importa até **100 mensagens recentes por ciclo**, limite de **16 MiB/mensagem**, corpo até **8.000 caracteres**, deduplicação por caixa/Message-ID. Persistência precede marcar lida/mover para **Chamados Processados** quando o servidor oferece operação segura. Sincronização manual acessa caixa real e exige confirmação.
 
-## Configuração de ambiente
+Múltiplas regras de classificação por cliente combinam critérios exatos, trechos ou regex restrita, avaliados em conjunto. Conflito ou falta de associação segura fica para triagem manual. Domínios do cliente são fallback sem regra ativa. O ID do chamado no assunto e sinais de resposta ajudam a associar a thread; não associa remetente diferente ou thread ambígua automaticamente.
 
-A matriz abaixo descreve variáveis presentes em `.env.example`. Valores omitidos são opcionais. A interface também contém configurações persistidas no PostgreSQL; elas não são variáveis de ambiente.
+Campos são do tipo seleção, com nome/chave, rótulo, obrigatoriedade, opções, estado e encadeamento ao pai. Respostas ficam gravadas como snapshot por chamado; alterar opções não reescreve histórico. Respostas prontas podem ser editadas/ativadas e sugeridas por status, forma de atendimento e causa. Sugestão é texto editável, não envio automático.
 
-| Variável | Uso |
-|---|---|
-| `DATABASE_URL` | DSN PostgreSQL; exemplo usa socket Unix local. |
-| `APP_ENCRYPTION_KEY` | Chave Fernet para segredos cifrados pela aplicação. |
-| `BOOTSTRAP_ADMIN_USERNAME`, `BOOTSTRAP_ADMIN_NAME`, `ADMIN_PASSWORD` | Provisionamento da primeira conta quando ainda não há usuários. |
-| `TLS_CERT_PATH`, `TLS_KEY_PATH` | Caminhos alternativos para certificado e chave TLS. |
-| `PUBLIC_APP_URL` | Origem HTTPS para links públicos de aceite de propostas. |
-| `SESSION_COOKIE_SECURE` | Cookie seguro quando TLS termina em proxy confiável. |
-| `SESSION_COOKIE_GATEWAY_ALLOWED_ORIGIN`, `SESSION_COOKIE_GATEWAY_URL`, `SESSION_COOKIE_GATEWAY_BIND`, `SESSION_COOKIE_GATEWAY_PORT` | Origem e endpoint/bind/porta do gateway de sessão. |
-| `SYNAPSE_AUTO_BACKUP_KEY` | Chave opcional para compatibilidade com backups automáticos sem senha própria na interface. |
-| `SYNAPSE_AGENT_API_ENABLED`, `SYNAPSE_AGENT_API_BIND`, `SYNAPSE_AGENT_API_PORT`, `SYNAPSE_AGENT_API_TLS` | Ativação, bind, porta e TLS da API de agentes. |
-| `SYNAPSE_TELEMETRY_RETENTION_DAYS` | Retenção da telemetria; valores documentados no exemplo: 30, 60, 120, 365 ou 730 dias. |
-| `SYNAPSE_SECURITY_EVENT_RETENTION_DAYS` | Retenção de eventos de segurança; `0` desativa expurgo. |
-| `AGENT_API_LOG`, `SESSION_CONTROL_LOG` | Caminhos opcionais para logs privados. O log de sessão não deve conter tokens, cookies, corpos ou IPs. |
-| `SESSION_CONTROL_LOG_RETENTION_MONTHS` | Retenção dos logs de controle de sessão, em meses. |
-| `TICKET_ATTACHMENT_DIR` | Diretório persistente privado para anexos, fora do PostgreSQL. |
-| `TICKET_WORKER_LOG`, `BACKUP_WORKER_LOG` | Caminhos opcionais de logs dos workers declarados no exemplo; confirme suporte no launcher antes de depender deles. |
+Retenção de chamados oferece **6 meses, 1 ano, 3 anos, 5 anos e 10 anos**, desabilitada por padrão. Somente remove com política habilitada e criação/última atualização anteriores ao corte, em lotes e com remoção de registros dependentes. Visualizadores podem consultar conforme escopo, sem apagar.
 
-## Limites e integrações
+### CRM e propostas
 
-SMTP/IMAP, Telegram e links públicos exigem configuração própria. Financeiro inclui importação OFX e conciliação, mas não transmite pagamentos a bancos. NFS-e permanece rascunho/manual. Plugins locais não têm sandbox. Estado operacional de integrações depende da configuração de cada instalação.
+CRM contém Oportunidades e Propostas. Oportunidades mantém cliente/contato, título, valor, etapa, probabilidade, previsão e observações, com histórico comercial. Propostas usam editor, itens/serviços, valores/condições/validade, modelos reutilizáveis e revisões. Ações de criar/gerenciar dependem do módulo autorizado.
 
-## GitHub e contribuição
+Com `PUBLIC_APP_URL`, o link HTTPS permite consulta/aceite público com token; a resposta é persistida com aceite e dados. O CRM recebe o retorno comercial. Gerar link não equivale a enviar e-mail; aceite não gera fatura automaticamente. Não há cobrança financeira a partir da proposta.
 
-Antes de publicar, confira `.gitignore`, remova segredos, certificados, dados reais, logs e artefatos privados. Não inclua `.env`, backups, chaves ou dados de clientes. Preserve `LICENSE` integral. Para relatar vulnerabilidades, não publique segredos ou detalhes exploráveis em issues públicas; use um canal privado mantido pelo responsável do repositório.
+### Financeiro
+
+As sete abas são **Faturas e NFS-e**, **Contratos e cobranças**, **Entradas e saídas**, **Importar OFX**, **Reconciliação**, **Meios de pagamento** e **Relatórios financeiros**. Faturas tem subabas de cadastro, visualização e edição/remoção, com estados Rascunho, A emitir manualmente, Emitida, Paga, Cancelada. NFS-e é rascunho/manual, sem emissão fiscal automática.
+
+OFX 1.x/2.x é limitado a **10 MB/50.000 transações únicas**, FITID obrigatório, datas/valores validados e deduplicação. Reconciliação exige **valor exato ao centavo**, saldo restante e registro autorizado. Não ocorre baixa bancária nem cobrança automática. Conciliações precisam ser desfeitas antes de remover/cancelar registro ou diminuir fatura abaixo do conciliado. Lançamentos e meios de pagamento são manuais. Relatórios filtram cliente/período/estado para acompanhamento interno.
+
+### Relatórios e Minha empresa
+
+Relatórios fornece PDFs de clientes, máquinas, contratos, atividades, chamados e monitoração autorizados. Atividades do cliente são ordenadas por data e período. Saída usa título/empresa/logo, data-hora do servidor e páginas. **Minha Empresa** mantém dados cadastrais/endereço/contatos da prestadora e configuração dos PDFs; o admin é quem administra essas configurações.
+
+## 9. Monitoração e dashboards
+
+Abas: **Visão Geral de Clientes**, **Dashboards Personalizados**, **Painel Geral**, **Detalhes da Máquina**, **Dispositivos SNMP**, **Agentes, Chaves e SNMP**, **Relatórios de Monitoração** e **Agentes** quando há binários publicados. Conta dashboard_viewer vê somente as três primeiras. A gestão exige edição/admin.
+
+Visão Geral de Clientes apresenta saúde e inventário por cliente. Painel Geral mostra agentes/SNMP e causas atuais de WARN/CRIT. Detalhes da Máquina apresenta métricas, hardware, serviços/processos e eventos. Dispositivos SNMP mostra alvo/coletor, sistema/interfaces/OIDs e eventos.
+
+Dashboards Personalizados seleciona cliente, página Grade/Mapa, rotação de **10/15/30/60/120/300 s**, atualização de **15/30 s,1/2/5/10 min** ou desativada. O layout tem rascunho e lock por dashboard. Grade organiza itens descobertos em modelos/gráficos; Mapa usa imagem PNG/JPEG/WebP até **4 MB** e marcadores vinculados ao host/item. Editar posições/tamanhos/marcadores e **Salvar dashboard** torna permanente; descartar conserva o anterior. Exclusão exige confirmação.
+
+**Tela cheia** oculta barra lateral/controles/rodapé do aplicativo e usa área transparente de fundo. Proporções **16:9, 16:10, 21:9 ou Full** são armazenadas por página. Full ocupa a área disponível. Rotação só percorre páginas habilitadas e pode ser pausada. Escape/controle sai da tela cheia. A janela pode estar sujeita às permissões do navegador para tela cheia nativa.
+
+### Política do agente
+
+Agentes são **push**: iniciam conexão de saída ao servidor, sem listener/porta de entrada no cliente. Intervalos configuráveis da política: **1, 2, 3 ou 5 minutos**, padrão 60 s. Offline padrão: 300 s, ajustável em minutos. Limites padrão: CPU/RAM Warn/Crit **80/95%**, disco **80/90%**, TCP **5.000/15.000**. A política controla CPU, RAM, discos, TCP, rede, serviços, processos e itens/plugins habilitados.
+
+Serviços e discos descobertos permitem seleção e limites individuais. A conta do agente deve consultar serviços, logs e hardware com privilégios necessários. O cliente mantém buffer local cifrado de telemetria (`telemetry-spool/`) e envia ordem/sequência original ao reconectar. Não apague `.spool-key`: sem ele amostras pendentes são irrecuperáveis.
+
+Checks de API REST executam HTTP local conforme a configuração do agente. Não representam acesso do servidor à rede do cliente. Não há menu de checks DNS/TCP/TLS/HTTP/SSH de alvo; referências técnicas de ferramentas de monitoração não alteram esse conjunto.
+
+## 10. Agentes Go: instalação e operação
+
+Consulte [INSTALACAO_AGENTES.md](INSTALACAO_AGENTES.md) para os binários e plataformas. Oferece Linux amd64/arm64, Windows amd64/arm64, FreeBSD amd64/arm64, OpenBSD amd64 e macOS amd64/arm64. Binário estático não requer Go/Java/.NET/Node no cliente; scripts podem exigir shell/PowerShell/Python conforme seu conteúdo.
+
+1. Cadastre a máquina no servidor com modo agente, intervalo e coletor SNMP se necessário.
+2. Em **Monitoração → Agentes, Chaves e SNMP**, gere token único e copie-o. Ele expira e só pode ser usado na negociação autorizada.
+3. Copie binário compatível e instalador, e valide TLS/CA e relógio ±5 min.
+4. Instale como serviço privilegiado mínimo e acompanhe primeiro contato, política e telemetria.
+
+### Linux com SynapseAgent
+
+```bash
+sudo install -m 0755 ./synapse-agent-linux-amd64 /usr/local/bin/synapse-agent
+sudo mkdir -p /etc/synapse-agent
+sudo chmod 0700 /etc/synapse-agent
+sudo /usr/local/bin/synapse-agent enroll \
+  --server "https://SEU_SERVIDOR:8766" \
+  --token "SEU_TOKEN_UNICO" --interval 60 \
+  --config /etc/synapse-agent/config.json \
+  --ca-cert /etc/synapse-agent/server.crt
+sudo /usr/local/bin/synapse-agent install-service --config /etc/synapse-agent/config.json
+sudo /usr/local/bin/synapse-agent start-service --config /etc/synapse-agent/config.json
+sudo systemctl status SynapseAgent.service --no-pager
+sudo /usr/local/bin/synapse-agent status --config /etc/synapse-agent/config.json
+sudo journalctl -u SynapseAgent.service -n 100 --no-pager
+sudo /usr/local/bin/synapse-agent once --config /etc/synapse-agent/config.json
+```
+
+Omita `--ca-cert` quando usar CA pública já confiável. Para CA interna/autoassinada, use a CA/certificado aprovado. Validação TLS não deve ser desativada. O script interativo `synapse-agent/scripts/install_linux.sh` automatiza pareamento/instalação e pergunta URL, token e certificado. Os binários/distribuição ficam em `synapse-agent/dist/`; recompilar usa `make test` e `make build-all`, gerando manifesto com tamanho/SHA-256.
+
+### `check_policy_pending`: causa e resolução
+
+Siga [CHECK_POLICY_PENDING.md](CHECK_POLICY_PENDING.md). O estado indica que o agente ainda não confirmou o fingerprint da política assinada atual. Não é falha comprovada de um alvo. Resolva na ordem:
+
+1. Confirme cadastro, vínculo correto, modo agente e ausência de duplicidade.
+2. Confira último contato e estado online/offline; corrija rede/TLS se estiver antigo.
+3. Confira versão/plataforma no manifesto e compatibilidade.
+4. Aguarde nova telemetria autenticada e confira política/fingerprint aplicados.
+5. Verifique DNS/proxy/firewall, relógio e certificado; correção deve permitir saída, sem abrir entrada no cliente.
+6. Leia logs do agente e servidor sem compartilhar segredos. Compare política desejada versus habilitada.
+7. Se contato funciona e persiste, reinicie o serviço seguro e execute **uma** coleta `once`.
+8. Persistindo, solicite revisão administrativa e atualização oficial compatível.
+
+Resultado esperado: `check_policy_applied: true` e fingerprint correspondente à política atual. Não edite banco de produção para apagar o pendente. `once`/`status` não substituem confirmação autenticada no servidor. Serviço padrão: Linux `SynapseAgent.service`, Windows/FreeBSD/macOS `SynapseAgent`; rc.d OpenBSD documentado como `synapse_agent`.
+
+### SNMP, manutenção e atualização
+
+Um coletor pareado pode consultar SNMP v1/v2c/v3. Credenciais por host/alvo são cifradas e entregues ao coletor; salvar campo vazio preserva o valor existente. Máquina SNMP continua sendo host do cliente e não recebe agente/token nem executa plugin. Teste SNMP acompanha pedido até sucesso/falha/expiração confirmado.
+
+Janela de manutenção desativa envios, mantendo estados visíveis. Notificações de alerta têm regras por host/item/SNMP, IDs únicos de cinco dígitos, seleção de clientes/hosts/tags e escopos autorizados. **Imediato**, **quantidade (2–500)**, **tempo (5–3.600 s)** ou **ambos** agrupam; só a última notificação é mostrada, com primeira/última ocorrência e contagem. Apenas transições de estado geram nova notificação. Regras são editáveis, silenciáveis e excluíveis; dependências/flapping controlam supressão.
+
+Integração de chamados abre em WARN/CRIT permitido e fecha o correlacionado ao retorno OK, com regra global e regra de host/item habilitadas. **Solicitar atualização segura** requer agente conectado e release compatível; agente valida manifesto e integridade, substitui executável preservando chave/`config.json`. Cancelamento antes do contato é suportado. Revogar invalida chaves; revogar/renegociar gera nova identidade/token sem apagar histórico.
+
+## 11. Plugins e triagem antimalware
+
+Modelos prontos e novos scripts personalizados passam por revisão, confirmação explícita de ciência e triagem. Somente admin pode cadastrar/editar/habilitar/desabilitar/excluir catálogo; atribuir depende de edição/admin e escopo. Testar sintaxe e habilitar aplica regras e scanner; a entrega revalida antes de compor política.
+
+Plugins executam **localmente no host cliente, sem sandbox**, com identidade/privilégios do serviço do agente. Não há execução de scripts no servidor. Assinatura Ed25519, SHA-256, TLS e timeout reforçam integridade/controle, não isolamento. Um script pode acessar recursos permitidos ao usuário, alterar arquivos ou comprometer a máquina. O administrador precisa revisar origem/código, testar em ambiente controlado e limitar acesso.
+
+Regras heurísticas do Synapse e ocorrências ficam no banco. ClamAV opcional, quando instalado no servidor, examina arquivo temporário com timeout de 12 s; erro/indisponibilidade/infecção bloqueia entrega. O Synapse não instala/atualiza ClamAV. YARA/AMSI não são mecanismos integrados. Regras, eventos, SHA-256, fase, mecanismo e ocorrências permitem revisão; não há liberação automática. Ver [SEGURANCA_TRIAGEM_SCRIPTS.md](SEGURANCA_TRIAGEM_SCRIPTS.md).
+
+Descoberta mostra itens pendentes para aprovação/rejeição e órfãs/retidas com histórico. Desmarcar item/plugin remove da política; plugin atribuído deixa de ser enviado e arquivo gerenciado é removido no próximo contato. Veto local pode bloquear plugins remotos independentemente da política do servidor:
+
+```bash
+sudo /usr/local/bin/synapse-agent plugins mode --allow-remote=false
+```
+
+## 12. Logs, retenção e auditoria
+
+**Auditoria da aplicação** fica em `app.audit_logs`, com usuário, ação, entidade, detalhes, horário do servidor. Cobre operações de negócio, login/MFA, segurança e mudanças administrativas. A tela consulta até **5.000 registros** por consulta e exporta PDF. A política preserva **5 anos**; expurgo é explícito e registra `AUDIT_RETENTION_PURGE` transacionalmente. Não é limpeza de logs recentes.
+
+**Logs diagnósticos de sessão/API** são fontes técnicas separadas. `session_logging.py` escreve JSON privado com permissão 0600, apenas campos fixos e códigos seguros (evento/resultado/método/status/rota/reason/duração). Não registra cookie, token, corpo de requisição ou senha. A rotação de sessão é por **mês civil**, arquivo `.YYYY-MM.gz`, compactação gzip e retenção padrão **12 meses**. Variável de retenção aceita 1–120 meses. O log corrente é reiniciado no novo mês; não apagar por simples tamanho.
+
+A API de agentes registra eventos diagnósticos no caminho `AGENT_API_LOG` e o launcher supervisiona reinício com backoff de 5 s. A aplicação e os workers mantêm seus próprios logs; a rotação de diagnóstico de sessão não implica rotacionar todo arquivo da instalação. O launcher protege/cria logs privados, mas não impõe a mesma rotação mensal a todos.
+
+**Eventos de segurança do host** pertencem ao SO e ferramentas nele instaladas. A telemetria de segurança pode mostrar eventos/alertas e reconhecimentos de administradores, com retenção padrão **90 dias**. Não confunda eventos do host com auditoria de negócio ou log diagnóstico da API. A retenção da telemetria/eventos é configurável e independente da auditoria de cinco anos.
+
+## 13. Backup, restauração e manutenção
+
+`postgres_backup.py` produz dump PostgreSQL **custom** com `pg_dump --format=custom --no-owner --no-privileges`, somente schemas Synapse, e cifra o conteúdo. Inclui `app` e `telemetry`. Arquivo criptografado não é SQL aberto nem restauração seletiva. Senha de backup deve ser guardada fora do servidor; chave Fernet não substitui senha dedicada.
+
+Na tela **Backup e Restauração**, defina senha, armazenamento e limite, crie o backup, habilite programação/frequência/retenção e acompanhe última/próxima execução e espaço da pasta. `backup_worker.py` executa automação e retenção; a unidade systemd dedicada pode executá-lo separadamente. A chave opcional `SYNAPSE_AUTO_BACKUP_KEY` permite automação sem senha salva na interface. Teste a leitura e restauração em instalação separada.
+
+Restauração pela aplicação exige **manutenção habilitada**, arquivo `.enc` e senha original. O fluxo usa `pg_restore --exit-on-error --single-transaction --clean --if-exists`, substitui os dados e exige confirmação do administrador. Não restaurar em banco de produção durante ensaio. **Recriar banco** exige digitar `RECRIAR` e é destrutivo; não é operação rotineira de reparo.
+
+Backups guardam configurações/segredos cifrados. Sem a senha e chave corretas não há recuperação. A fila do agente e `config.json` são separados do backup do banco: proteja os arquivos do cliente e não os apague em manutenção. O conteúdo da fila e chaves privadas não devem ser compartilhados em suporte.
+
+## 14. Limites e responsabilidades operacionais
+
+- Anexos: 20 MiB/arquivo, 50 MiB/lote, 10 arquivos; API REST/recebimento de e-mail tem limites próprios, incluindo 16 MiB/IMAP.
+- OFX: 10 MB e 50.000 transações únicas; e-mail: 100 mensagens por ciclo/8.000 caracteres de corpo.
+- Gráfico personalizado: largura 2–12 colunas, altura 1–6 linhas; imagem de dashboard até 4 MiB; assinatura até 4 MiB e formatos raster.
+- Edição: lock de 1–15 minutos; ociosidade da conta: 5–35 minutos, exceto dashboard_viewer configurado para não expirar.
+- Telemetria: 30/60/120/365/730 dias; eventos de segurança: padrão 90 dias; auditoria: cinco anos.
+- CRM/financeiro não emitem NFS-e nem movimentam dinheiro; relógio/SLA usam tempo corrido do servidor. Uma duração contratual com horário comercial não gera prazo automático.
+- A aplicação depende de PostgreSQL, worker/servidor, credenciais e rede disponíveis. O site institucional estático não é backend de negócio nem rastreia visitantes da aplicação.
+
+Não anuncie integração bancária automática, sandbox de plugins ou checks de alvo removidos. Referências de ferramentas conhecidas de painéis/monitoração são apenas contexto técnico; não representam serviços obrigatórios para executar esta distribuição.
+
+## 15. Licença e distribuição
+
+O projeto é **GNU Affero General Public License v3.0 (AGPL-3.0)**. Consulte [`LICENSE`](../LICENSE), [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md) e documentos em `THIRD_PARTY_LICENSES/`. A tela Licenças e `licensing.py` expõem a licença e link do repositório público.
+
+Disponibilizar uma versão modificada para interação remota em rede exige cumprir a seção 13 da AGPL, incluindo oferecer acesso ao código-fonte correspondente. Licença livre não elimina obrigações de proteção de dados, autorização, segurança e responsabilidade operacional. Alterações de distribuição devem preservar avisos e licenças aplicáveis.

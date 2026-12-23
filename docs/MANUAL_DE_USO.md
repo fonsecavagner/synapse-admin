@@ -1,187 +1,245 @@
-> **Backend de banco de dados:** somente PostgreSQL é suportado. Configure uma instância/schema PostgreSQL isolado para testes; não use o banco de produção.
+# Manual de uso do Synapse Admin
 
-# Manual de Uso do Synapse Admin
+## Objetivo e navegação
 
-Este manual explica a operação diária de cada módulo do **Synapse Admin**, os controles de permissão por perfil e como os dados circulam entre as áreas do sistema.
+O Synapse Admin reúne clientes, máquinas, acessos, atendimento, monitoração, CRM, propostas e acompanhamento financeiro. A barra lateral mostra **Clientes**, **Máquinas**, **Acessos**, **Chamados**, **Monitoração**, **CRM**, **Financeiro**, **Relatórios**, **Minha Empresa** e os grupos de **Configurações** liberados para a conta.
 
----
+Clientes abre uma lista de cartões. Máquinas e Acessos mantêm rotas internas de cadastro/edição; **Cadastrar** e **Editar** abrem os formulários da própria lista e **Cancelar**/salvar retorna aos cartões. Configurações é expansível e exibe os submenus conforme a permissão.
 
-## 1. Acesso, MFA, sessões e navegação
+Todos os horários exibidos são do **servidor**, com seu fuso configurado. Datas contratuais são apresentadas como datas. A hora do navegador e a coleta original do cliente não deslocam os horários do atendimento.
 
-### 1.1 Perfis de usuário
+## Visão geral
 
-| Perfil | Escopo de atuação | Restrições |
-|---|---|---|
-| **Administrador** | Acesso total a cadastros, credenciais, usuários, certificados, auditoria, manutenção, backup/restauração e recriação do banco. | Nunca sofre restrição por escopo de clientes. Não pode excluir a própria conta nem o último administrador ativo. |
-| **Usuário (`operator`)** | Atua nos módulos liberados na matriz (**Sem acesso**, **Visualizar** ou **Criar/editar**). Pode receber permissões especiais (revelar senhas, excluir clientes/máquinas, registrar atividade via chamado, administrar chamados e receber alertas de pagamento) e escopo restrito a clientes selecionados. | Sem acesso a configurações administrativas do sistema nem gestão de contas. |
-| **Visualizador de painéis** | Acesso somente à **Visão Geral de Clientes**, aos **Dashboards Personalizados** e ao **Painel Geral**, respeitando o escopo de clientes quando restrito. | Não acessa cadastros, detalhes de máquinas, dispositivos SNMP, agentes, relatórios ou configurações; não altera dashboards. A opção **Não deslogar por ociosidade** vem marcada por padrão e pode ser desativada na conta. |
+A entrada padrão dos operadores é **Visão Geral**. Ela mostra indicadores dos registros autorizados, atalhos e alertas de permissão para conferir novos clientes, máquinas e acessos. Abra a Visão Geral ao iniciar a jornada, consulte os alertas no topo da barra lateral e escolha o trabalho seguinte.
 
-### 1.2 Autenticação, sessões e alertas
+O perfil **admin** tem acesso integral. Operadores usam os módulos atribuídos na ficha de usuário. Uma conta marcada como **dashboard_viewer** vê somente Monitoração/painéis e não participa da atribuição de chamados. A aplicação verifica a permissão novamente no servidor; alterar um botão no navegador não concede acesso.
 
-Todas as contas exigem autenticação em dois fatores (**MFA TOTP**) no primeiro login, com cadastro via QR Code ou chave manual. Somente o administrador pode registrar exceção individual de MFA na edição da conta. Após 10 falhas de login em 15 minutos, o sistema aplica espera progressiva de até 15 minutos.
+## Clientes
 
-Usuários comuns têm limite próprio de ociosidade (`5`, `10`, `15`, `20`, `25`, `30` ou `35` minutos). O **Visualizador de painéis** pode ignorar esse limite com **Não deslogar por ociosidade**; por padrão, a opção fica marcada, mantendo o comportamento anterior. Se desmarcada, aplica-se o tempo limite da conta. MFA, logout, desativação e revogação administrativa continuam ativos. Ao selecionar uma página no menu lateral, os grupos expandidos se recolhem.
+### Lista e ficha
 
-O **sino de alertas** no canto superior direito exibe o contador de avisos pendentes filtrados pelas permissões e pelo escopo de clientes do usuário logado. Ele concentra lembretes financeiros (faturas em 7 dias e contratos em 30 dias), abertura e respostas de chamados, novos cadastros, alertas de monitoramento e avisos administrativos (inconsistências de banco e cota de 90% da pasta de backup).
+Use **Filtrar por cliente** na lista. Os cartões mostram o nome de exibição: empresa, quando preenchida, ou contato na falta dela. Exibem também atendimento e SLA. **Visualizar** abre a ficha; **Voltar aos clientes** retorna.
 
-### 1.3 Proteção contra edição dupla (locks globais)
+A ficha mostra empresa, contato, e-mail principal, telefone, documento, contrato, vencimento, cliente de contrato, atendimento, SLA, dia mensal da fatura, e-mails adicionais e domínios para triagem. **Visualizar dados para emissão de notas** revela razão social, CPF/CNPJ fiscal, e-mail fiscal, inscrição municipal, código do serviço e instruções. **Visualizar observações** exibe até 5.000 caracteres.
 
+### Cadastrar ou editar cliente
 
----
+Clique em **Cadastrar cliente** no topo da lista ou **Editar** no cartão. Somente uma sessão edita o registro; o formulário exige o bloqueio de edição e pode ser cancelado antes de salvar.
 
-## 2. Visão Geral
+Preencha **Nome do contato**, **Empresa**, **E-mail principal**, **Telefone**, **Tipo de documento** e **Número do CPF/CNPJ**. CPF/CNPJ é validado pelos dígitos verificadores e salvo sem pontuação. A tabela de **E-mails adicionais** contém **Descrição** e **E-mail**, por exemplo Financeiro, Técnico ou Gerência.
 
-A tela **Visão Geral** apresenta apenas estatísticas agregadas, sem expor nomes de clientes ou equipamentos individuais. Ela mostra o total de clientes, a distribuição anônima de máquinas por cliente, o resumo de sistemas operacionais e duas seções separadas para **serviços cadastrados** e **acessos cadastrados**. Quando a conta possui restrição por clientes selecionados, os números refletem apenas os clientes autorizados.
+Em **Domínios do cliente para triagem automática de chamados**, separe por linhas, vírgulas ou ponto e vírgulas. Domínios compartilhados entre clientes não permitem escolher um cliente por palpite; a associação incerta fica para revisão.
 
----
+Em **Preferências de aviso ao cliente sobre chamados**, selecione E-mail e/ou Telegram e informe o **ID numérico do chat Telegram do cliente**, individual ou grupo autorizado. A preferência define o canal, não força todos os avisos a serem enviados ao cliente.
 
-## 3. Clientes (`Clientes → Cadastrar/Editar` e `Visualizar`)
+Em **Contrato, SLA e cobrança**, escolha **Tipo de contrato** (Mensal, Anual, Por demanda, Prazo determinado, Outro), informe **Vencimento do contrato** como DD/MM/AAAA, **Valor mensal**, **SLA**, **Tipo de atendimento** (VIP, NORMAL, AVULSO), **Cliente de contrato**, **Tipo de pagamento** e **Dia fixo mensal de vencimento da fatura** (1 a 31 ou não configurado). O vencimento fornece alertas de emissão; não gera nota fiscal nem cobrança bancária.
 
-Em **Clientes → Cadastrar/Editar**, clique no botão superior para abrir um novo cadastro ou em **Editar** em um registro existente. O sistema valida os dígitos verificadores de **CPF** e **CNPJ** (inclusive CNPJ alfanumérico) e armazena datas de vencimento (`DD/MM/AAAA`) e valores padronizados.
+Em **Dados para notas fiscais**, preencha nome/razão social, CPF/CNPJ, e-mail, inscrição municipal, código de serviço e instruções. Em **Observações**, registre dados operacionais. Esses campos abastecem a conferência e os rascunhos do Financeiro, sem transmissão a órgãos fiscais.
 
-Cadastre quantos **e-mails adicionais** forem necessários com rótulo de finalidade (como *Financeiro*, *Técnico* ou *Gerência*), pois eles alimentam o envio de propostas e os avisos de chamados. Preencha também os **domínios do cliente** (até 50 domínios separados por vírgula ou espaço) para habilitar a triagem automática de chamados recebidos por IMAP.
+A exclusão exige `can_delete_clients` para operador; admin também pode excluir. Marque a confirmação permanente. **Excluir cliente** remove também máquinas e acessos vinculados. O histórico de chamados pode conservar a referência ao cliente sem referência cadastral.
 
-Na mesma ficha ficam o tipo e vencimento do contrato, SLA, mensalidade, forma de pagamento preferida, **dia fixo mensal de vencimento da fatura** (1 a 31; meses mais curtos usam o último dia do mês), **dados fiscais para NFS-e**, preferências de notificação (e-mail e/ou Chat ID numérico do Telegram) e observações de até 5.000 caracteres.
+## Máquinas
 
-Em **Clientes → Visualizar**, a equipe consulta os dados sem risco de alteração e conta com botões próprios para abrir os campos de emissão de notas e observações.
+### Lista e detalhes
 
----
+**Máquinas** abre os cartões. Filtre por empresa e escolha 25, 50 ou 100 máquinas por página. **Visualizar** abre a ficha; **Voltar às máquinas** retorna. Cada máquina recebe um **ID sequencial por cliente**, como ID0001, diferente do IP.
 
-## 4. Máquinas e Acessos (`Máquinas` e `Acessos`)
+A ficha apresenta nome, hostname, tipo, sistema operacional, IP, série, serviços e observações. Virtualizadores mostram plataforma e VMs vinculadas; VMs mostram o virtualizador. A ficha relaciona atividades com data, início, fim e descrição.
 
-### 4.1 Máquinas
+### Cadastro, virtualização e monitoração
 
-Cada equipamento cadastrado em **Máquinas → Cadastrar/Editar** recebe automaticamente um identificador único por cliente de `ID0001` a `ID9999`. Use **Máquinas → Visualizar** para consultar o inventário. O campo de endereço aceita somente IPv4 ou IPv6 válidos em formato canônico (rejeita hostnames e CIDR). As listas são paginadas em 25, 50 ou 100 registros por página.
+Use **Cadastrar máquina** ou **Cadastrar**. A edição fica em **Editar máquina e atividades**, dentro dos painéis expansíveis. Cadastre primeiro o cliente.
 
-Para máquinas do tipo **Servidor**, o campo **Classificação de virtualização** permite definir **Virtualizador** (escolhendo Hyper-V, ProxMoX, VMWare, Xen, VirtuaBox, KVM ou Nutanix e associando VMs do mesmo cliente) ou **VM** (indicando qual virtualizador do cliente a hospeda). Na própria ficha da máquina, defina se ela ficará **Não monitorada**, **Monitorada via Agente Synapse (Go)** (com opção de atuar também como **Agente Coletor SNMP**) ou **Monitorada via SNMP (via Agente Coletor)**.
+Selecione **Empresa / cliente**, **Tipo** (Servidor, Desktop, Notebook, Firewall, Roteador, NAS/Storage, Máquina virtual, Outro), e informe **Nome/apelido da máquina**, **Hostname**, **Sistema operacional / versão**, **Endereço IP** IPv4/IPv6, **Número de série**, **Serviços instalados**, **Observações** e **Tags de classificação** separadas por vírgula. Hostname/CIDR não são aceitos no campo IP.
 
-Cada máquina mantém um histórico próprio de **atividades técnicas** com data, hora de início, hora de fim e descrição de até 1.000 caracteres. Várias atividades podem ser registradas no mesmo dia; administradores podem corrigir atividades já lançadas com registro de valor anterior e novo na auditoria.
+Em máquinas tipo Servidor, **Classificação de virtualização** aceita Nenhuma, Virtualizador ou VM. Um Virtualizador recebe plataforma e VMs já classificadas como VM do mesmo cliente. Uma VM exige um virtualizador existente desse cliente. Confira o vínculo ao alterar cliente, tipo ou classificação.
 
-### 4.2 Acessos
+Em **Monitoramento da máquina**, escolha o modo de coleta. Para agente, configure **Intervalo do agente** e **Este agente também atua como coletor SNMP**. Ao salvar, o token inicial aparece; copie-o e gerencie-o novamente em Agentes, Chaves e SNMP.
 
-O cadastro em **Acessos → Cadastrar/Editar** é exclusivo de administradores: selecione primeiro o cliente, depois a máquina associada e preencha sistema/serviço, endereço/URL, usuário, senha e observações. As senhas são cifradas com Fernet antes da gravação.
+Para SNMP, escolha um coletor ativo do mesmo cliente, versão e perfis MIB opcionais. O alvo continua sendo máquina/host do cliente, mas não instala agente nem recebe token próprio. Informe IP/host SNMP (vazio usa o IP da máquina), porta UDP, community para v1/v2c, ou usuário/segurança/protocolos/senhas para v3. As credenciais são cifradas e entregues ao coletor.
 
-Em **Acessos → Visualizar**, as credenciais aparecem agrupadas como sub-itens de cada máquina, com a senha oculta em asteriscos. Administradores e usuários autorizados clicam em **Mostrar senha** para revelar o valor sob demanda; o clique gera evento na auditoria sem registrar o texto da senha.
+A exclusão de máquina exige `can_delete_machines` para operador ou perfil admin, confirmação e respeita os vínculos ativos. As atividades da máquina usam data, início, fim, descrição, forma de atendimento, causa e resultado; edite-as pela página de edição da máquina.
 
----
+## Acessos
 
-## 5. Relatórios (`Relatórios`)
+**Acessos** lista credenciais agrupadas por cliente e máquina, com filtro de empresa e 25, 50 ou 100 itens por página. **Visualizar** mostra serviço, usuário, URL/endereço e observações. **Voltar aos acessos** retorna à lista.
 
-O módulo gera PDFs padronizados em **A4 (paisagem)** para download. Na seção **Personalização do relatório**, salve o título padrão, o nome da empresa e um logo opcional (PNG ou JPEG até 2 MB). Essa identidade visual é reutilizada nas propostas comerciais e nos relatórios de monitoração.
+**Cadastrar acesso** pede **Cliente**, depois **Máquina** do cliente selecionado. Informe **Sistema / serviço**, **Usuário / login**, **Senha**, **URL / endereço de acesso** e **Observações**. Sistema/serviço e senha são obrigatórios. Salve com **Salvar acesso criptografado**. **Editar** no cartão permite atualizar a credencial sem trocar seu vínculo com a máquina.
 
-Os **relatórios gerais** cobrem resumo executivo, estatísticas da Visão Geral com gráficos, inventário de máquinas (com inclusão opcional de atividades por período), contratos e projeção anual de mensalidades (calculada até o vencimento de cada contrato, ou até 31/12 do ano corrente quando sem vencimento, com pro-rata diário).
+**Mostrar senha** só é exibido para contas autorizadas por `can_view_access_passwords`. A revelação registra auditoria e revalida o escopo do cliente. **Ocultar senha** retira a visualização. Uma conta de consulta continua vendo os metadados, não a senha. Nunca compartilhe a senha em chamados ou capturas de tela.
 
-Os **relatórios individuais por cliente** abrangem contrato e valores, todas as máquinas ou máquinas escolhidas, estatísticas com gráficos de SO/serviços e relatório exclusivo de atividades por período. Quem tem permissão para ver acessos pode incluí-los junto às máquinas (sistema, usuário, URL e observações); senhas nunca são consultadas nem impressas no PDF. Exportações acima de 5.000 máquinas são bloqueadas para impedir PDFs parciais.
+## Chamados
 
----
+### Fila, filtros e novo chamado
 
-## 6. CRM e Propostas Comerciais (`CRM → CRM` e `CRM → Propostas`)
+**Chamados** reúne chamados manuais e importados. **Aguardando atendimento** agrega Novo e Em triagem. Use **Buscar chamado**, **Categorias**, **Status**, **Prioridade** e **Responsável**. A busca considera título, descrição, cliente, empresa, máquina, solicitante e e-mail. A fila mostra 100 itens por página; **Excluídos** mostra registros arquivados, não uma fila ativa.
 
-O **CRM** gerencia o pipeline comercial nas etapas **Novo**, **Qualificação**, **Proposta**, **Negociação**, **Ganho** e **Perdido** (etapa Perdido exige motivo). Leads podem ser criados antes do cadastro do cliente e vinculados depois sem alterar o cadastro de clientes. Cada oportunidade registra responsável, origem, probabilidade, previsão ponderada, valor estimado e agenda de atividades comerciais. Valores do CRM são comerciais e não geram lançamentos financeiros.
+Estados: **Novo**, **Em triagem**, **Em andamento**, **Aguardando cliente**, **Resolvido**, **Fechado** e **Cancelado**. Prioridades: Baixa, Normal, Alta e Urgente. Novo chamado pede cliente, máquina opcional, nome/e-mail do solicitante, título, descrição, prioridade, responsável e campos personalizados. Máquinas e responsáveis são filtrados pelo acesso e elegibilidade.
 
-Em **Propostas**, toda proposta pertence a um cliente já cadastrado e pode ser de **Serviço Pontual** (valor único) ou **Serviço Recorrente** (mensalidade, prazo de 1 a 120 meses e horas incluídas opcionais), com aritmética exata em centavos. Qualquer proposta enviada ou aceita pode ser usada como modelo para um novo rascunho independente sem alterar o original, com campo de objetivo/resumo de até 2.000 caracteres.
+### Atendimento, triagem e mesclagem
 
-O PDF sai em **A4 vertical (retrato)** por padrão (com opção de paisagem) e cada edição gera uma **revisão imutável** com hash SHA-256. O envio usa a conta SMTP cadastrada e só aceita e-mails do cliente. Quando `PUBLIC_APP_URL` está configurado no `.env`, a proposta pode acompanhar um **link público de aceite de uso único**: abrir ou recarregar a página não consome o token; o aceite só é registrado após o preenchimento de nome, cargo/função, e-mail e confirmação explícita do signatário. Novas revisões ou reenvios invalidam links anteriores não utilizados.
+No detalhe, altere os campos permitidos e salve; o histórico conserva os eventos. **Triagem: associar cliente e máquina** corrige a associação para um cliente autorizado. Não escolha cliente apenas por semelhança de nome. **Mesclar** aponta a origem ao chamado de destino; acompanhe posteriormente o atendimento de destino.
 
----
+**Registrar atividade** vincula uma atividade da máquina ao chamado. Além da edição de chamados, exige `can_log_ticket_activity` para operador. A descrição da atividade, duração, forma de atendimento, causa e resultado alimentam a linha do tempo e os relatórios.
 
-## 7. Financeiro (`Financeiro`)
+Comentários internos não são enviados ao solicitante. Uma resposta externa é uma ação explícita de envio; abrir, editar ou comentar não publica uma resposta. Avisos automáticos ao cliente seguem os canais preferidos e os eventos configurados.
 
-Acessível nos níveis **Sem acesso**, **Somente visualização** e **Acesso completo**, o módulo organiza a gestão financeira em sete abas:
+### Anexos, histórico e respostas
 
-| Aba | Função operacional |
-|---|---|
-| **Faturas e NFS-e** | Dividida em *Cadastrar nova fatura/NFS-e*, *Visualizar cadastradas* e *Editar/remover cadastradas*. Prioriza automaticamente os dados fiscais do cliente e cifra dados sensíveis de cobrança (link, código de barras, chave PIX). Opera como rascunho e acompanhamento manual; faturas conciliadas exigem desfazer a conciliação antes da remoção. |
-| **Contratos e cobranças** | Acompanhamento dos contratos ativos com valores de mensalidade ocultos por padrão até o clique explícito de revelação. |
-| **Entradas e saídas** | Lançamento manual de receitas e despesas com categoria e forma de pagamento. |
-| **Importar OFX** | Leitura de extratos `.ofx` (até 10 MB) com revisão prévia e bloqueio de duplicatas por `FITID` + hash da conta. |
-| **Reconciliação** | Vínculo um-para-um entre transação OFX e fatura em aberto (valor exato) ou lançamento manual equivalente, evitando dupla contagem no caixa. Permite desfazer vínculos com auditoria. |
-| **Meios de pagamento** | Cadastro, ativação, desativação e remoção de formas de pagamento (Boleto, PIX, Transferência, Cartão, Débito automático etc.) sem afetar registros históricos. |
-| **Relatórios financeiros** | Geração de PDF financeiro iniciando no mês-calendário anterior completo (1º ao último dia), com período personalizável. |
+**Anexar arquivos ao chamado** armazena arquivos fora do banco de dados. Os limites da aplicação são **20 MiB por arquivo**, **50 MiB por lote** e **10 arquivos**. Abra/baixe os anexos autorizados pelo diálogo. Não inclua segredos desnecessários.
 
----
+A **linha do tempo** reúne criação, mudanças de estado, atribuições, atividades, anexos e marcos do atendimento. Filtre por tipo de evento e consulte duração do trabalho. Chamados Resolvidos/Fechados são somente leitura: reabra antes de editar.
 
-## 8. Chamados (`Chamados`)
+Em **Campos e respostas dos Chamados**, o admin cadastra textos reutilizáveis, modelos ativos/inativos e **Padrões de sugestão manual** por status, forma de atendimento e causa. No atendimento, a resposta preenche o editor como sugestão; revise antes de enviar. Ela não envia uma mensagem sozinha.
 
-Chamados podem ser abertos manualmente ou recebidos automaticamente pelo worker IMAP (`ticket_worker.py`) configurado em **Configurações → Chamados por Email**. O intervalo automático pode ser definido em **2, 5, 10, 15 ou 20 minutos**; o worker relê a configuração a cada ciclo. A sincronização manual continua disponível. Depois que as mensagens forem persistidas, o sistema marca cada mensagem como lida e a move para **Chamados Processados**, criando a pasta se necessário. Se o servidor não suportar `MOVE`, usa cópia e remoção por UID quando suportado; sem `UIDPLUS`, não executa expurgo global e a mensagem pode permanecer na origem para evitar apagar mensagens alheias.
+### SLA, arquivamento e reabertura
 
-Na chegada do e-mail, o sistema executa **triagem automática por domínio**: quando o domínio do remetente corresponde a exatamente um cliente, o vínculo é criado automaticamente; sem correspondência o chamado fica **Sem categorização**, e com mais de um cliente usando o mesmo domínio fica **Ambígua**. Respostas subsequentes na mesma conversa (cabeçalhos `In-Reply-To` ou `References` da mesma caixa IMAP) são anexadas como **comentário** no chamado existente; se o chamado já estiver Resolvido, Fechado, Cancelado ou Arquivado, a resposta é anexada sem reabrir o estado automaticamente.
+O SLA contratual é texto. Se houver duração numérica explícita em minutos, horas ou dias, a aplicação calcula vencimento a partir da criação no relógio do servidor. Não existe calendário de horário comercial. Textos 24x7 ou com **úteis** não geram prazo numérico. O vencimento não muda automaticamente o status.
 
-Dentro do chamado existem três registros distintos para manter clareza nos relatórios:
-- **Comentário:** anotação interna de andamento (não notifica o cliente automaticamente).
-- **Atividade do chamado:** registro com data, hora início, hora fim e descrição (até 1.000 caracteres).
-- **Registrar atividade na máquina:** ação explícita (para quem possui a permissão especial) que grava o serviço executado na ficha da máquina e oferece opção (desmarcada por padrão) de avisar o cliente por e-mail cadastrado e/ou Telegram.
+**Limpar marcação de SLA** registra a limpeza da indicação aplicável. **Arquivar** remove o chamado da fila com confirmação e autor/instante; **Desarquivar** retorna-o. Arquivar preserva anexos e histórico. **Excluir** é diferente e exige `can_delete_tickets` para operador ou perfil admin; remove também os registros dependentes do chamado.
 
-Ao editar status, prioridade ou responsável, ou registrar uma atividade, pode-se marcar **Responder ao cliente**. A opção só aparece quando o chamado tem e-mail válido do solicitante, o SMTP está habilitado e o remetente SMTP corresponde à conta configurada no IMAP. A resposta é enviada após a gravação; uma falha de envio não desfaz a alteração ou atividade salva. Na fila, o filtro **Status** aceita vários estados ao mesmo tempo; sem seleção, exibe todos.
+A reabertura de chamado resolvido/fechado é **exclusiva de administradores**. O diálogo registra o motivo e as alterações. Operadores não podem contornar essa regra por outra rota.
 
-Administradores podem manter regras de classificação automática por endereço/domínio, assunto ou corpo em **Configurações → Chamados por Email**. Cada regra pode ser removida individualmente pelo botão **Remover regra salva**, inclusive se o cliente associado tiver sido removido; a remoção exige confirmação.
+## Monitoração
 
-Abertura, movimentação da equipe, resolução, fechamento e cancelamento notificam os canais internos configurados (Telegram e/ou e-mail). Alterações isoladas de prioridade/status e triagem não geram notificações. Ao atribuir um responsável, ele recebe aviso no e-mail e/ou no Chat ID Telegram salvo em sua conta. Administradores podem editar todos os campos do chamado (gravando valor anterior e novo na auditoria e no histórico) e corrigir estados terminais mediante justificativa obrigatória. Usuários com permissão de administração de chamados podem arquivar, restaurar ou excluir chamados.
+As abas dependem do perfil: **Visão Geral de Clientes**, **Dashboards Personalizados**, **Painel Geral**, **Detalhes da Máquina**, **Dispositivos SNMP**, **Agentes, Chaves e SNMP**, **Relatórios de Monitoração** e **Agentes**, quando há releases publicados. A gestão de agentes exige edição ou admin; o perfil de painéis vê somente as três primeiras.
 
----
+### Visão Geral de Clientes
 
-## 9. Monitoramento (`Monitoramento`)
+Escolha cliente e aba **visão geral, hardware ou serviços**. Consulte estado, métricas, inventário, discos, rede, serviços e processos. **Tela cheia** amplia o painel. O formato **16:9, 16:10, 21:9 ou Full** é salvo para a visão escolhida. Full usa a largura/altura disponíveis, sem resolução fixa.
 
-Todos os painéis de monitoramento atualizam automaticamente a cada **1 minuto por padrão**, com caixa de seleção independente para mudar o intervalo ou pausar. O módulo reúne abas conforme as permissões da conta:
+### Dashboards Personalizados
 
-### 9.1 Visão Geral de Clientes
+Selecione **Cliente do Dashboard** e a página **Grade** ou **Mapa**. Grade usa gráficos; Mapa usa planta/topologia e marcadores de itens monitorados. Os dados vêm dos agentes e da coleta SNMP autorizada.
 
-A aba **Visão Geral de Clientes** fica antes de **Dashboards Personalizados**. Ela abre o dashboard de visão geral que já existia para os clientes e aparece com esse nome na navegação de monitoração. Se houver mais de um cliente no escopo, use os filtros disponíveis para selecionar o cliente.
+Ative **Visualização rotativa** e **Tempo de rotação**: 10, 15, 30, 60, 120 ou 300 segundos. Percorre páginas habilitadas; sem páginas habilitadas usa as existentes. **Atualização automática** aceita desativada, 15 s, 30 s, 1 min, 2 min, 5 min e 10 min. A edição pausa a atualização automática.
 
-### 9.2 Dashboards Personalizados
+**Painel em tela cheia** oculta a barra lateral, controles do Streamlit e rodapé da aplicação, mantendo transparente a área de fundo. Selecione formato 16:9, 16:10, 21:9 ou Full. Use **Sair da tela cheia** ou Escape. A proporção é salva por página. Na rotação, **Pausar Rotação** mantém o painel atual.
 
-Cada cliente pode ter múltiplas páginas em dois tipos de layout: **Grade** (grade interativa de 12 colunas com arrastar/soltar, redimensionamento e botão *Auto-organizar*) e **Mapa** (planta/topologia PNG, JPEG ou WebP até 4 MB com marcadores arrastáveis coloridos pelo status real).
+Para criar página, preencha **Nome da página**, **Tipo de página**, **Incluir na rotação** e **Tempo padrão**. **Ativar edição do layout e itens** trabalha com rascunho e bloqueio por dashboard. Em **Configurações da página**, altere nome, ordem, rotação e use **Guardar configurações no rascunho**.
 
-O construtor universal de widgets da **Grade** é alimentado automaticamente por tudo o que os agentes coletaram nas máquinas (CPU, RAM, partições, serviços, processos, tráfego de rede, conexões TCP, os 77 checks `Synapse:` e suas métricas `perfdata`, varredura SNMP padrão e OIDs/tabelas SNMP personalizadas). Qualquer item pode ser exibido como **Gauge** (SVG centralizado), **Linear** (eixo temporal no horário real do sistema), **Barras**, **Semáforo** ou **KPI numérico**.
+Em Grade, **Adicionar qualquer item monitorado como gráfico** busca métricas, discos, serviços, processos, interfaces, plugins e OIDs já coletados. Também aceita entrada manual antes da primeira coleta. Defina título, gráfico, largura (2 a 12), altura (1 a 6) e limites Warn/Crit opcionais. **Adicionar painel pronto (modelos rápidos)** usa visualização, máquina e janela histórica em um seletor.
 
-Para salas de operação (telão NOC), ative **Visualização rotativa** com tempo de troca configurável e utilize os botões **Tela cheia** (para rotação ou painel ativo) ou **Painel em tela cheia** (para uma página específica). A barra superior mostra, nesta ordem, **Synapse Admin**, cliente, painel, proporção, intervalo de atualização, controle de rotação e saída. O intervalo exibe somente o tempo configurado, sem relógio da última atualização.
+Em Mapa, **Imagem de fundo** aceita PNG, JPEG ou WebP até 4 MB. Em **Adicionar ou remover serviços monitorados**, escolha host, item e título. Arraste os marcadores e remova os desnecessários. A grade permite ajustar posições/tamanhos. Use **Salvar dashboard** para aplicar a cópia temporária; **Descartar alterações** conserva o painel anterior. **Excluir dashboard** exige confirmação permanente.
 
-### 9.3 Painel Geral e Detalhes da Máquina
+### Painel Geral e detalhes
 
-O **Painel Geral** mostra cartões de saúde (`OK`, `WARN`, `CRIT`, `OFFLINE`) dos hosts monitorados do cliente, incluindo máquinas por agente e dispositivos SNMP. É possível escolher até três itens monitorados para aparecer em cada cartão; as preferências são mantidas no banco mesmo após mudanças nas regras do agente.
+**Painel Geral** mostra agentes e alvos SNMP autorizados, estados, causas de WARN/CRIT, cliente, página e período. Ajuste itens do cartão, semáforos e limites. A ausência de nova coleta mantém os últimos dados até o prazo de offline; não significa que o host foi consultado agora.
 
-Em **Detalhes da Máquina**, os cartões de Uptime, Load, RAM, Rede RX/TX (com autoescala KB/s → MB/s → GB/s → TB/s) e Conexões TCP ajustam-se automaticamente ao conteúdo. O operador escolhe qual partição representa o **Disco crítico** da máquina (também persistido no banco) e navega por seis sub-abas: **Serviços**, **Processos** (nomes reais atualizados), **Atualizações, Segurança e Plugins**, **Conexões e Portas TCP**, **Inventário de Hardware** (discos em GB/TB) e **Histórico de Eventos**.
+**Detalhes da Máquina** escolhe agente e mostra CPU, RAM/swap, disco, rede, TCP, serviços, processos, inventário e eventos. Esconder o cartão reduz a exibição sem apagar histórico ou cadastro. **Dispositivos SNMP** escolhe alvo/coletor e apresenta sistema, interfaces, OIDs/MIBs, eventos e resultados. Equipamentos SNMP não executam plugins locais.
 
-### 9.4 Dispositivos SNMP, Agentes/Chaves e Relatórios de Monitoração
+### Agentes, Chaves e SNMP
 
-A aba **Dispositivos SNMP** exibe equipamentos monitorados por SNMP, suas interfaces (IF-MIB) e resultados de OIDs/MIBs personalizados (`GET` e `WALK`). Um dispositivo SNMP cadastrado via coletor é um host pertencente ao cliente: aparece nos contextos de monitoramento e dashboards como host SNMP e segue as permissões/escopo daquele cliente. Ele não é, porém, uma máquina com agente e não executa plugins locais; a consulta acontece pelo agente coletor, que deve ser a máquina à qual plugins locais são atribuídos.
+Filtre cliente e máquina. A ficha expansível mostra UUID, fingerprint, geração da chave, estado, último contato e histórico de revogação. **Habilitar / Gerar token de pareamento** fornece token único ao instalador; copie-o agora e não o compartilhe.
 
-A aba **Agentes, Chaves e SNMP** (administradores e editores) concentra geração de tokens, rotação/revogação de chaves, políticas granulares (por serviço, disco e processo), alvos SNMP, Biblioteca de MIBs, modelos prontos Synapse e gestão de releases. Modelos podem ser editados antes de serem salvos; versões editadas recebem `.editado` no nome e ficam inativas até revisão e habilitação. É possível **ocultar ou reexibir uma máquina nos painéis de monitoração**: a confirmação afeta somente painéis e relatórios, sem alterar o cadastro, o tipo configurado (Agente/SNMP), as chaves, os agentes ou a coleta. Alvos SNMP e coleta de máquinas coletoras continuam ativos. Para alterar o tipo de monitoração, use **Máquinas → Cadastrar/Editar**; essa escolha permanece independente da visibilidade nos painéis.
+**Salvar política e regras de monitoramento** configura intervalo, **Offline após (minutos)**, **CPU/RAM/Disco Warn e Crit**, **TCP Warn/Crit**, serviços críticos e processos obrigatórios. Em **Habilitar ou desabilitar itens**, marque CPU, RAM, Discos, TCP, Rede, Serviços e Processos. Selecione serviços Linux/Windows e discos, com severidade/limites por item. A política é entregue cifrada no próximo contato.
 
-Em **Monitoração → Agentes, Chaves e SNMP → Modelos Synapse + Checks DNS/TCP/TLS/HTTP/SSH**, os checks ficam no início da aba, ao lado dos modelos de monitoração; cada protocolo tem formulário próprio e o SSH tem sua própria subaba. **TCP** apenas tenta conectar à porta informada (não envia dados nem faz handshake TLS); **TLS** negocia TLS e valida certificado/nome do host. Os checks SSH exigem host, porta, usuário de privilégio mínimo, timeout de 1–10 segundos, fingerprint SHA-256 fixada e senha ou chave privada OpenSSH/PEM sem passphrase. O agente não abre prompts: a fingerprint deve ser obtida e comparada com inventário ou canal independente confiável antes da primeira execução. `ssh-keyscan -p 22 servidor.interno | ssh-keygen -lf - -E sha256` pode mostrar fingerprints anunciadas pelo host, mas, sozinho, não prova a identidade do servidor e não substitui essa comparação. Uma chave diferente causa falha fechada; não há aceite TOFU automático. Destinos SSH RFC1918 podem ser usados para servidores internos; loopback e endereços link-local, multicast ou não especificados são recusados. O agente limita cada configuração a oito checks SSH, até 32 KiB por chave e comandos de leitura fixos (`uptime`, `df -P`, `free -m` ou `systemctl is-active` com unidade validada); comandos livres não são aceitos. A credencial fica cifrada no banco e em um blob local AES-GCM no arquivo do agente, que usa permissões restritas no sistema operacional; a chave de sessão do agente também é armazenada nesse arquivo, portanto a cifragem local não protege contra alguém que consiga ler o próprio `config.json`. Senhas, chaves e saída completa não aparecem nos resultados ou na auditoria. A política é entregue dentro do canal autenticado/cifrado existente. Se possível, use chave dedicada e conta remota somente de leitura; a pinagem da chave do servidor SSH é obrigatória e não há opção de ignorar a validação.
+**Checks de API REST** é uma aba do gerenciador de plugins: cria, edita e remove verificações HTTP locais nos hosts com agente. O antigo menu de checks DNS/TCP/TLS/HTTP/SSH foi removido. Não existe esse menu de verificação de alvo nesta distribuição.
 
-Os modelos Synapse agora incluem verificações novas de capacidade de conexões de PostgreSQL, MySQL/MariaDB e sessões Oracle; bancos SQL Server fora de `ONLINE`; DNS para servidor escolhido; handshake SMTP sem envio de mensagem; estatísticas de Memcached; broker MQTT sem publicação; readiness de Kubernetes; inventário de instâncias, armazenamento e bancos gerenciados AWS/Azure/Google Cloud; consulta de custo acumulado (AWS Cost Explorer, Azure Consumption e export de faturamento GCP no BigQuery); nós/VMs QEMU/containers LXC Proxmox; e inventário de VMs/datastores VMware vSphere. Não são criados novos modelos para métricas já coletadas nativamente pelo agente (CPU, memória, discos, serviços, processos, atualizações, SMART, Docker, Ceph, MongoDB, Redis, NTP, fila Postfix, SNMP genérico e outros checks já existentes). Os perfis SNMP de MikroTik, Cisco, FortiGate, APC/UPS e impressoras continuam na Biblioteca de MIBs; foram acrescentados também perfis Juniper/BGP4 e UPS-MIB padrão.
+Em **Plugins prontos Synapse**, escolha modelo pronto no seletor; **Novo script personalizado** cria/edita código, nome, SO, interpretador e cache. Revise e marque explicitamente a ciência de execução **localmente no host, sem sandbox, com os privilégios do serviço**. **Testar sintaxe e habilitar** aplica triagem antimalware e registra ocorrências. Atribua em **Atribuir aos agentes e gerenciar**, somente às máquinas necessárias. Não execute scripts no servidor como teste e não presuma que triagem ou assinatura garantem segurança.
 
-Quando aplicável, os limiares **WARN/CRIT** podem ser definidos nos campos exibidos ao escolher o modelo; os valores são gravados no script do plugin. Os limiares de custo usam a moeda da conta e começam em valores de exemplo (1000/2000): ajuste-os ao orçamento e à moeda antes de atribuir o modelo. Para métricas em que limites não têm significado (por exemplo, contagem de recursos descobertos), não são exibidos limiares. Versões editadas são salvas inativas com sufixo `.editado` até revisão e habilitação. As verificações usam consultas de leitura, exceto abertura/encerramento de sessões temporárias de API para autenticação; não alteram recursos monitorados. Não coloque senhas ou tokens no código do plugin: prefira arquivos de credenciais com ACL restrita, Oracle Wallet/autenticação integrada ou identidade gerenciada do provedor. Dependendo do modelo, o agente precisa ter no host o cliente correspondente (`psql`, `mysql`/`mariadb`, `sqlplus`, `sqlcmd`, `kubectl`, AWS/Azure/Google CLI, `bq` ou `govc`) e credenciais/permissões somente de leitura. O agente precisa ser reiniciado ou receber novamente o ambiente do serviço após configurar variáveis/credenciais.
+**Descoberta de itens · aprovação e retenção** mostra novos itens como pendentes. Aprove/rejeite selecionados; órfãs podem ser retidas sem apagar histórico. Novos itens não são ativados automaticamente. Os itens aprovados tornam-se opções dos dashboards e da política.
 
-Para executar um plugin, o administrador deve habilitá-lo no catálogo e atribuí-lo explicitamente a uma ou mais máquinas com agente ativo. A política assinada e criptografada é obtida pelo canal agente/servidor; o agente valida assinatura e SHA-256, mantém o arquivo gerenciado em `managed_plugins/` e executa-o localmente no host, sem sandbox. O script pode acessar ou modificar recursos que estejam ao alcance da conta do serviço do agente. Timeout, limite de saída, triagem estática e assinatura não isolam o código nem garantem que ele seja seguro. Execute o agente com uma conta de serviço dedicada e privilégios mínimos, limite o acesso dessa conta a arquivos, processos e credenciais, revise o código e teste-o em host descartável antes de atribuí-lo.
+### Regras de notificação e manutenção
 
-Desabilitar ou remover um plugin, ou retirar sua atribuição, atualiza a política entregue ao agente. Ao receber a próxima política autenticada, o agente deixa de executá-lo e apaga o arquivo gerenciado que ficou desatribuído ou revogado. Se a máquina estiver offline, ela mantém o arquivo local até voltar a contatar o servidor; nenhuma remoção remota é instantânea enquanto não houver comunicação.
+Escolha escopo cliente, todos os clientes autorizados ou global quando admin. Habilite envio Telegram/e-mail e configure conta, destinatários e limites de envio. **Enviar alerta de teste agora** verifica o canal sem esperar uma falha real.
 
-Em **Alertas de monitoramento por Telegram e E-mail**, use **Regras de notificação** para escolher escopo host, serviço ou SNMP; aplicar a todos os hosts ou a um host específico; enviar imediatamente, agrupar até uma quantidade de eventos ou agrupar por uma janela de segundos; silenciar o alvo; e suprimir notificações durante flapping, definido por quantidade mínima de transições em uma janela de tempo. Regras específicas prevalecem sobre regras globais do mesmo escopo. O buffer é persistente, tenta novamente após falhas e envia lotes consolidados. O sino interno continua independente e sinaliza alterações críticas/atenção do estado agregado do host.
+Crie regra por **host**, **item monitorado** ou **SNMP**, com nome, clientes/hosts, tags e expressão de host. Selecione vários itens. Cada regra recebe **ID de cinco dígitos**, visível na lista. Defina **Imediato**, **Agrupar por quantidade** (2 a 500), **Agrupar durante janela de tempo** (5 a 3.600 segundos), ou **Agrupar por quantidade e tempo**. O lote mostra só a última notificação e informa primeira/última ocorrência, quantidade e resumo; não repete todas as mensagens individuais. Somente transições de estado geram aviso novo.
 
-Na mesma aba, um administrador pode solicitar ou cancelar a atualização do agente para um host ativo e conectado recentemente. A atualização usa exclusivamente o release publicado para o sistema operacional/arquitetura detectados, validado por tamanho e SHA-256 autenticados na política cifrada e assinada; apenas o executável é substituído, preservando `config.json`, identidade e chaves. Atualizações exigem confirmação explícita na interface.
+Uma regra pode ser silenciada, ativa/inativa e abrir/fechar chamados quando a integração global permite. **Dependências** suprimem regra enquanto predecessora está em alerta; ciclos são rejeitados. **Flapping** configura janela e transições para supressão. Regras salvas são editáveis e podem ser excluídas em lote com confirmação. Tags dinâmicas incluem hosts cadastrados futuramente.
 
-A aba **Relatórios de Monitoração** gera PDFs personalizados por cliente, máquinas específicas, serviços ou um serviço específico em todas as máquinas em que ele existir.
+**Janela de manutenção** desativa envios no intervalo, sem apagar os estados visíveis. **Integração de chamados automáticos** escolhe tipos permitidos; abre em WARN/CRIT e fecha o chamado correlacionado quando o mesmo alvo volta a OK. A abertura manual da janela de manutenção é independente da manutenção do banco, que controla a restauração.
 
----
+### Atualização, chaves, testes e downloads
 
-## 10. Minha Empresa e Configurações
+**Solicitar atualização segura** requer confirmação e agente conectado com release compatível. O agente valida integridade e atualiza o executável preservando identidade e `config.json`; o pedido pode ser cancelado antes do próximo contato. **Revogar chave agora** invalida imediatamente. **Revogar e refazer negociação** gera nova identidade/token para reinstalação. Teste SNMP acompanha o pedido e confirma o resultado enviado pelo coletor.
 
-Em **Minha Empresa**, mantenha atualizados razão social, nome fantasia, CNPJ e endereço da sua prestadora, pois esses dados compõem os relatórios e propostas.
+**Agentes** é a aba de downloads por SO/arquitetura, versão e checksum. Downloads oficiais são distintos da configuração da coleta. Use arquitetura correta e verifique integridade.
 
-O menu **Configurações** reúne todas as rotinas administrativas:
+## CRM e Propostas
 
-| Submenu | Função |
-|---|---|
-| **Usuários** | Gestão de contas, perfis, matriz de módulos, permissões especiais, tempo de inatividade, exceção de MFA, Chat ID Telegram e escopo restrito por cliente. Alterações de permissão encerram as sessões ativas da conta. |
-| **Certificados HTTPS** | Upload de certificado PEM/chave privada ou geração e renovação de certificado autoassinado de 365 dias. |
-| **Email do sistema** | Conta SMTP/OAuth2 centralizada reutilizada por Propostas, Financeiro, Chamados e Monitoramento. |
-| **Chamados por Email** | Configuração IMAP (conta comum, Google, Microsoft 365 ou OAuth2 genérico), sincronização automática em 2, 5, 10, 15 ou 20 min, teste somente leitura e sincronização manual. |
-| **Configuração do Telegram** | Cadastro de múltiplos perfis nomeados de bot (token cifrado + Chat ID numérico) reutilizados por Chamados e Monitoramento. |
-| **Notificações internas dos Chamados** | Seleção dos perfis de Telegram e da lista interna de e-mails para eventos de chamados. |
-| **Backup e Restauração** | Backup manual `.enc` e automático dos bancos principal e de telemetria; **Modo de manutenção** obrigatório para restaurar. Os novos arquivos usam o formato v2; backups legados v1 restauram somente o banco principal. Interrompa os agentes antes de restaurar para evitar gravações concorrentes. **Recriar banco** exige digitar `RECRIAR` e salva backup prévio. A página também oferece política de 90% da pasta e expurgo auditado de auditoria com mais de 5 anos. |
-| **Personalizar Interface** | Alternância entre tema escuro (padrão) e claro com 6 paletas cada, salva no perfil do usuário. |
-| **Licenças** | Informações sobre a licença GNU AGPL-3.0 e o código-fonte correspondente. |
-A aba também inclui **Parear agente de monitoração ou snmp em máquina cadastrada**. O botão **Varrer banco por flags de monitoração sem coleta ativa** identifica configurações de Agente sem registro funcional, com token expirado/revogado, ou SNMP sem coletor/configuração válidos, e as disponibiliza para correção. A varredura não altera o cadastro automaticamente. A correção por agente cria ou reemite token; a correção SNMP seleciona um coletor do mesmo cliente e salva credenciais criptografadas, sem token próprio para o equipamento-alvo.
-Em **Detalhes da Máquina → Atualizações, Segurança e Plugins → Logs de Segurança do Sistema**, usuários com permissão de edição da monitoração podem marcar cada ocorrência como **Confirmado** ou **Reconhecido**. A marcação vale apenas para aquela ocorrência; aumentos posteriores nas contagens agregadas criam eventos novos e continuam sendo alertados. Por privacidade, o agente envia contagens agregadas e não transmite linhas completas, usuários ou endereços IP dos logs.
+**CRM** apresenta **Oportunidades** e **Propostas** conforme permissões. Oportunidades registra cliente, contato, título, valor estimado, etapa, probabilidade, previsão e observações. A movimentação comercial é manual; não cria fatura automaticamente.
+
+Em Propostas, use **Criar proposta** ou **Gerenciar propostas**. Informe cliente/oportunidade, título, texto, itens/serviços, valores, condições e validade. **Modelos de proposta** armazenam conteúdo reutilizável. O link público de consulta/aceite usa `PUBLIC_APP_URL` quando configurado em HTTPS. O cliente consulta e aceita pelo link; o retorno é registrado no CRM. Enviar por e-mail é ação separada de gerar o link.
+
+## Financeiro — sete abas
+
+Financeiro é **rascunho e acompanhamento manual**: não emite NFS-e automaticamente, não confirma emissão fiscal, não cobra clientes e não faz baixa bancária automática. `view` permite consulta; `full` permite edição, importação e conciliação.
+
+1. **Faturas e NFS-e** contém **Cadastrar nova fatura/NFS-e**, **Visualizar cadastradas** e **Editar/remover cadastradas**. Preencha cliente, descrição/serviço, valor, vencimento, forma de pagamento, estado e dados fiscais aplicáveis. Estados: Rascunho, A emitir manualmente, Emitida, Paga e Cancelada. Emissão e estado são conferência manual, não comprovação técnica de emissão.
+2. **Contratos e cobranças** consulta contratos, valor mensal, vencimento e clientes contratuais; permite geração manual e acompanhamento de cobranças. O dia mensal dispara alerta de emissão, sem cobrança bancária.
+3. **Entradas e saídas** registra lançamentos com cliente, data, descrição, valor, tipo e meio de pagamento. Edite com bloqueio e remova com confirmação. Não remova registros já conciliados.
+4. **Importar OFX** aceita OFX 1.x/2.x até 10 MB, no máximo 50.000 transações únicas. FITID é obrigatório para evitar duplicação. Revise cliente/conta/categoria/destinatário; a mesma transação não deve ser importada duas vezes.
+5. **Reconciliação** associa transação importada a fatura/lançamento com **valor exato ao centavo** e saldo restante compatível. É conferência humana, não baixa bancária automática. Desfaça a conciliação antes de alterar, cancelar ou diminuir abaixo do valor já conciliado.
+6. **Meios de pagamento** cadastra, edita e ativa/inativa nomes usados nos formulários de clientes/faturas. Não integra processadores de pagamento.
+7. **Relatórios financeiros** filtra cliente, período e estado para consultar faturas, lançamentos, valores e recebimentos registrados. Exporte para conferência; não substitui extrato bancário.
+
+## Relatórios
+
+**Relatórios** oferece visões de clientes, máquinas, contratos, atividades e chamados conforme `can_access_reports`. A **atividade do cliente** é ordenada por data e período, preservando a cronologia, não apenas a ordem de inserção. Filtre cliente/período e as opções de atendimento disponíveis.
+
+O PDF usa empresa, título e logo configurados em **Minha empresa**, com data/hora do servidor e páginas. Logo PNG/JPEG é redimensionado e normalizado. **Relatórios de Monitoração** apresenta inventário, métricas e estados permitidos, com versão filtrada para contas de painéis.
+
+## Minha empresa
+
+**Minha Empresa** mantém nome fantasia, razão social, CNPJ, inscrições, regime, descrição de serviço, contato, e-mail, telefone, WhatsApp, site, endereço e observações. Defina **Título de relatório** e envie **Logo** PNG/JPEG. Salve separadamente para persistir cadastro e identidade visual dos relatórios.
+
+## Configurações — submenus e operações
+
+### Usuários
+
+Crie/edite usuário, nome, senha, perfil, ativo/inativo, e-mail, Telegram e permissões. **Redefinir MFA** revoga sessões e exige novo cadastro; **Isentar da exigência de MFA** registra exceção administrativa. Para evitar bloqueio da própria conta, peça a outro admin para redefinir seu MFA.
+
+Módulos controlam consulta/edição: clientes, máquinas, acessos, chamados, monitoração, financeiro, CRM, propostas e relatórios. Flags independentes autorizam exclusões, revelação de senhas, alertas financeiros e registro de atividade em chamado. **Restringir clientes** limita os registros ao escopo selecionado, inclusive dashboards/relatórios/chamados/finanças. **Dashboard_viewer** é modo somente painéis. **Não deslogar por ociosidade** só se aplica quando marcado junto. Tempo máximo ocioso: 5, 10, 15, 20, 25, 30 ou 35 minutos.
+
+### Certificados HTTPS e Auditoria
+
+**Certificado HTTPS** apresenta certificado utilizado, validade, algoritmos e verificações da instalação, com orientação de caminhos do servidor. Não substitui validação DNS, confiança do domínio ou inspeção do proxy.
+
+**Auditoria** filtra usuário/evento, mostra até 5.000 registros na consulta e exporta o resultado em PDF. A política preserva cinco anos. **Expurgar auditoria com mais de 5 anos** remove somente além do prazo e grava a operação em transação; não limpa os eventos recentes.
+
+### Email do sistema e assinaturas
+
+**Email do sistema** mantém várias contas SMTP: nome, remetente, host, porta, autenticação por senha/token ou OAuth2, TLS e identificação. **Testar conexão** valida autenticação sem enviar mensagem. **Enviar mensagem de teste** entrega ao destinatário informado. Escolha a conta para os envios dos chamados.
+
+**Assinaturas por usuário** incluem nome, cargo, organização, telefone, e-mail, texto e imagem PNG/JPEG/GIF/WebP até 4 MiB. A imagem é incorporada em alternativa HTML. Não use HTML ou SVG executável como assinatura.
+
+### Chamados por Email
+
+Configure provedor, nome, estado, host IMAP, porta, pasta, usuário e senha/OAuth2. Google, Microsoft 365 e OAuth2 genérico usam os dados do provedor. **Intervalo de importação** aceita **2, 5, 10, 15 ou 20 minutos**. O worker roda junto com o servidor; valide a caixa e habilite após conferir credenciais.
+
+A leitura inicial é somente leitura. Após persistir, marca mensagens processadas como lidas e as move para **Chamados Processados** quando o servidor oferece operação segura. Cada ciclo processa até 100 mensagens recentes e deduplica por caixa/Message-ID. **Sincronizar agora** acessa a caixa real e exige confirmação.
+
+**Regras de classificação automática** por cliente combinam múltiplos critérios de remetente/assunto/corpo, exatos, trechos literais ou regex restrita. Critérios da regra correspondem em conjunto; conflitos ficam para triagem manual. Domínios do cliente ajudam quando não há regra ativa. O **ID no assunto** ajuda a reconhecer respostas/threads; a associação automática usa remetente e único atendimento aberto, evitando ambiguidades.
+
+### Campos e respostas dos Chamados
+
+Crie campos com nome/chave, rótulo, tipo, obrigatoriedade, opções e estado. **Campos encadeados** dependem do campo pai e das opções disponíveis. O chamado conserva as respostas como snapshot; alterar opções depois não reescreve registros antigos.
+
+**Respostas prontas** têm nome, texto e modelo ativo; edite/remova com confirmação. **Padrões de sugestão manual** escolhem resposta, status, forma e causa. Somente sugerem texto editável, sem envio automático. A retenção de chamados oferece **6 meses, 1 ano, 3 anos, 5 anos e 10 anos**, desabilitada por padrão; só remove com política habilitada e criação/última atualização anteriores ao corte.
+
+### Configuração do Telegram
+
+Mantenha bot, chat/destinatários, estado, credenciais e teste. Os IDs numéricos são informados nas mensagens. Alertas de monitoração e avisos de chamados selecionam a configuração. Teste valida apenas o canal; acessos e conversas precisam estar autorizados.
+
+### Notificações internas dos Chamados
+
+Defina usuários e eventos de criação, alteração, atribuição e andamento, com canais e-mail/Telegram. **Alertas financeiros** também dependem de permissão na ficha do usuário. Os alertas da barra lateral têm leitura por conta e não disparam e-mails sozinhos.
+
+### Backup e Restauração
+
+Crie **backup PostgreSQL criptografado** com senha dedicada e limite de armazenamento. Inclui `app` e `telemetry`. Programe backup automático, frequência/intervalo e retenção; acompanhe última execução, próxima execução e espaço. Guarde senha/chave fora do servidor.
+
+**Restaurar um backup** requer **Manutenção habilitada**, arquivo `.enc` e senha original. Confirme a substituição indicada no fluxo. A restauração substitui os dados; não restaura um cliente isolado. **Recriar banco** exige digitar **RECRIAR** e é destrutivo, para instalação/testes controlados. Não use produção para testes. A distribuição é para instalação nova e não inclui conversão de bancos legados.
+
+### Personalizar Interface e Licenças
+
+**Configurações → Personalizar Interface** permite **Tema** e **Paleta de cores**. **Salvar personalização no meu perfil** persiste a preferência. Não concede direitos nem altera cadastros.
+
+**Licenças** mostra licença principal **GNU AGPL-3.0**, avisos/dependências de terceiros, documentos e link do código-fonte público. Use o catálogo e o texto integral para auditoria da distribuição.
+
+## Sessão, bloqueios e diagnósticos
+
+**Sair** apaga sessão/cookie, libera os bloqueios daquela sessão e retorna ao login. Sessão ociosa expirada exige login novo, com MFA quando aplicável. Só uma sessão edita cada registro. O abandono de edição é configurável de 1 a 15 minutos; após perder o bloqueio, cancele e reabra o formulário.
+
+Distinga **auditoria da aplicação**, **logs diagnósticos de sessão/API** e **eventos de segurança do host**. Não apague arquivos de log, backup ou fila do agente por impulso. Antes do suporte, confira permissões, escopo, conta ativa, horário de coleta, política, TLS, saída de rede e logs. Nunca compartilhe tokens, chaves privadas, senhas ou conteúdo sensível de `config.json`.

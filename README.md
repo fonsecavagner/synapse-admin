@@ -1,5 +1,3 @@
-> **Backend:** PostgreSQL-only.
-
 # Synapse Admin
 
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](https://www.gnu.org/licenses/agpl-3.0)
@@ -17,37 +15,132 @@ Commercial licensing options may be available directly from the copyright holder
 For commercial licensing, partnerships, support and enterprise services, contact the copyright holder through the official project channels.
 Official license: https://www.gnu.org/licenses/agpl-3.0.html
 
-## Sobre
+## O que é o Synapse Admin?
 
-Synapse Admin é uma aplicação em Python/Streamlit para gestão de clientes, máquinas, acessos, chamados, monitoramento, CRM, propostas, financeiro e relatórios. O banco implementado é PostgreSQL. Agentes Go opcionais enviam telemetria ao servidor; dispositivos SNMP são consultados por um agente coletor.
+Synapse Admin é uma aplicação Python/Streamlit com PostgreSQL para prestadores de TI e empresas que precisam concentrar o atendimento e o inventário de seus clientes. Cadastros, chamados, credenciais, propostas, financeiro e monitoração ficam no mesmo painel, com usuários e escopos de clientes configuráveis.
 
-Esta distribuição é preparada para instalação nova. O bootstrap cria os schemas `app` e `telemetry` no PostgreSQL. Não inclui conversão de bancos legados. Não use banco de produção para testes.
+Agentes Go opcionais enviam telemetria de máquinas Linux, Windows, BSD e macOS. Um agente coletor pode consultar equipamentos SNMP da rede local. O servidor não precisa iniciar conexões de verificação DNS/TCP/TLS/HTTP/SSH para esses clientes. A aba de API REST permite verificações HTTP locais pelo agente.
+
+A distribuição é destinada à **instalação nova** e cria os schemas `app` e `telemetry`. Não inclui conversão de bancos legados. Todos os horários de exibição são do servidor, com seu fuso configurado.
+
+## Módulos e menus
+
+| Módulo | O que faz |
+|---|---|
+| **Visão Geral** | Indicadores e alertas de permissões dos cadastros disponíveis. |
+| **Clientes** | Lista em cartões, busca, cadastro/edição, contato, documentos, contratos, SLA, domínios e dados fiscais. Nome de exibição usa empresa ou contato. |
+| **Máquinas** | Inventário por cliente, identificador ID0001, SO/IP, serviços, atividades, virtualizadores/VM, tags e escolha agente/SNMP. |
+| **Acessos** | Credenciais cifradas por máquina/cliente, cadastro/edição e revelação de senha somente para contas autorizadas, com auditoria. |
+| **Chamados** | Fila, estados/triagem, responsáveis, anexos, histórico, respostas prontas, SLA, importação IMAP, arquivamento e reabertura exclusiva de admin. |
+| **Monitoração** | Visão Geral de Clientes, Dashboards Personalizados, Painel Geral, Detalhes da Máquina, Dispositivos SNMP, Agentes/Chaves/SNMP, relatórios e downloads. |
+| **CRM** | Oportunidades comerciais e Propostas com editor, modelos, link público e aceite. |
+| **Financeiro** | Sete abas de acompanhamento manual: faturas/NFS-e, contratos/cobranças, lançamentos, OFX, conciliação, meios de pagamento e relatórios. |
+| **Relatórios** | PDFs de cadastros, contratos, chamados, atividades por data e monitoração autorizada. |
+| **Minha Empresa** | Dados da prestadora e identidade visual dos relatórios. |
+| **Configurações** | Usuários, HTTPS, auditoria, SMTP/assinaturas, chamados por email, campos/respostas, Telegram, notificações internas, backup/restauração e licenças. |
+
+O menu muda com o perfil e as permissões. Configurações também permite escolher tema e paleta por usuário. Não há acesso por botão sem verificação no servidor.
+
+## Dashboards, agentes e notificações
+
+Dashboards Personalizados tem páginas **Grade** ou **Mapa**, por cliente, rascunho de edição e bloqueio para evitar sobrescrita. Podem ser rotativos, em tela cheia e nas proporções **16:9, 16:10, 21:9 e Full**, com rodapé da aplicação oculto e área de fundo transparente. O layout salvo usa itens já coletados e pode ser ajustado conforme o usuário.
+
+Agentes Go recebem política cifrada/assinada e enviam telemetria. O token de pareamento é único e expira; chaves podem ser revogadas/renegociadas. A política define intervalos, limites de CPU/RAM/disco/TCP, itens habilitados, serviços, processos e plugins. SNMP v1/v2c/v3 é coletado localmente pelo agente.
+
+Regras de notificação escolhem clientes/hosts/tags/items, têm IDs de cinco dígitos e agrupam alertas por quantidade, tempo ou ambos. O envio mostra a última notificação e conserva primeira/última ocorrência. Só transições de estado geram novo aviso. Telegram/e-mail, janelas de manutenção e abertura/fechamento de chamados são configuráveis.
+
+**Segurança de plugins:** scripts executam no host cliente, sem sandbox, com privilégios do serviço do agente. Confirmação explícita, assinatura, SHA-256 e triagem antimalware são barreiras de controle, não isolamento nem garantia de segurança. Revise o código e use conta com privilégios mínimos.
+
+## Benefícios para empresas de TI e prestadores
+
+- Centraliza contatos, inventário, credenciais e histórico do atendimento por cliente.
+- Separa contas administrativas, operadores e visualizadores, inclusive acesso restrito a painéis.
+- Organiza a triagem e o trabalho de chamados, evitando duplicidade e associando respostas por email com cautela.
+- Permite conferir infraestrutura e disponibilidade sem exigir portas de entrada no cliente para os agentes.
+- Acompanha propostas comerciais e aceite pelo link público sem misturar isso com emissão fiscal.
+- Mantém controles para operação: sessão/MFA, bloqueio de login, locks de edição, auditoria e backups cifrados.
+- Utiliza PostgreSQL e componentes livres, com código-fonte e guias de implantação fornecidos.
+
+## Requisitos e limites importantes
+
+**Servidor:** Python **3.10+**, `venv`, `pip`, PostgreSQL e clientes `pg_dump`/`pg_restore`. OpenSSL é exigido no launcher Linux para validar certificado TLS. Produção deve ter TLS, conexão protegida e permissões de arquivos corretas. O guia sugere 2 vCPUs, 2 GB de RAM e 10 GB livres como referência inicial; ajuste para agentes, histórico e backups.
+
+**Agentes:** binário compatível com SO/arquitetura, privilégio administrativo para instalação/serviço e relógio sincronizado com diferença máxima de **±5 minutos**. Saída HTTPS da máquina cliente para a API de agentes, sem abrir porta de entrada no cliente. O binário é estático; scripts podem precisar de shell/PowerShell/Python.
+
+Go **1.24+** é necessário apenas para recompilar o agente. O Financeiro não emite NFS-e automaticamente, não cobra e não realiza baixa bancária automática. A conciliação é manual e exige valor exato ao centavo. O antigo menu de checks DNS/TCP/TLS/HTTP/SSH foi removido. Não use banco de produção para testes ou restauração de ensaio.
+
+## Instalação rápida — Linux
+
+Siga o [guia do servidor](docs/INSTALACAO_SERVIDOR_E_CONFIGURACAO.md) antes de iniciar em produção.
+
+```bash
+sudo apt install python3-venv python3-pip postgresql postgresql-client unzip
+sudo -u postgres createuser --login synapse
+sudo -u postgres createdb --owner=synapse synapse_admin
+sudo mkdir -p /opt/Synapse
+sudo chown -R "$USER":"$USER" /opt/Synapse
+cd /opt/Synapse
+# Extraia/copie esta distribuição ou clone o repositório neste diretório.
+python3 -m venv .venv
+source .venv/bin/activate
+pip install --upgrade pip
+pip install -r requirements.txt
+cp .env.example .env
+chmod 600 .env
+# Gere APP_ENCRYPTION_KEY e configure DATABASE_URL, admin inicial e gateway HTTPS.
+.venv/bin/python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+chmod +x run_https.sh
+./run_https.sh
+```
+
+Use `DATABASE_URL="host=/var/run/postgresql dbname=synapse_admin"` com autenticação peer adequada, ou credenciais/TCP conforme a instalação. Defina chave Fernet, usuário/nome/senha do primeiro admin e `SESSION_COOKIE_GATEWAY_ALLOWED_ORIGIN`/`SESSION_COOKIE_GATEWAY_URL` para HTTPS. A senha inicial exige no mínimo **12 caracteres**.
+
+Na primeira inicialização sem certificado, acesse pelo loopback/túnel SSH, cadastre MFA e configure o certificado. Em **Configurações → Certificados HTTPS**, instale o par correto e reinicie. Para agentes de outras máquinas/VPN, configure `SYNAPSE_AGENT_API_ENABLED=1`, `SYNAPSE_AGENT_API_BIND=0.0.0.0`, `SYNAPSE_AGENT_API_TLS=1` e libere **8766/tcp** no firewall do servidor.
+
+Instalação do agente, plataformas e resolução de problemas: [INSTALACAO_AGENTES.md](docs/INSTALACAO_AGENTES.md). O agente Linux usa serviço **SynapseAgent.service** e configuração em `/etc/synapse-agent/config.json`; o token não deve ser reutilizado.
 
 ## Documentação
 
-- [Documentação completa: arquitetura, módulos, segurança e configurações](docs/DOCUMENTACAO_COMPLETA.md)
-- [Instalação do servidor e configuração](docs/INSTALACAO_SERVIDOR_E_CONFIGURACAO.md)
+- [Manual de uso completo](docs/MANUAL_DE_USO.md): menus, submódulos, campos, permissões e passo a passo.
+- [Documentação técnica completa](docs/DOCUMENTACAO_COMPLETA.md): arquitetura, esquemas, implantação, segurança, permissões, agentes, logs, backup e limites.
+- [Servidor e configuração](docs/INSTALACAO_SERVIDOR_E_CONFIGURACAO.md)
+- [Instalação Linux](docs/INSTALACAO_LINUX.md)
+- [Instalação Windows](docs/INSTALACAO_WINDOWS.md)
 - [Instalação dos agentes](docs/INSTALACAO_AGENTES.md)
-- [Manual de uso](docs/MANUAL_DE_USO.md)
-- [Resolver `check_policy_pending`](docs/CHECK_POLICY_PENDING.md)
-- [Triagem de segurança de scripts](docs/SEGURANCA_TRIAGEM_SCRIPTS.md)
-- [Teste SNMP e chamados automáticos](docs/TESTE_SNMP_E_CHAMADOS_AUTOMATICOS.md)
-- [Autoria e créditos](AUTHORS.md)
+- [Política pendente no agente](docs/CHECK_POLICY_PENDING.md)
+- [Segurança e triagem de scripts](docs/SEGURANCA_TRIAGEM_SCRIPTS.md)
 
-## Requisitos
+## Estrutura do repositório
 
-Consulte o guia de instalação para versões e dependências da distribuição. São necessários Python, PostgreSQL e, para monitoramento distribuído, os binários apropriados do agente. Configure TLS antes de permitir acesso pela rede.
+```text
+.
+├── app.py                     # Interface, menus, autenticação, módulos e workers
+├── monitoring_*.py            # Dashboards, telemetria, notificações, políticas e ponte de chamados
+├── client_dashboard*.py       # Visão Geral de Clientes e componentes de painéis
+├── ticket_*.py                # Fila, email/IMAP, anexos, histórico, SLA e retenção
+├── crm.py, proposals.py       # CRM, propostas, modelos e aceite público
+├── finance_integrations.py    # OFX, SMTP/assinaturas e regras financeiras auxiliares
+├── activity_reporting.py      # Ordenação cronológica das atividades dos clientes
+├── telemetry.py               # Chaves, ingestão, histórico e avaliação dos agentes
+├── agent_*.py                 # API, downloads e releases dos agentes
+├── plugin_security.py         # Proteção dos caminhos físicos dos plugins
+├── *mfa.py, login_security.py # TOTP, bloqueio e autenticação
+├── session_*.py               # Gateway de cookies e diagnósticos privados
+├── *backup*.py, record_locks.py, client_scope.py
+├── synapse-agent/             # Código-fonte Go, instaladores, scripts e dist/ dos binários
+├── site/                      # Site institucional estático; separado do backend de gestão
+├── docs/                      # Manuais, implantação, configuração e segurança
+├── systemd/                   # Unidades de serviço do painel e worker de backup
+├── tests/                     # Testes automatizados
+├── run_https.sh               # Launcher Linux com supervisão dos serviços
+├── .env.example               # Modelo de configuração sem credenciais reais
+├── requirements.txt           # Dependências da aplicação
+├── requirements.lock          # Versões fixadas das dependências
+└── LICENSE, THIRD_PARTY_*     # Licença principal, avisos e documentos de terceiros
+```
 
-## Segurança operacional
-
-Não versione `.env`, chaves, certificados privados, backups, logs ou dados reais de clientes. Proteja `APP_ENCRYPTION_KEY` separadamente do banco. Plugins atribuídos aos agentes executam localmente com os privilégios da conta do serviço e não contam com sandbox; revise os scripts e aplique privilégio mínimo.
-
-Chamados aceitam anexos armazenados em diretório próprio, fora do banco. NFS-e é fluxo manual de rascunho e acompanhamento; pagamentos bancários não são enviados automaticamente.
-
-## Repositório e site
-
-Código-fonte: [github.com/fonsecavagner/synapse-admin](https://github.com/fonsecavagner/synapse-admin). O site informativo aponta para este repositório e para os documentos versionados em `docs/`.
+Os módulos `.py` na raiz fornecem tanto interface quanto regras e serviços de apoio. `site/` é a presença institucional estática, não um módulo de CRM com backend. O `dist/` dentro do agente é separado da distribuição do servidor e contém os binários oficiais publicados.
 
 ## Licença
 
-GNU AGPL-3.0. Consulte o arquivo [`LICENSE`](LICENSE) integral.
+GNU **AGPL-3.0**. Consulte o [texto integral da licença](LICENSE) e os avisos de terceiros em [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Disponibilizar uma versão modificada para interação remota em rede exige cumprir as obrigações da licença, inclusive disponibilizar o código-fonte correspondente.
