@@ -26,7 +26,7 @@ def test_notification_schema_bootstrap_uses_execute_for_each_postgres_statement(
 
     _ensure_notification_tables(conn)
 
-    assert len(conn.statements) == 7
+    assert len(conn.statements) == 8
     assert all(statement.startswith(("CREATE TABLE", "CREATE INDEX", "ALTER TABLE")) for statement in conn.statements)
     assert any("monitoring_notification_queue" in statement for statement in conn.statements)
     assert any("monitoring_notification_transitions" in statement for statement in conn.statements)

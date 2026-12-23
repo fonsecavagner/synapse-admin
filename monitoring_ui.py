@@ -30,6 +30,8 @@ from monitoring_check_ui import render_rest_api_checks_ui
 from monitoring_discovery_ui import discovery_host_pairs, filter_discovered_entities, filter_unmonitored_entities
 from server_time import format_server_datetime, parse_timestamp, server_now
 from monitoring_notifications import (
+    clear_pending_monitoring_notifications,
+    duplicate_pending_notification_ids,
     DEFAULT_MONITORING_ALERT_CONFIG,
     dispatch_monitoring_alerts,
     list_available_telegram_configs,
@@ -316,21 +318,8 @@ def _build_notification_rule_item_options(
 
 
 def _pending_notification_duplicate_ids(rows: list[dict[str, Any]]) -> list[int]:
-    """Return redundant pending queue IDs, keeping one row per exact alert identity/state."""
-    groups: dict[tuple[str, int, int, str, str, str], list[int]] = {}
-    for row in rows:
-        if str(row.get("status") or "").casefold() != "pending":
-            continue
-        key = (
-            str(row.get("target_kind") or "").casefold(),
-            int(row.get("machine_id") or 0),
-            int(row.get("notification_host_id") or 0),
-            str(row.get("target_name") or "").casefold(),
-            str(row.get("service_name") or "").casefold(),
-            str(row.get("new_status") or "").casefold(),
-        )
-        groups.setdefault(key, []).append(int(row["id"]))
-    return [row_id for ids in groups.values() for row_id in sorted(ids)[1:]]
+    """Return redundant rows, keeping the newest one per alert identity and state."""
+    return duplicate_pending_notification_ids(rows)
 
 
 def _dashboard_edit_fingerprint(page: dict[str, Any]) -> str:
@@ -5338,7 +5327,7 @@ def render_monitoring_page(
                             st.error(str(exc))
                 if is_admin_user and allowed_client_ids is None:
                     st.markdown("#### Fila de notificações")
-                    st.caption("A limpeza remove somente notificações pendentes repetidas com o mesmo tipo, host/coletor, alvo/item e estado. Uma ocorrência representativa é mantida; notificações enviadas/em processamento e o histórico de transições não são alterados.")
+                    st.caption("A limpeza remove as notificações aguardando envio que repetem o mesmo tipo, host/coletor, alvo e estado; a mais recente de cada grupo é mantida. Notificações já enviadas e o histórico de transições não são alterados.")
                     confirm_cleanup = st.checkbox(
                         "Confirmo a remoção das notificações pendentes repetidas",
                         key="confirm_monitoring_notification_duplicates_cleanup",
@@ -5348,19 +5337,28 @@ def render_monitoring_page(
                         disabled=not confirm_cleanup,
                     ):
                         with open_telemetry_db(db_path) as notification_conn:
-                            pending_rows = [dict(row) for row in notification_conn.execute(
-                                "SELECT id,batch_key,machine_id,notification_host_id,target_kind,target_name,service_name,new_status,status FROM monitoring_notification_queue WHERE status='pending' ORDER BY id"
-                            ).fetchall()]
-                            duplicate_ids = _pending_notification_duplicate_ids(pending_rows)
-                            if duplicate_ids:
-                                marks = ",".join("%s" for _ in duplicate_ids)
-                                notification_conn.execute(
-                                    f"DELETE FROM monitoring_notification_queue WHERE status='pending' AND id IN ({marks})",
-                                    duplicate_ids,
-                                )
-                                notification_conn.commit()
-                        audit_event("CLEANUP_DUPLICATE_MONITORING_NOTIFICATIONS", "monitoring_notification_queue", "pending", {"deleted": len(duplicate_ids)})
-                        st.success(f"{len(duplicate_ids)} notificação(ões) repetida(s) removida(s). O histórico de transições foi preservado.")
+                            cleanup_result = clear_pending_monitoring_notifications(notification_conn, duplicate_only=True)
+                        audit_event("CLEANUP_DUPLICATE_MONITORING_NOTIFICATIONS", "monitoring_notification_queue", "pending", {"removed": cleanup_result["removed"], "pending": cleanup_result["pending"]})
+                        if cleanup_result["removed"]:
+                            st.success(f"{cleanup_result['removed']} notificação(ões) repetida(s) removida(s) de {cleanup_result['pending']} aguardando envio. O histórico de transições foi preservado.")
+                        else:
+                            st.info(f"Nenhuma notificação repetida aguardando envio ({cleanup_result['pending']} pendente(s)).")
+                        st.rerun()
+                    st.caption("Remove todas as notificações que ainda não foram enviadas, repetidas ou não. O histórico de transições e os chamados não são alterados.")
+                    confirm_clear_all = st.checkbox(
+                        "Confirmo a remoção de todas as notificações pendentes",
+                        key="confirm_monitoring_notification_clear_all",
+                    )
+                    if st.button(
+                        "Limpar todas as notificações pendentes (apenas administrador)",
+                        key="monitoring_notification_clear_all",
+                        type="primary",
+                        disabled=not confirm_clear_all,
+                    ):
+                        with open_telemetry_db(db_path) as notification_conn:
+                            clear_result = clear_pending_monitoring_notifications(notification_conn, duplicate_only=False)
+                        audit_event("CLEAR_PENDING_MONITORING_NOTIFICATIONS", "monitoring_notification_queue", "pending", {"removed": clear_result["removed"]})
+                        st.success(f"{clear_result['removed']} notificação(ões) pendente(s) removida(s). O histórico de transições e os chamados foram preservados.")
                         st.rerun()
                 st.markdown("#### Integração automática com chamados")
                 if is_admin_user and allowed_client_ids is None:

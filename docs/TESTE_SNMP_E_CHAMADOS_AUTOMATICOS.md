@@ -20,7 +20,7 @@ A política é armazenada cifrada em `integration_settings`. Se estiver ausente 
 
 ## Classificação e respostas por e-mail
 
-As regras de classificação são avaliadas para cada mensagem que cria um chamado. Podem comparar remetente, domínio, assunto e corpo. Critérios exatos e literais parciais são comparados sem diferenciar maiúsculas/minúsculas. Os tipos regex usam uma gramática restrita: até 256 caracteres, sem grupos ou alternância e com no máximo um quantificador.
+As regras de classificação são avaliadas para cada mensagem que cria um chamado. Podem comparar remetente, domínio, assunto e corpo. Critérios exatos e literais parciais são comparados sem diferenciar maiúsculas/minúsculas, ignorando os prefixos RE:/FWD:/ENC: do assunto; regras de e-mail também consultam o Reply-To quando o From é de formulário. Os tipos regex usam uma gramática restrita: até 256 caracteres, sem grupos ou alternância e com no máximo um quantificador.
 
 Sem uma regra ativa válida, os domínios cadastrados nos clientes funcionam como fallback. Quando mais de uma regra aponta para clientes diferentes, o chamado fica sem cliente e marcado como **Ambígua** para revisão manual.
 
