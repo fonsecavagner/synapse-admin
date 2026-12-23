@@ -6,63 +6,63 @@
       "arch": "amd64",
       "name": "synapse-agent-linux-amd64",
       "size": 8364192,
-      "sha256": "e17974afc4bf00328185a27edccac0211f80d9c9b0c9460403522a1a8599bdc1"
+      "sha256": "26c11862e57664ad3be5088a6f8a34f37ba55fecf09fd46c523bac73e140d2aa"
     },
     {
       "os": "linux",
       "arch": "arm64",
       "name": "synapse-agent-linux-arm64",
       "size": 7667872,
-      "sha256": "c863ecd510766ca72b97ae7a5968558bbe5830e8af21a7f400fd25c8a3659362"
+      "sha256": "50c70a1f1076ad1e5820575cdfe02cb8f2c42d6ff113587d9a4e3e3d2d9a1f98"
     },
     {
       "os": "freebsd",
       "arch": "amd64",
       "name": "synapse-agent-freebsd-amd64",
       "size": 8036522,
-      "sha256": "ed54880565503cfc4bde70d6180085988835b9fb0dbbab1af988724887fe517a"
+      "sha256": "17aaa3b9e3058a5823956c00fa215e293822a4d272ef27a24776b5d17c841039"
     },
     {
       "os": "freebsd",
       "arch": "arm64",
       "name": "synapse-agent-freebsd-arm64",
       "size": 7405738,
-      "sha256": "853a4b9578accdf414cc8730c016b521280847708ac920dd2a0b506dbdcad6a6"
+      "sha256": "9c6b51c8fcc7bb4a4b099699d86bbe8c986d941d7cbf5f633a007344868f9fd8"
     },
     {
       "os": "openbsd",
       "arch": "amd64",
       "name": "synapse-agent-openbsd-amd64",
       "size": 8065307,
-      "sha256": "3b89161bc8f8a828b150b86628dd7ccf640c71d14ffabd747c2881b2d63ffc78"
+      "sha256": "749d28cc497146fdf8c4ee46cec7d72d7274a589aed1e3e94844e7e387193e7b"
     },
     {
       "os": "windows",
       "arch": "amd64",
       "name": "synapse-agent-windows-amd64.exe",
       "size": 8539648,
-      "sha256": "60504bbddd1ff212183b261078ef3402265d234c9bfb4e7618cc239a1b0e8586"
+      "sha256": "6d78f8416c6420855dc4af0ae7523be00a7b0d24b884e093a2fb2641afb4dd6b"
     },
     {
       "os": "windows",
       "arch": "arm64",
       "name": "synapse-agent-windows-arm64.exe",
       "size": 7741952,
-      "sha256": "9eb49fbc610c7ee0ac7bcec5715d395bd87930152ea4be1b4585a03108c2c247"
+      "sha256": "1965153f3f87e921638d539615d9e7ea88cf8755d16a758f250fd49fe24a67c2"
     },
     {
       "os": "darwin",
       "arch": "amd64",
       "name": "synapse-agent-darwin-amd64",
       "size": 8437968,
-      "sha256": "717dcd5888c6e106d5360ca5de9f11623d59285152a7ef3f09e36c98d3e4d944"
+      "sha256": "fce5b931efa7f12604681c8cac495f45bca5396ebcd5dae12351eea87efe40a5"
     },
     {
       "os": "darwin",
       "arch": "arm64",
       "name": "synapse-agent-darwin-arm64",
       "size": 7916642,
-      "sha256": "5b7ec3369cc470d9298ba1ca703f641cbd9406c4f3a14eadcf42b8bbb8e85f53"
+      "sha256": "4f2f68100f520c087fa472211ceb2c28f736a2783c6db03b7aaa211b748b1a38"
     }
   ]
 }

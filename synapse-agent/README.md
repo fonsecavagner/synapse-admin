@@ -21,7 +21,7 @@ Agente próprio multiplataforma escrito em Go (**Linux**, **FreeBSD**, **OpenBSD
 ## Compilação (cross-compile)
 
 
-Requer Go 1.24+:
+Requer Go 1.27.3 ou superior, conforme a diretiva do módulo em `go.mod`:
 
 ```bash
 cd synapse-agent

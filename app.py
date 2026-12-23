@@ -42,6 +42,7 @@ from ticket_sla import ticket_sla_deadline, visible_overdue_ticket_ids
 from ticket_dashboard import TICKET_QUEUE_CATEGORIES, aggregate_ticket_activity_by_month, clear_ticket_selection, ticket_chart_style, ticket_month_labels, ticket_queue_predicate
 from ticket_timeline import SERVICE_MODES, WORK_CAUSES, WORK_RESULTS, activity_kind_for_status, build_timeline, format_duration, format_local_activity_datetime, matching_reply_templates, total_activity_minutes, visible_timeline_events
 from activity_reporting import sort_activities_for_report
+from pagination_state import reset_page_on_signature_change
 from ticket_notifications import format_ticket_notification, send_telegram_message, validate_telegram_settings
 from ticket_worker import start_background_worker
 from record_locks import acquire_record_lock, check_record_lock, ensure_lock_schema, get_record_lock, release_record_lock, release_session_locks, renew_record_lock
@@ -1113,6 +1114,9 @@ def _initialize_db_schema():
         conn.execute("CREATE INDEX IF NOT EXISTS idx_clients_contract_expiration ON clients(contract_expiration)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_accesses_machine ON accesses(machine_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_machine_activities_machine_date ON machine_activities(machine_id,activity_date)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_machine_activities_date_machine ON machine_activities(activity_date,machine_id,start_time,id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_ticket_activities_date_ticket ON ticket_activities(activity_date,ticket_id,start_time,id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_tickets_activity_id ON tickets(activity_id) WHERE activity_id IS NOT NULL")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_client_emails_client ON client_emails(client_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_logs(created_at)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_audit_user ON audit_logs(username)")
@@ -5791,6 +5795,12 @@ def _render_main_page_content():
         status_filter = filter_cols[1].multiselect("Status", ticket_status_values, key="ticket_statuses_filter", help="Este filtro é combinado com a categoria selecionada acima.")
         priority_filter = filter_cols[2].selectbox("Prioridade", ["Todas", "Urgente", "Alta", "Normal", "Baixa"], key="ticket_priority_filter")
         assignee_filter = filter_cols[3].selectbox("Responsável", list(assignee_labels), key="ticket_assignee_filter")
+        reset_page_on_signature_change(
+            st.session_state,
+            page_key="ticket_page",
+            signature_key="_ticket_page_filter_signature",
+            signature=(queue_category, ticket_search, tuple(status_filter), priority_filter, assignee_filter),
+        )
         with db() as conn:
             ticket_query = """SELECT t.*,c.name AS client_name,c.company AS client_company,c.sla AS client_sla,c.ticket_notify_channels,c.ticket_telegram_chat_id,m.name AS machine_name,m.client_machine_number,u.full_name AS assignee_name
                 FROM tickets t LEFT JOIN clients c ON c.id=t.client_id LEFT JOIN machines m ON m.id=t.machine_id LEFT JOIN users u ON u.id=t.assigned_to"""
@@ -5821,7 +5831,7 @@ def _render_main_page_content():
             total_ticket_rows = int(conn.execute("SELECT COUNT(*) FROM tickets t LEFT JOIN clients c ON c.id=t.client_id LEFT JOIN machines m ON m.id=t.machine_id" + archive_where, t_params).fetchone()[0])
             page_size = 100
             page_count = max(1, (total_ticket_rows + page_size - 1) // page_size)
-            ticket_page = int(st.number_input("Página da fila", min_value=1, max_value=page_count, value=min(int(st.session_state.get("ticket_page", 1)), page_count), step=1, key="ticket_page"))
+            ticket_page = int(st.number_input("Página da fila", min_value=1, max_value=page_count, value=st.session_state["ticket_page"], step=1, key="ticket_page"))
             ticket_rows = conn.execute(ticket_query + archive_where + " ORDER BY CASE t.status WHEN 'Fechado' THEN 2 WHEN 'Cancelado' THEN 3 WHEN 'Resolvido' THEN 1 ELSE 0 END,t.updated_at DESC,t.id DESC LIMIT %s OFFSET %s", [*t_params, page_size, (ticket_page - 1) * page_size]).fetchall()
             active_ticket_users = conn.execute("SELECT id,full_name,username FROM users WHERE active=1 AND role<>'admin' AND dashboard_viewer=0 ORDER BY full_name").fetchall()
             sla_now = parse_timestamp(now()) or datetime.now().astimezone()
@@ -8930,8 +8940,6 @@ def _render_main_page_content():
             access_company_col, access_size_col, access_page_col = st.columns([2.2, 1, 1])
             selected_company = access_company_col.selectbox("Filtrar por empresa", ["Todas as empresas", *companies], key="view_access_company_filter") if companies else "Todas as empresas"
             access_page_size = access_size_col.selectbox("Acessos por página", [25, 50, 100], index=1, key="view_access_page_size")
-            access_page_number = access_page_col.number_input("Página", min_value=1, max_value=100000, value=1, step=1, key="view_access_page_number")
-            st.caption(f"Página {int(access_page_number)} · exibindo até {int(access_page_size)} acessos.")
         else:
             selected_company = "Todas as empresas"
             access_page_size, access_page_number = 1, 1
@@ -8949,12 +8957,30 @@ def _render_main_page_content():
                 va_conds.append(va_scope)
                 va_params.extend(va_scope_params)
             va_where = (" WHERE " + " AND ".join(va_conds)) if va_conds else ""
+            total_access_rows = int(conn.execute(
+                "SELECT COUNT(*) FROM accesses a JOIN machines m ON m.id=a.machine_id JOIN clients c ON c.id=m.client_id" + va_where,
+                va_params,
+            ).fetchone()[0])
+            if selected_access_id is None:
+                access_page_count = max(1, (total_access_rows + int(access_page_size) - 1) // int(access_page_size))
+                access_page_number = reset_page_on_signature_change(
+                    st.session_state,
+                    page_key="view_access_page_number",
+                    signature_key="_view_access_page_signature",
+                    signature=(selected_company, int(access_page_size)),
+                    max_page=access_page_count,
+                )
+                access_page_number = access_page_col.number_input(
+                    "Página", min_value=1, max_value=access_page_count,
+                    value=access_page_number, step=1, key="view_access_page_number",
+                )
+                st.caption(f"{total_access_rows} acesso(s) · página {int(access_page_number)} de {access_page_count} · até {int(access_page_size)} por página.")
             accesses = conn.execute(
                 access_query + va_where + " ORDER BY COALESCE(NULLIF(c.company,''),c.name),m.name,a.service_name LIMIT %s OFFSET %s",
                 [*va_params, int(access_page_size), (int(access_page_number) - 1) * int(access_page_size)],
             ).fetchall()
         if not accesses:
-            st.info("Nenhum acesso cadastrado.")
+            st.info("Nenhum acesso cadastrado." if total_access_rows == 0 else "Não há acessos nesta página para os filtros atuais.")
         grouped_accesses = {}
         for access in accesses:
             group_key = (access["machine_pk"], access["client_company"] or access["client_name"], access["machine_name"], access["machine_id_display"])
