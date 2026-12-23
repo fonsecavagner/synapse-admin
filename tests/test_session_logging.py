@@ -116,3 +116,15 @@ def test_login_cookie_bootstrap_avoids_sandboxed_top_level_navigation():
     assert "window.location.reload();" in app_source
     assert "form.target='_top'" not in app_source
     assert "form.submit();" not in app_source
+
+
+def test_auth_cookie_request_marker_is_cleared_before_each_request_read():
+    app_source = (Path(__file__).resolve().parents[1] / "app.py").read_text(encoding="utf-8")
+    controller = app_source[app_source.index("class HttpOnlyAuthCookieController"):]
+    getter = controller[controller.index("    def get(self, name: str):"):controller.index("    def set(self, name: str, value: str,")]
+    assert getter.index('st.session_state.pop("_auth_cookie_read_from_request", None)') < getter.index("self._request_cookies()")
+    setter = controller[controller.index("    def set(self, name: str, value: str,"):controller.index("    def remove(self, name: str,")]
+    assert 'reload_on_success = st.session_state.get("_auth_cookie_read_from_request") != value' in setter
+    login = app_source[app_source.index("def set_login(cookie_controller):"):app_source.index("@st.fragment(run_every=10)")]
+    assert 'if st.session_state.get("_auth_cookie_read_from_request") == token:' in login
+    assert login.index('if st.session_state.get("_auth_cookie_read_from_request") == token:') < login.index("install_session_activity_monitor()")

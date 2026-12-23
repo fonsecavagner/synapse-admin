@@ -3119,6 +3119,11 @@ class HttpOnlyAuthCookieController:
         return self._request_cookies()
 
     def get(self, name: str):
+        # This marker describes the current HTTP request only. Streamlit
+        # session_state survives reruns, so retaining it when a later request
+        # omits the cookie can falsely suppress a needed cookie handoff.
+        if name == AUTH_COOKIE_NAME:
+            st.session_state.pop("_auth_cookie_read_from_request", None)
         value = self._request_cookies().get(name)
         if value:
             st.session_state["_auth_cookie_read_from_request"] = value
@@ -3170,7 +3175,7 @@ class HttpOnlyAuthCookieController:
         last_attempt = float(st.session_state.get("_auth_cookie_last_attempt_at", 0) or 0)
         if time.time() - last_attempt < 5:
             return
-        reload_on_success = bool(st.session_state.get("_auth_login_completion_this_run"))
+        reload_on_success = st.session_state.get("_auth_cookie_read_from_request") != value
         if _queue_http_only_cookie_request("POST", value, reload_on_success=reload_on_success):
             st.session_state["_auth_cookie_last_attempt_at"] = time.time()
             st.session_state.pop("_auth_cookie_pending", None)
@@ -3370,7 +3375,11 @@ def set_login(cookie_controller):
                 st.session_state.user = current
                 st.session_state.auth_session_token = token
                 persist_auth_cookie(cookie_controller, token, idle_timeout, no_idle_expiration=no_idle_expiration)
-                install_session_activity_monitor()
+                # Do not start /activity or /tab polling from in-memory state
+                # alone. The cookie bridge may still be issuing the HttpOnly
+                # cookie; those early requests otherwise race it and return 401.
+                if st.session_state.get("_auth_cookie_read_from_request") == token:
+                    install_session_activity_monitor()
                 return
             audit_event("SESSION_IDLE_TIMEOUT", "user", session_row["id"], {"idle_timeout_minutes": idle_timeout}, actor=dict(session_row))
             log_session_event("session_restore", "denied", reason="session_idle_timeout", throttle_seconds=30)

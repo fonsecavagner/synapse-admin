@@ -2276,18 +2276,21 @@ def _render_custom_dashboards_tab(
     can_edit = bool(can_edit_monitoring or is_admin_user)
 
     def _exit_dashboard_fullscreen() -> None:
-        """Restore the route and rerun the page fragment containing monitoring.
+        """Stop rotation and rebuild the route that owns the fullscreen view.
 
-        A full-app rerun refreshes the shell outside ``main_page_content`` but
-        can leave that fragment's old body mounted, producing a blank/home
-        content area while the sidebar still selects Monitoração.
+        This callback can run inside the nested rotating fragment. A fragment-
+        scoped rerun would only advance that fragment to another dashboard;
+        the app rerun is required to remount the normal monitoring route.
         """
         return_page = st.session_state.get("dash_fullscreen_return_page")
         if return_page:
             st.session_state["current_page"] = return_page
+        st.session_state["dash_fullscreen_rotation"] = False
+        st.session_state[f"dash_rot_active_{client_id}"] = False
+        st.session_state[f"dash_rot_idx_{client_id}"] = 0
         st.session_state["dash_fullscreen_active"] = False
         st.session_state["dash_fullscreen_trigger_js"] = "exit"
-        st.rerun(scope="fragment")
+        st.rerun(scope="app")
 
     if not fullscreen_mode:
         top2.markdown("<div style='height:27px;font-size:0.875rem;line-height:1.5rem'>Visualização rotativa</div>", unsafe_allow_html=True)
