@@ -41,6 +41,7 @@ from ticket_history import administrator_can_reopen_ticket, operator_can_triage,
 from ticket_sla import ticket_sla_deadline, visible_overdue_ticket_ids
 from ticket_dashboard import TICKET_QUEUE_CATEGORIES, aggregate_ticket_activity_by_month, clear_ticket_selection, ticket_chart_style, ticket_month_labels, ticket_queue_predicate
 from ticket_timeline import SERVICE_MODES, WORK_CAUSES, WORK_RESULTS, activity_kind_for_status, build_timeline, format_duration, format_local_activity_datetime, matching_reply_templates, total_activity_minutes, visible_timeline_events
+from activity_reporting import sort_activities_for_report
 from ticket_notifications import format_ticket_notification, send_telegram_message, validate_telegram_settings
 from ticket_worker import start_background_worker
 from record_locks import acquire_record_lock, check_record_lock, ensure_lock_schema, get_record_lock, release_record_lock, release_session_locks, renew_record_lock
@@ -7834,9 +7835,13 @@ def _render_main_page_content():
                 if include_activities:
                     activity_rows = []
                     activities_by_machine = get_machine_activities_bulk(all_report_machines, activity_date_from, activity_date_to)
-                    for machine in all_report_machines:
-                        for activity in activities_by_machine.get(machine["id"], []):
-                            activity_rows.append([f"{machine['client_company'] or machine['client_name']}", f"ID{machine['client_machine_number']:04d}", machine["name"], display_date(activity["activity_date"]), activity["start_time"], activity["end_time"], activity["description"]])
+                    machines_by_id = {int(machine["id"]): machine for machine in all_report_machines}
+                    activity_records = [activity for machine_activities in activities_by_machine.values() for activity in machine_activities]
+                    for activity in sort_activities_for_report(activity_records):
+                        machine = machines_by_id.get(int(activity["machine_id"]))
+                        if machine is None:
+                            continue
+                        activity_rows.append([f"{machine['client_company'] or machine['client_name']}", f"ID{machine['client_machine_number']:04d}", machine["name"], display_date(activity["activity_date"]), activity["start_time"], activity["end_time"], activity["description"]])
                     report_sections.append({"title": "Atividades das máquinas no período", "headers": ["Empresa", "ID", "Máquina", "Data", "Início", "Fim", "Descrição"], "rows": activity_rows})
             elif report_category == "Contratos":
                 report_title = "Relatório de contratos"
@@ -7916,9 +7921,13 @@ def _render_main_page_content():
                 if include_activities:
                     activity_rows = []
                     activities_by_machine = get_machine_activities_bulk(client_machines, activity_date_from, activity_date_to)
-                    for machine in client_machines:
-                        for activity in activities_by_machine.get(machine["id"], []):
-                            activity_rows.append([f"ID{machine['client_machine_number']:04d}", machine["name"], display_date(activity["activity_date"]), activity["start_time"], activity["end_time"], activity["description"]])
+                    machines_by_id = {int(machine["id"]): machine for machine in client_machines}
+                    activity_records = [activity for machine_activities in activities_by_machine.values() for activity in machine_activities]
+                    for activity in sort_activities_for_report(activity_records):
+                        machine = machines_by_id.get(int(activity["machine_id"]))
+                        if machine is None:
+                            continue
+                        activity_rows.append([f"ID{machine['client_machine_number']:04d}", machine["name"], display_date(activity["activity_date"]), activity["start_time"], activity["end_time"], activity["description"]])
                     section_title = "Atividades do cliente no período" if individual_type == "Somente atividades" else "Atividades das máquinas no período"
                     report_sections.append({"title": section_title, "headers": ["ID", "Máquina", "Data", "Início", "Fim", "Descrição"], "rows": activity_rows})
                 report_signature = json.dumps([report_scope, client_for_report["id"], individual_type, selected_machine_ids, include_activities, include_machine_accesses, activity_date_from, activity_date_to], ensure_ascii=False)
