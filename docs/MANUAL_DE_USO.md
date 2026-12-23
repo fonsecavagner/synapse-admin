@@ -221,7 +221,7 @@ Financeiro é **rascunho e acompanhamento manual**: não emite NFS-e automaticam
 
 ## Relatórios
 
-**Relatórios** oferece visões de clientes, máquinas, contratos, atividades e chamados conforme `can_access_reports`. A **atividade do cliente** é ordenada por data e período, preservando a cronologia, não apenas a ordem de inserção. Filtre cliente/período e as opções de atendimento disponíveis.
+**Relatórios** oferece visões de clientes, máquinas, contratos, atividades e chamados conforme `can_access_reports`. A **atividade do cliente** é ordenada por data e hora, não pela máquina ou pela ordem de inserção, e por padrão vai da mais antiga para a mais nova. No bloco do período há a opção **Ordem das atividades**: *Mais antigas primeiro (padrão)* ou *Mais recentes primeiro*, esta apenas quando o usuário escolhe. A ordem escolhida aparece no resumo do PDF. Filtre cliente/período e as opções de atendimento disponíveis.
 
 O PDF usa empresa, título e logo configurados em **Minha empresa**, com data/hora do servidor e páginas. Logo PNG/JPEG é redimensionado e normalizado. **Relatórios de Monitoração** apresenta inventário, métricas e estados permitidos, com versão filtrada para contas de painéis.
 

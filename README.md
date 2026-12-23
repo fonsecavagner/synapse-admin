@@ -35,7 +35,7 @@ A distribuição é destinada à **instalação nova** e cria os schemas `app` e
 | **Monitoração** | Visão Geral de Clientes, Dashboards Personalizados, Painel Geral, Detalhes da Máquina, Dispositivos SNMP, Agentes/Chaves/SNMP, relatórios e downloads. |
 | **CRM** | Oportunidades comerciais e Propostas com editor, modelos, link público e aceite. |
 | **Financeiro** | Sete abas de acompanhamento manual: faturas/NFS-e, contratos/cobranças, lançamentos, OFX, conciliação, meios de pagamento e relatórios. |
-| **Relatórios** | PDFs de cadastros, contratos, chamados, atividades por data e monitoração autorizada. |
+| **Relatórios** | PDFs de cadastros, contratos, chamados, atividades por data (mais antigas primeiro por padrão) e monitoração autorizada. |
 | **Minha Empresa** | Dados da prestadora e identidade visual dos relatórios. |
 | **Configurações** | Usuários, HTTPS, auditoria, SMTP/assinaturas, chamados por email, campos/respostas, Telegram, notificações internas, backup/restauração e licenças. |
 
