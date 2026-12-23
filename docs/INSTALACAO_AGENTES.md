@@ -382,3 +382,5 @@ A tabela mostra tipo (Sistema, Disco, Interface, Processo, Serviço, Plugin, SNM
 
 O comando `status` mostra ainda **Último envio aceito** e **Último erro de envio**. O rótulo `Estado: ATIVO` indica apenas que o `config.json` está pareado e não revogado; a confirmação de comunicação vem desses dois campos ou do painel do servidor. Diagnóstico detalhado: [Agente offline no painel](AGENTE_OFFLINE_E_DIAGNOSTICO.md).
 
+
+Referência completa de todos os subcomandos e flags do agente: [Manual de uso — Comandos do agente na linha de comando](MANUAL_DE_USO.md#comandos-do-agente-na-linha-de-comando).

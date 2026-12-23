@@ -156,6 +156,51 @@ Uma regra pode ser silenciada, ativa/inativa e abrir/fechar chamados quando a in
 
 **Agentes** é a aba de downloads por SO/arquitetura, versão e checksum. Downloads oficiais são distintos da configuração da coleta. Use arquitetura correta e verifique integridade.
 
+### Comandos do agente na linha de comando
+
+Os comandos abaixo rodam na máquina monitorada. No Linux o executável fica em `/usr/local/bin/synapse-agent`, o serviço systemd chama-se `SynapseAgent` e o arquivo padrão é `/etc/synapse-agent/config.json` (`sudo` é necessário para ler a configuração). No Windows use `C:\ProgramData\SynapseAgent\synapse-agent.exe` com `C:\ProgramData\SynapseAgent\config.json`; no macOS o padrão é `/Library/Application Support/SynapseAgent/config.json`.
+
+| Comando | O que faz |
+|---|---|
+| `synapse-agent help` | Mostra a ajuda com todos os subcomandos. |
+| `synapse-agent version` | Versão e sistema/arquitetura do executável. |
+| `synapse-agent enroll --server URL --token TOKEN` | Pareia a máquina usando o token gerado no painel. |
+| `synapse-agent status` | Configuração, estado do pareamento, **Último envio aceito** e **Último erro de envio**. |
+| `synapse-agent once` | Faz uma coleta e um envio imediatos, mostrando o erro exato devolvido pelo servidor. |
+| `synapse-agent run` | Executa o laço do agente (usado pelo serviço; normalmente não é chamado à mão). |
+| `synapse-agent checks results [--json]` | **Lista todos os itens monitorados localmente**: tipo, nome, origem, estado, duração e valor da última coleta, incluindo plugins, SNMP e REST. |
+| `synapse-agent snmp list` | Alvos SNMP locais e alvos recebidos do servidor. |
+| `synapse-agent snmp test --host IP` | Teste SNMP único, sem salvar o alvo nem criar amostras. |
+| `synapse-agent snmp add --name NOME --host IP` | Cadastra um alvo SNMP local (modo híbrido). |
+| `synapse-agent snmp remove --name NOME` | Remove um alvo SNMP local. |
+| `synapse-agent plugins list` | Plugins remotos sincronizados e se a execução está autorizada. |
+| `synapse-agent plugins mode --allow-remote=true\|false` | Remove ou reativa o bloqueio local de plugins remotos. |
+| `synapse-agent install-service` / `uninstall-service` | Instala ou remove o serviço nativo (systemd, Windows Service, launchd). |
+| `synapse-agent start-service` / `stop-service` | Inicia ou para o serviço. |
+
+Parâmetros opcionais (`synapse-agent <comando> -h` mostra todos):
+
+- `enroll`: `--interval 60|120|180|300`, `--ca-cert /caminho/ca.pem`, `--config PATH`, `--plugins-dir DIR`, `--allow-remote-plugins`, `--interactive` (pergunta os dados ausentes). `--insecure` foi removido.
+- `status`, `once`, `run`, `checks results`, `snmp`, `plugins`: `--config PATH` (e `--json` em `checks results`).
+- `snmp test`: `--port 161`, `--version v1|v2c|v3`, `--community`, `--v3-user`, `--v3-level noAuthNoPriv|authNoPriv|authPriv`, `--v3-auth-proto MD5|SHA|SHA256|SHA512`, `--v3-auth-pass`, `--v3-priv-proto DES|AES|AES192|AES256`, `--v3-priv-pass`, `--name`.
+- `snmp add`: as mesmas credenciais do `snmp test`, mais `--oids nome=oid,nome2=oid2` e `--allow-local-snmp=true|false`.
+- `snmp remove`: `--name NOME`.
+
+Exemplos de diagnóstico no Linux:
+
+```bash
+# Item monitorados da última coleta
+sudo /usr/local/bin/synapse-agent checks results --config /etc/synapse-agent/config.json
+# Ver o erro exato de comunicação com o servidor
+sudo /usr/local/bin/synapse-agent once --config /etc/synapse-agent/config.json
+# Log do serviço
+sudo journalctl -u SynapseAgent -n 50 --no-pager
+# Relógio do host (o servidor tolera até 5 min de diferença)
+timedatectl status
+```
+
+No servidor: `date -u` para comparar o relógio e `sudo journalctl -u synapse-admin.service --since "-15 min" --no-pager | grep -iE 'agent_ingest_rejected|ingest'` para ver o motivo das rejeições. Agente com `Estado: ATIVO` no cliente e OFFLINE no painel indica envio recusado: consulte [Agente offline no painel](AGENTE_OFFLINE_E_DIAGNOSTICO.md).
+
 ## CRM e Propostas
 
 **CRM** apresenta **Oportunidades** e **Propostas** conforme permissões. Oportunidades registra cliente, contato, título, valor estimado, etapa, probabilidade, previsão e observações. A movimentação comercial é manual; não cria fatura automaticamente.
