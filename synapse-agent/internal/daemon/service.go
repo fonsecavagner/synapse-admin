@@ -6,6 +6,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"math/rand/v2"
 	"runtime"
@@ -110,16 +111,36 @@ func RunOnce(ctx context.Context, configPath string, col *collector.Collector, f
 	var policy *transport.ServerPolicy
 	var snmpTestRequest *transport.SNMPTestRequest
 	for _, item := range items {
-		policy, err = client.Ingest(ctx, cfg, item.Payload)
+		// A server-side counter ahead of this agent (database restore, restored
+		// config.json) rejects every push as replay. Fast-forward the local
+		// sequence once per attempt and resend the same payload.
+		var resyncs int
+		for {
+			policy, err = client.Ingest(ctx, cfg, item.Payload)
+			if !errors.Is(err, transport.ErrSeqResync) {
+				break
+			}
+			resyncs++
+			if logger != nil {
+				logger.Printf("AVISO: %v; novo contador local=%d", err, cfg.LastSeq)
+			}
+			if saveErr := config.Save(configPath, cfg); saveErr != nil {
+				return nil, saveErr
+			}
+			if resyncs >= 3 {
+				err = fmt.Errorf("sequência anti-replay não estabilizou após %d tentativas: %w", resyncs, err)
+				break
+			}
+		}
 		if err != nil {
-			if errors.Is(err, transport.ErrRevoked) {
-				_ = config.Save(configPath, cfg)
-				if logger != nil {
-					logger.Printf("AVISO: chaves do agente revogadas pelo servidor (%s). Reemita o token no Synapse Admin e execute 'synapse-agent enroll'.", cfg.RevokedReason)
-				}
+			recordPushOutcome(cfg, err)
+			_ = config.Save(configPath, cfg)
+			if errors.Is(err, transport.ErrRevoked) && logger != nil {
+				logger.Printf("AVISO: chaves do agente revogadas pelo servidor (%s). Reemita o token no Synapse Admin e execute 'synapse-agent enroll'.", cfg.RevokedReason)
 			}
 			return nil, err
 		}
+		recordPushOutcome(cfg, nil)
 		if policy != nil {
 			if policy.Config.SNMPTestRequest != nil {
 				snmpTestRequest = policy.Config.SNMPTestRequest
@@ -166,6 +187,27 @@ func RunOnce(ctx context.Context, configPath string, col *collector.Collector, f
 		}
 	}
 	return policy, nil
+}
+
+// recordPushOutcome keeps the last accepted push time or the last rejection reason
+// in config.json so "synapse-agent status" reflects real server communication.
+func recordPushOutcome(cfg *config.Config, err error) {
+	if cfg == nil {
+		return
+	}
+	stamp := time.Now().UTC().Format(time.RFC3339)
+	if err != nil {
+		msg := err.Error()
+		if len(msg) > 400 {
+			msg = msg[:400]
+		}
+		cfg.LastError = msg
+		cfg.LastErrorAt = stamp
+		return
+	}
+	cfg.LastSuccessAt = stamp
+	cfg.LastError = ""
+	cfg.LastErrorAt = ""
 }
 
 func runSNMPTestRequest(ctx context.Context, client *transport.Client, cfg *config.Config, request *transport.SNMPTestRequest, configPath string) error {
@@ -230,6 +272,12 @@ func (p *Program) runLoop(ctx context.Context) {
 			if errors.Is(err, transport.ErrRevoked) {
 				// Back off while waiting for administrator to re-enroll this host.
 				interval = 300
+			}
+			var skew *transport.ClockSkewError
+			if errors.As(err, &skew) {
+				// The server rejects every push until the host clock is fixed;
+				// retry every two minutes so recovery is automatic.
+				interval = 120
 			}
 		} else {
 			firstRun = false

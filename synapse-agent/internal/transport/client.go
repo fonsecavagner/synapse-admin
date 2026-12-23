@@ -30,6 +30,64 @@ import (
 // ErrRevoked signals that the server revoked this agent's keys or bumped key_generation.
 var ErrRevoked = errors.New("agente revogado ou chaves expiradas no servidor")
 
+// ErrSeqResync signals that the server already accepted a higher replay-protection
+// sequence (for example after a server database restore or a restored agent
+// config). cfg.LastSeq was fast-forwarded to the server value; the caller may
+// resend the current payload with the new sequence.
+var ErrSeqResync = errors.New("sequência local atrasada em relação ao servidor; contador ressincronizado")
+
+// ClockSkewError reports that the server rejected the envelope timestamp because
+// the agent clock differs from the server clock beyond the accepted tolerance.
+type ClockSkewError struct {
+	OffsetSeconds    int64
+	ToleranceSeconds int64
+}
+
+func (e *ClockSkewError) Error() string {
+	dir := "adiantado"
+	if e.OffsetSeconds < 0 {
+		dir = "atrasado"
+	}
+	abs := e.OffsetSeconds
+	if abs < 0 {
+		abs = -abs
+	}
+	return fmt.Sprintf(
+		"relógio do agente %s %ds em relação ao servidor (tolerância ±%ds); sincronize o relógio do host (ex.: 'sudo timedatectl set-ntp true' / chrony / w32tm) e a telemetria volta automaticamente",
+		dir, abs, e.ToleranceSeconds,
+	)
+}
+
+// ingestRejection carries the non-secret diagnostics of a rejected ingest.
+type ingestRejection struct {
+	Error            string
+	ServerLastSeq    int64
+	HasServerLastSeq bool
+	ServerTime       int64
+	HasServerTime    bool
+	ToleranceSeconds int64
+}
+
+func parseIngestRejection(body []byte) ingestRejection {
+	rej := ingestRejection{Error: extractErrorMessage(body), ToleranceSeconds: 300}
+	var m map[string]any
+	if err := json.Unmarshal(body, &m); err != nil {
+		return rej
+	}
+	if v, ok := m["server_last_seq"].(float64); ok && v >= 0 {
+		rej.ServerLastSeq = int64(v)
+		rej.HasServerLastSeq = true
+	}
+	if v, ok := m["server_time"].(float64); ok && v > 0 {
+		rej.ServerTime = int64(v)
+		rej.HasServerTime = true
+	}
+	if v, ok := m["tolerance_seconds"].(float64); ok && v > 0 {
+		rej.ToleranceSeconds = int64(v)
+	}
+	return rej
+}
+
 // ServerPolicy is decrypted from the server's reply to /api/agent/v1/ingest.
 type ServerPolicy struct {
 	Accepted      bool   `json:"accepted"`
@@ -295,13 +353,21 @@ func (c *Client) Ingest(ctx context.Context, cfg *config.Config, payload any) (*
 	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 
 	if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusUnauthorized {
-		msg := extractErrorMessage(respBody)
+		rej := parseIngestRejection(respBody)
+		msg := rej.Error
 		if strings.Contains(msg, "agent_revoked") ||
 			strings.Contains(msg, "key_generation_mismatch") ||
 			strings.Contains(msg, "agent_not_enrolled") {
 			cfg.Revoked = true
 			cfg.RevokedReason = msg
 			return nil, fmt.Errorf("%w: %s", ErrRevoked, msg)
+		}
+		if msg == "replay_detected" && rej.HasServerLastSeq && rej.ServerLastSeq > cfg.LastSeq {
+			cfg.LastSeq = rej.ServerLastSeq
+			return nil, fmt.Errorf("%w: local=%d servidor=%d", ErrSeqResync, nextSeq, rej.ServerLastSeq)
+		}
+		if msg == "timestamp_out_of_window" && rej.HasServerTime {
+			return nil, &ClockSkewError{OffsetSeconds: ts - rej.ServerTime, ToleranceSeconds: rej.ToleranceSeconds}
 		}
 		return nil, fmt.Errorf("servidor rejeitou telemetria (HTTP %d): %s", resp.StatusCode, msg)
 	}

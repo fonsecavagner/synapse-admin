@@ -296,6 +296,16 @@ func cmdStatus(args []string) error {
 	fmt.Printf("Fingerprint          : %s\n", cfg.KeyFingerprint)
 	fmt.Printf("Intervalo            : %ds\n", cfg.IntervalSeconds)
 	fmt.Printf("Última sequência     : %d\n", cfg.LastSeq)
+	lastOK := cfg.LastSuccessAt
+	if lastOK == "" {
+		lastOK = "nunca registrado (atualize o agente para acompanhar)"
+	}
+	fmt.Printf("Último envio aceito  : %s\n", lastOK)
+	if strings.TrimSpace(cfg.LastError) != "" {
+		fmt.Printf("Último erro de envio : %s (%s)\n", cfg.LastError, cfg.LastErrorAt)
+		fmt.Println("                       'Estado: ATIVO' indica apenas o pareamento local; veja 'journalctl -u SynapseAgent -n 20'.")
+	}
+	fmt.Println("Checks locais        : synapse-agent checks results [--json]")
 	snmpMode := "Centralizado pela interface web do servidor (recomendado)"
 	if cfg.AllowLocalSNMP {
 		snmpMode = "Híbrido (servidor + alvos locais habilitados)"
