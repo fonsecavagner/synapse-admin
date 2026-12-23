@@ -40,6 +40,13 @@ def test_fresh_install_bootstrap_declares_current_ticket_structures():
     } <= tables
 
 
+def test_fresh_install_bootstrap_declares_activity_report_indexes():
+    app_source = (ROOT / "app.py").read_text(encoding="utf-8")
+    assert "idx_machine_activities_date_machine ON machine_activities(activity_date,machine_id,start_time,id)" in app_source
+    assert "idx_ticket_activities_date_ticket ON ticket_activities(activity_date,ticket_id,start_time,id)" in app_source
+    assert "idx_tickets_activity_id ON tickets(activity_id)" in app_source
+
+
 def test_fresh_install_bootstrap_declares_current_telemetry_structures():
     source = (ROOT / "telemetry.py").read_text(encoding="utf-8")
     tables = _created_tables(source)
