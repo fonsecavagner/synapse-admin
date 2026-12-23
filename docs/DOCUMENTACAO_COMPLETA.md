@@ -1,5 +1,10 @@
 # Documentação completa do Synapse Admin
 
+> [!TIP]
+> 🍕 **Apoie o projeto.** Se você gostou do projeto, me pague uma pizza. **Pix:** `pix@vagnerfonseca.com.br`
+>
+> O Synapse Admin é desenvolvido de forma independente e distribuído gratuitamente sob a AGPL-3.0. Se ele economizou seu tempo ou ajudou a organizar sua empresa, considere uma contribuição. É opcional, sem contrapartida e não dá acesso a suporte ou licença comercial.
+
 ## 1. Visão geral do sistema
 
 Synapse Admin é uma aplicação de gestão e monitoração para prestadores de TI. Reúne cadastros de clientes, inventário de máquinas, credenciais de acessos, chamados manuais/importados por e-mail, painéis de monitoração, CRM, propostas, acompanhamento financeiro e relatórios. A interface é Python/Streamlit e o banco é **PostgreSQL**, com schemas `app` e `telemetry` no mesmo banco. O site institucional é mantido separadamente, no repositório `fonsecavagner/fonsecavagner.github.io` (GitHub Pages, https://fonsecavagner.github.io/), e não faz parte do pacote nem deste repositório.
@@ -121,6 +126,12 @@ O cookie de autenticação não é um JWT com permissões gravadas para sempre. 
 ### Criptografia e acesso aos clientes
 
 A criptografia Fernet protege credenciais e configurações sensíveis. A API de agentes usa negociação **X25519 + Ed25519 + HKDF-SHA256 + AES-256-GCM**, com autenticação mútua, chave individual por máquina e geração/revogação. A assinatura protege a resposta de política; TLS protege o transporte. A diferença máxima aceita no relógio cliente/servidor é **±5 minutos**. Em produção, configure CA confiável e valide o certificado; CA interna/autoassinada deve ser explicitamente confiável no cliente.
+
+### Hosts aceitos pelo painel e limites do servidor web
+
+O Streamlit só aceita conexões dos hosts listados em `SYNAPSE_ALLOWED_HOSTS`, sempre mesclados com o host de `SESSION_COOKIE_GATEWAY_ALLOWED_ORIGIN`, `PUBLIC_APP_URL`, `localhost`, `127.0.0.1` e `[::1]` (defesa contra DNS rebinding). Os valores são apenas nomes, sem esquema nem porta. Um host não listado causa painel em branco e o log `Rejecting WebSocket connection with disallowed Origin or Host header`; basta acrescentá-lo à variável e reiniciar. Detalhes em [INSTALACAO_SERVIDOR_E_CONFIGURACAO.md](INSTALACAO_SERVIDOR_E_CONFIGURACAO.md), seção 3.4.
+
+Limites configuráveis por variável de ambiente: `SYNAPSE_MAX_UPLOAD_MB` (25), `SYNAPSE_MAX_MESSAGE_MB` (50), `SYNAPSE_WS_MAX_CONNECTIONS_PER_IP` (6), `SYNAPSE_HTTP_MAX_REQUESTS_PER_IP` (600 por 10 s), `SYNAPSE_HEALTH_MAX_REQUESTS_PER_IP` (60 por minuto), `SYNAPSE_HSTS_MAX_AGE` (180 dias), `SYNAPSE_BEHIND_TRUSTED_PROXY` (usar `X-Forwarded-For`, somente atrás de proxy) e `SYNAPSE_STREAMLIT_BIND`. Na API de agentes: `SYNAPSE_AGENT_API_WORKERS` (32), `SYNAPSE_AGENT_API_MAX_CONNECTIONS` (256), `SYNAPSE_AGENT_API_BACKLOG` (512), `SYNAPSE_AGENT_ENROLL_PER_IP_MIN` (30), `SYNAPSE_AGENT_INGEST_PER_IP_MIN` (300), `SYNAPSE_AGENT_JSON_MAX_DEPTH` (24), `SYNAPSE_AGENT_JSON_MAX_ITEMS` (20000) e `SYNAPSE_AGENT_TRUSTED_PROXIES` (IPs de proxy confiável). A tabela completa está em [SEGURANCA_SERVIDOR_ANTIATAQUES.md](SEGURANCA_SERVIDOR_ANTIATAQUES.md).
 
 `restrict_clients` e o conjunto autorizado filtram clientes, máquinas, acessos, atividades, chamados, financeiro, dashboards, SNMP e relatórios. O servidor impede gravações fora do escopo. Revelar uma senha exige `can_view_access_passwords` e revalida o vínculo; gera `REVEAL_ACCESS_PASSWORD`. Não logue credenciais nem transmita `config.json`/token para suporte não autorizado.
 
@@ -272,6 +283,8 @@ Modelos prontos e novos scripts personalizados passam por revisão, confirmaçã
 Plugins executam **localmente no host cliente, sem sandbox**, com identidade/privilégios do serviço do agente. Não há execução de scripts no servidor. Assinatura Ed25519, SHA-256, TLS e timeout reforçam integridade/controle, não isolamento. Um script pode acessar recursos permitidos ao usuário, alterar arquivos ou comprometer a máquina. O administrador precisa revisar origem/código, testar em ambiente controlado e limitar acesso.
 
 Regras heurísticas do Synapse e ocorrências ficam no banco. ClamAV opcional, quando instalado no servidor, examina arquivo temporário com timeout de 12 s; erro/indisponibilidade/infecção bloqueia entrega. O Synapse não instala/atualiza ClamAV. YARA/AMSI não são mecanismos integrados. Regras, eventos, SHA-256, fase, mecanismo e ocorrências permitem revisão; não há liberação automática. Ver [SEGURANCA_TRIAGEM_SCRIPTS.md](SEGURANCA_TRIAGEM_SCRIPTS.md).
+
+A proteção do servidor (Streamlit endurecido, gateway, API de agentes, nginx opcional, firewall ufw/iptables, fail2ban, sysctl, systemd, AppArmor), o instalador `scripts/install_protection.sh`, a auditoria `scripts/server_security_audit.py` e o teste de carga `scripts/agent_load_test.py` estão descritos em [SEGURANCA_SERVIDOR_ANTIATAQUES.md](SEGURANCA_SERVIDOR_ANTIATAQUES.md), com resultados de 200, 400, 600 e 800 agentes e o dimensionamento de hardware por quantidade de agentes.
 
 Descoberta mostra itens pendentes para aprovação/rejeição e órfãs/retidas com histórico. Desmarcar item/plugin remove da política; plugin atribuído deixa de ser enviado e arquivo gerenciado é removido no próximo contato. Veto local pode bloquear plugins remotos independentemente da política do servidor:
 

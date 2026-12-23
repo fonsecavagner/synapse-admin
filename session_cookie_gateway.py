@@ -28,6 +28,35 @@ _TAB_ID_RE = re.compile(r"^[A-Za-z0-9_-]{20,128}$")
 TAB_LEASE_SECONDS = 180
 CONNECTION_TIMEOUT_SECONDS = 10
 MAX_CONCURRENT_CONNECTIONS = 32
+# Defesa ativa: limite de requisições POST por IP (janela de 60 s). O cliente
+# legítimo envia ~1 /activity por aba a cada ~30 s e 1 /tab a cada 60 s.
+DEFAULT_MAX_REQUESTS_PER_MINUTE = 120
+
+
+class _PerIpRateLimiter:
+    """Janela fixa de 60 s por IP, em memória do processo do gateway."""
+
+    def __init__(self, limit: int, window_seconds: float = 60.0):
+        self.limit = max(0, int(limit))
+        self.window = float(window_seconds)
+        self._lock = threading.Lock()
+        self._state: dict[str, tuple[float, int]] = {}
+
+    def allow(self, ip: str) -> bool:
+        if self.limit <= 0:
+            return True
+        now = time.monotonic()
+        with self._lock:
+            start, count = self._state.get(ip, (now, 0))
+            if now - start >= self.window:
+                start, count = now, 0
+            count += 1
+            self._state[ip] = (start, count)
+            if len(self._state) > 4096:
+                stale = [k for k, (st, _c) in self._state.items() if now - st >= self.window]
+                for k in stale:
+                    self._state.pop(k, None)
+            return count <= self.limit
 
 
 def session_cookie_header(token: str, max_age: int | None, secure: bool = True,
@@ -204,7 +233,7 @@ def make_handler(database_path: str, allowed_origin: str, *, secure: bool = True
         raise ValueError("max_body_bytes must be between 1 and 65536")
 
     class SessionCookieHandler(BaseHTTPRequestHandler):
-        server_version = "SessionCookieGateway/1.0"
+        server_version = "Synapse"
         sys_version = ""
 
         def log_message(self, fmt, *args):
@@ -232,6 +261,15 @@ def make_handler(database_path: str, allowed_origin: str, *, secure: bool = True
                 duration_ms=duration, throttle_seconds=300 if frequent_success else (30 if status >= 400 else 0),
             )
 
+        def _rate_limited(self) -> bool:
+            limiter = getattr(self.server, "rate_limiter", None)
+            if limiter is None:
+                return False
+            if limiter.allow(self.client_address[0]):
+                return False
+            self._send(429, {"error": "rate_limited"})
+            return True
+
         def _send(self, status: int, payload: dict | None = None, *, cors: bool = False,
                   cookie: str | None = None):
             body = json.dumps(payload or {}, separators=(",", ":")).encode("utf-8")
@@ -240,6 +278,11 @@ def make_handler(database_path: str, allowed_origin: str, *, secure: bool = True
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            if getattr(self.server, "secure_transport", False):
+                self.send_header("Strict-Transport-Security", "max-age=15552000; includeSubDomains")
+            if status == 429:
+                self.send_header("Retry-After", "30")
             if cors:
                 self.send_header("Access-Control-Allow-Origin", allowed_origin)
                 self.send_header("Access-Control-Allow-Credentials", "true")
@@ -269,6 +312,8 @@ def make_handler(database_path: str, allowed_origin: str, *, secure: bool = True
             self.end_headers()
 
         def do_POST(self):
+            if self._rate_limited():
+                return
             if self.path == "/session-browser":
                 # Firefox privacy settings can reject Set-Cookie from an
                 # embedded cross-origin fetch. A top-level form POST makes
@@ -408,6 +453,8 @@ def make_handler(database_path: str, allowed_origin: str, *, secure: bool = True
             self._send(200, {"ok": True}, cors=True, cookie=cookie)
 
         def do_DELETE(self):
+            if self._rate_limited():
+                return
             if self.path != "/session":
                 self._send(404, {"error": "not_found"})
                 return
@@ -433,7 +480,8 @@ def create_server(address, database_path: str, allowed_origin: str, *, secure: b
                   cookie_name: str = AUTH_COOKIE_NAME, max_body_bytes: int = MAX_BODY_BYTES,
                   clock: Callable[[], float] = time.time,
                   max_concurrent_connections: int = MAX_CONCURRENT_CONNECTIONS,
-                  connection_timeout: float = CONNECTION_TIMEOUT_SECONDS) -> ThreadingHTTPServer:
+                  connection_timeout: float = CONNECTION_TIMEOUT_SECONDS,
+                  max_requests_per_minute: int = DEFAULT_MAX_REQUESTS_PER_MINUTE) -> ThreadingHTTPServer:
     """Construct (but do not start) a server on exactly the caller-supplied address."""
     handler = make_handler(database_path, allowed_origin, secure=secure,
                            cookie_name=cookie_name, max_body_bytes=max_body_bytes, clock=clock)
@@ -448,6 +496,8 @@ def create_server(address, database_path: str, allowed_origin: str, *, secure: b
 
         def __init__(self, *args, **kwargs):
             self.connection_timeout = connection_timeout
+            self.secure_transport = bool(secure)
+            self.rate_limiter = _PerIpRateLimiter(max_requests_per_minute)
             self._connection_slots = threading.BoundedSemaphore(max_concurrent_connections)
             super().__init__(*args, **kwargs)
 
@@ -510,6 +560,15 @@ def main(argv=None):
     if secure:
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.minimum_version = ssl.TLSVersion.TLSv1_2
+        context.options |= ssl.OP_NO_COMPRESSION
+        try:
+            context.set_ciphers(
+                "ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:"
+                "ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:"
+                "ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256"
+            )
+        except ssl.SSLError:
+            pass
         context.load_cert_chain(args.cert, args.key)
         server.socket = context.wrap_socket(server.socket, server_side=True)
     elif args.bind not in {"127.0.0.1", "::1", "localhost"}:

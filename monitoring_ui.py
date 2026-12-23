@@ -4930,8 +4930,8 @@ def render_monitoring_page(
                         )
                         as_c1, as_c2 = st.columns([2.2, 1.1])
                         if as_c1.button("Salvar atribuição de máquinas", key=f"synapse_assign_save_{sel_pid}", type="primary", width="stretch"):
-                            if not (can_edit_monitoring or is_admin_user):
-                                st.error("Sem permissão para atribuir plugins.")
+                            if not (is_admin_user and allowed_client_ids is None):
+                                st.error("Somente administradores com escopo global podem atribuir scripts aos agentes (o código executa no host sem sandbox).")
                                 st.stop()
                             chosen_mids = [machine_choice_map[l] for l in chosen_m_lbls]
                             if not _machines_in_allowed_scope(db_ctx, chosen_mids, allowed_client_ids):

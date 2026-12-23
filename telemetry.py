@@ -656,6 +656,7 @@ def release_client_dashboard_edit_lock(
     return True
 
 
+
 def ensure_telemetry_schema(tconn: Any) -> None:
     """Create telemetry tables for time-series, snapshots, inventory and SNMP."""
     execute_ddl_script(tconn,
@@ -669,20 +670,20 @@ def ensure_telemetry_schema(tconn: Any) -> None:
             cpu_percent DOUBLE PRECISION NOT NULL DEFAULT 0,
             cpu_load_1m DOUBLE PRECISION NOT NULL DEFAULT 0,
             ram_percent DOUBLE PRECISION NOT NULL DEFAULT 0,
-            ram_used_bytes INTEGER NOT NULL DEFAULT 0,
-            ram_total_bytes INTEGER NOT NULL DEFAULT 0,
+            ram_used_bytes BIGINT NOT NULL DEFAULT 0,
+            ram_total_bytes BIGINT NOT NULL DEFAULT 0,
             swap_percent DOUBLE PRECISION NOT NULL DEFAULT 0,
             disk_max_percent DOUBLE PRECISION NOT NULL DEFAULT 0,
             net_rx_bps DOUBLE PRECISION NOT NULL DEFAULT 0,
             net_tx_bps DOUBLE PRECISION NOT NULL DEFAULT 0,
-            tcp_established INTEGER NOT NULL DEFAULT 0,
-            tcp_listen INTEGER NOT NULL DEFAULT 0,
-            tcp_time_wait INTEGER NOT NULL DEFAULT 0,
-            tcp_close_wait INTEGER NOT NULL DEFAULT 0,
-            tcp_total INTEGER NOT NULL DEFAULT 0,
-            process_count INTEGER NOT NULL DEFAULT 0,
-            services_failed INTEGER NOT NULL DEFAULT 0,
-            uptime_seconds INTEGER NOT NULL DEFAULT 0,
+            tcp_established BIGINT NOT NULL DEFAULT 0,
+            tcp_listen BIGINT NOT NULL DEFAULT 0,
+            tcp_time_wait BIGINT NOT NULL DEFAULT 0,
+            tcp_close_wait BIGINT NOT NULL DEFAULT 0,
+            tcp_total BIGINT NOT NULL DEFAULT 0,
+            process_count BIGINT NOT NULL DEFAULT 0,
+            services_failed BIGINT NOT NULL DEFAULT 0,
+            uptime_seconds BIGINT NOT NULL DEFAULT 0,
             alerts_json TEXT NOT NULL DEFAULT '[]',
             network_interfaces_json TEXT NOT NULL DEFAULT '[]'
         );
@@ -701,20 +702,20 @@ def ensure_telemetry_schema(tconn: Any) -> None:
             cpu_percent DOUBLE PRECISION NOT NULL DEFAULT 0,
             cpu_load_1m DOUBLE PRECISION NOT NULL DEFAULT 0,
             ram_percent DOUBLE PRECISION NOT NULL DEFAULT 0,
-            ram_used_bytes INTEGER NOT NULL DEFAULT 0,
-            ram_total_bytes INTEGER NOT NULL DEFAULT 0,
+            ram_used_bytes BIGINT NOT NULL DEFAULT 0,
+            ram_total_bytes BIGINT NOT NULL DEFAULT 0,
             swap_percent DOUBLE PRECISION NOT NULL DEFAULT 0,
             disk_max_percent DOUBLE PRECISION NOT NULL DEFAULT 0,
             net_rx_bps DOUBLE PRECISION NOT NULL DEFAULT 0,
             net_tx_bps DOUBLE PRECISION NOT NULL DEFAULT 0,
-            tcp_established INTEGER NOT NULL DEFAULT 0,
-            tcp_listen INTEGER NOT NULL DEFAULT 0,
-            tcp_time_wait INTEGER NOT NULL DEFAULT 0,
-            tcp_close_wait INTEGER NOT NULL DEFAULT 0,
-            tcp_total INTEGER NOT NULL DEFAULT 0,
-            process_count INTEGER NOT NULL DEFAULT 0,
-            services_failed INTEGER NOT NULL DEFAULT 0,
-            uptime_seconds INTEGER NOT NULL DEFAULT 0,
+            tcp_established BIGINT NOT NULL DEFAULT 0,
+            tcp_listen BIGINT NOT NULL DEFAULT 0,
+            tcp_time_wait BIGINT NOT NULL DEFAULT 0,
+            tcp_close_wait BIGINT NOT NULL DEFAULT 0,
+            tcp_total BIGINT NOT NULL DEFAULT 0,
+            process_count BIGINT NOT NULL DEFAULT 0,
+            services_failed BIGINT NOT NULL DEFAULT 0,
+            uptime_seconds BIGINT NOT NULL DEFAULT 0,
             alerts_json TEXT NOT NULL DEFAULT '[]',
             payload_json TEXT NOT NULL DEFAULT '{}'
         );
@@ -744,7 +745,7 @@ def ensure_telemetry_schema(tconn: Any) -> None:
             cpu_cores INTEGER NOT NULL DEFAULT 0,
             cpu_threads INTEGER NOT NULL DEFAULT 0,
             architecture TEXT NOT NULL DEFAULT '',
-            ram_total_bytes INTEGER NOT NULL DEFAULT 0,
+            ram_total_bytes BIGINT NOT NULL DEFAULT 0,
             os_name TEXT NOT NULL DEFAULT '',
             os_version TEXT NOT NULL DEFAULT '',
             kernel_version TEXT NOT NULL DEFAULT '',
@@ -767,11 +768,11 @@ def ensure_telemetry_schema(tconn: Any) -> None:
             error_message TEXT NOT NULL DEFAULT '',
             sys_name TEXT NOT NULL DEFAULT '',
             sys_descr TEXT NOT NULL DEFAULT '',
-            sys_uptime_seconds INTEGER NOT NULL DEFAULT 0,
+            sys_uptime_seconds BIGINT NOT NULL DEFAULT 0,
             cpu_percent DOUBLE PRECISION,
             ram_percent DOUBLE PRECISION,
-            interfaces_up INTEGER NOT NULL DEFAULT 0,
-            interfaces_down INTEGER NOT NULL DEFAULT 0,
+            interfaces_up BIGINT NOT NULL DEFAULT 0,
+            interfaces_down BIGINT NOT NULL DEFAULT 0,
             interfaces_json TEXT NOT NULL DEFAULT '[]',
             extra_oids_json TEXT NOT NULL DEFAULT '{}',
             collected_at TEXT NOT NULL,
@@ -786,11 +787,11 @@ def ensure_telemetry_schema(tconn: Any) -> None:
             target_machine_id INTEGER,
             target_name TEXT NOT NULL,
             status TEXT NOT NULL DEFAULT 'OK',
-            sys_uptime_seconds INTEGER NOT NULL DEFAULT 0,
+            sys_uptime_seconds BIGINT NOT NULL DEFAULT 0,
             cpu_percent DOUBLE PRECISION,
             ram_percent DOUBLE PRECISION,
-            interfaces_up INTEGER NOT NULL DEFAULT 0,
-            interfaces_down INTEGER NOT NULL DEFAULT 0,
+            interfaces_up BIGINT NOT NULL DEFAULT 0,
+            interfaces_down BIGINT NOT NULL DEFAULT 0,
             interfaces_json TEXT NOT NULL DEFAULT '[]',
             collected_at TEXT NOT NULL
         );
@@ -875,6 +876,8 @@ def ensure_telemetry_schema(tconn: Any) -> None:
             updated_at TEXT NOT NULL
         )
     """)
+    # Colunas que crescem sem limite (bytes de RAM, uptime, contadores) são
+    # BIGINT desde a criação: INTEGER estourava com 32 GB de RAM (HTTP 500).
 
 
 def telemetry_retention_days(value: int | str | None, *, default: int) -> int:
@@ -2498,11 +2501,14 @@ def enroll_agent(
     """Perform first-connection asymmetric X25519+Ed25519 negotiation for a single agent."""
     ensure_monitoring_schema(conn)
     token = str(request_body.get("enrollment_token", "") or "").strip()
-    if len(token) < 16:
+    if len(token) < 16 or len(token) > 128:
         raise PermissionError("Token de pareamento ausente ou inválido.")
     token_hash = hash_enrollment_token(token)
+    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     candidates = conn.execute(
-        "SELECT * FROM agent_registrations WHERE status='pending_enrollment' AND enrollment_token_hash<>''"
+        "SELECT * FROM agent_registrations WHERE status='pending_enrollment' AND enrollment_token_hash<>'' "
+        "AND (enrollment_expires_at IS NULL OR enrollment_expires_at='' OR enrollment_expires_at > %s)",
+        (now_iso,),
     ).fetchall()
     matched = None
     for row in candidates:
@@ -3098,6 +3104,8 @@ def prune_discovered_entities(conn: Any, *, retention_days: Any = _DISCOVERY_RET
     return cur.rowcount
 
 
+MAX_SEQ_JUMP = 10000  # Saltos de sequência maiores são rejeitados (proteção contra abuso).
+
 def ingest_encrypted_telemetry(
     main_conn: Any,
     telemetry_conn: Any,
@@ -3231,6 +3239,10 @@ def ingest_encrypted_telemetry(
             "snmp_transitions": [], "service_transitions": [], "security_events": [],
             **reply,
         }
+    # Limita saltos de sequência: um agente legítimo offline incrementa pouco
+    # por ciclo; saltos enormes ampliam trabalho de manutenção/notificação.
+    if seq > int(reg["last_seq"]) + MAX_SEQ_JUMP:
+        raise PermissionError("sequence_jump_too_large")
     if seq <= int(reg["last_seq"]):
         exc = PermissionError("replay_detected")
         # The envelope is authenticated (signature verified above), so telling the

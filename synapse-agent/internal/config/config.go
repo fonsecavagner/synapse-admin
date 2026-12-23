@@ -17,7 +17,7 @@ import (
 	agentcrypto "synapse-agent/internal/crypto"
 )
 
-const AgentVersion = "1.2.4"
+const AgentVersion = "1.2.5"
 
 // AllowedIntervals defines the installation-selectable push intervals in seconds:
 // 1m (default), 2m, 3m, 5m.

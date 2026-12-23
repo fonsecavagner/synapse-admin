@@ -42,6 +42,13 @@ sudo journalctl -u synapse-admin.service --since "-15 min" --no-pager | grep -E 
 
 O log `agent_ingest_rejected` registra o motivo (`replay_detected`, `timestamp_out_of_window` etc.) sem dados sensíveis.
 
+## Correções incluídas na versão 1.2.5
+
+- Pareamento e telemetria repetem automaticamente (até 5 tentativas, backoff exponencial com jitter) em falhas de rede, HTTP 429/502/503/504, respeitando `Retry-After` (máximo 60 s). Antes, um único 503 do servidor perdia o ciclo.
+- Se o servidor responde `replay_detected` com `last_seq` igual à sequência enviada, o agente entende que o envelope já foi processado (resposta perdida) e segue normalmente, em vez de entrar em ressincronização.
+- `waitOrCancel`: o agente desliga rápido mesmo durante as esperas de nova tentativa.
+- Testado com 200, 400, 600 e 800 agentes reais; veja [SEGURANCA_SERVIDOR_ANTIATAQUES.md](SEGURANCA_SERVIDOR_ANTIATAQUES.md).
+
 ## Correções incluídas na versão 1.2.4
 
 - O servidor devolve `server_time` e `server_last_seq` na rejeição.

@@ -20,6 +20,7 @@ import (
 	"net/url"
 	"os"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -35,6 +36,10 @@ var ErrRevoked = errors.New("agente revogado ou chaves expiradas no servidor")
 // config). cfg.LastSeq was fast-forwarded to the server value; the caller may
 // resend the current payload with the new sequence.
 var ErrSeqResync = errors.New("sequência local atrasada em relação ao servidor; contador ressincronizado")
+
+// ErrAlreadyApplied indica que o servidor já processou este envelope exato
+// (reenvio idempotente após resposta perdida); não é uma falha.
+var ErrAlreadyApplied = errors.New("envelope já aplicado pelo servidor")
 
 // ClockSkewError reports that the server rejected the envelope timestamp because
 // the agent clock differs from the server clock beyond the accepted tolerance.
@@ -248,19 +253,39 @@ func (c *Client) Enroll(ctx context.Context, cfg *config.Config, enrollmentToken
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+"/api/agent/v1/enroll", bytes.NewReader(bodyBytes))
-	if err != nil {
-		return nil, err
+	var resp *http.Response
+	var respBody []byte
+	var sendErr error
+	for attempt := 0; attempt < maxTransportAttempts; attempt++ {
+		req, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+"/api/agent/v1/enroll", bytes.NewReader(bodyBytes))
+		if reqErr != nil {
+			return nil, reqErr
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("User-Agent", "synapse-agent/"+config.AgentVersion)
+		resp, sendErr = c.HTTPClient.Do(req)
+		if sendErr != nil {
+			if attempt == maxTransportAttempts-1 || waitOrCancel(ctx, time.Duration(500<<uint(attempt))*time.Millisecond) != nil {
+				break
+			}
+			continue
+		}
+		respBody, _ = io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		resp.Body.Close()
+		if retryableStatus(resp.StatusCode) && attempt < maxTransportAttempts-1 {
+			if waitOrCancel(ctx, retryWait(attempt, resp.Header)) != nil {
+				break
+			}
+			continue
+		}
+		break
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", "synapse-agent/"+config.AgentVersion)
-
-	resp, err := c.HTTPClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("erro de conexão no pareamento: %w", err)
+	if sendErr != nil {
+		return nil, fmt.Errorf("erro de conexão no pareamento: %w", sendErr)
 	}
-	defer resp.Body.Close()
-	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp == nil {
+		return nil, fmt.Errorf("erro de conexão no pareamento: %w", ctx.Err())
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("servidor recusou pareamento (HTTP %d): %s", resp.StatusCode, extractErrorMessage(respBody))
 	}
@@ -291,6 +316,40 @@ func (c *Client) Enroll(ctx context.Context, cfg *config.Config, enrollmentToken
 	cfg.Revoked = false
 	cfg.RevokedReason = ""
 	return &enrollResp, nil
+}
+
+// Retry de transporte: o servidor pode responder 429/502/503/504 sob carga
+// (fila de requisições cheia) ou a rede pode oscilar. O envelope assinado é
+// reenviado idêntico; o servidor o trata como duplicata idempotente.
+const maxTransportAttempts = 5
+
+func retryableStatus(code int) bool {
+	return code == http.StatusTooManyRequests || code == http.StatusBadGateway ||
+		code == http.StatusServiceUnavailable || code == http.StatusGatewayTimeout
+}
+
+func retryWait(attempt int, header http.Header) time.Duration {
+	wait := time.Duration(500<<uint(attempt)) * time.Millisecond
+	if v := strings.TrimSpace(header.Get("Retry-After")); v != "" {
+		if secs, err := strconv.Atoi(v); err == nil && secs >= 0 && secs <= 60 {
+			wait = time.Duration(secs) * time.Second
+		}
+	}
+	if wait > 30*time.Second {
+		wait = 30 * time.Second
+	}
+	return wait
+}
+
+func waitOrCancel(ctx context.Context, d time.Duration) error {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 // Ingest encrypts, signs, and pushes a telemetry payload to the server, returning the decrypted policy reply.
@@ -338,19 +397,39 @@ func (c *Client) Ingest(ctx context.Context, cfg *config.Config, payload any) (*
 		return nil, err
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+"/api/agent/v1/ingest", bytes.NewReader(envBytes))
-	if err != nil {
-		return nil, err
+	var resp *http.Response
+	var respBody []byte
+	var sendErr error
+	for attempt := 0; attempt < maxTransportAttempts; attempt++ {
+		req, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+"/api/agent/v1/ingest", bytes.NewReader(envBytes))
+		if reqErr != nil {
+			return nil, reqErr
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("User-Agent", "synapse-agent/"+config.AgentVersion)
+		resp, sendErr = clientWithTimeout(c.HTTPClient, ingestTimeout).Do(req)
+		if sendErr != nil {
+			if attempt == maxTransportAttempts-1 || waitOrCancel(ctx, time.Duration(500<<uint(attempt))*time.Millisecond) != nil {
+				break
+			}
+			continue
+		}
+		respBody, _ = io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		resp.Body.Close()
+		if retryableStatus(resp.StatusCode) && attempt < maxTransportAttempts-1 {
+			if waitOrCancel(ctx, retryWait(attempt, resp.Header)) != nil {
+				break
+			}
+			continue
+		}
+		break
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", "synapse-agent/"+config.AgentVersion)
-
-	resp, err := clientWithTimeout(c.HTTPClient, ingestTimeout).Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("erro ao enviar telemetria: %w", err)
+	if sendErr != nil {
+		return nil, fmt.Errorf("erro ao enviar telemetria: %w", sendErr)
 	}
-	defer resp.Body.Close()
-	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp == nil {
+		return nil, fmt.Errorf("erro ao enviar telemetria: %w", ctx.Err())
+	}
 
 	if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusUnauthorized {
 		rej := parseIngestRejection(respBody)
@@ -362,7 +441,13 @@ func (c *Client) Ingest(ctx context.Context, cfg *config.Config, payload any) (*
 			cfg.RevokedReason = msg
 			return nil, fmt.Errorf("%w: %s", ErrRevoked, msg)
 		}
-		if msg == "replay_detected" && rej.HasServerLastSeq && rej.ServerLastSeq > cfg.LastSeq {
+		if msg == "replay_detected" && rej.HasServerLastSeq && rej.ServerLastSeq >= nextSeq {
+			// O servidor já processou exatamente este envelope (resposta perdida
+			// por timeout/rede e o mesmo envelope assinado foi reenviado).
+			if rej.ServerLastSeq == nextSeq {
+				cfg.LastSeq = nextSeq
+				return nil, ErrAlreadyApplied
+			}
 			cfg.LastSeq = rej.ServerLastSeq
 			return nil, fmt.Errorf("%w: local=%d servidor=%d", ErrSeqResync, nextSeq, rej.ServerLastSeq)
 		}
