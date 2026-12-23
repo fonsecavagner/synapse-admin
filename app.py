@@ -41,6 +41,7 @@ from ticket_history import administrator_can_reopen_ticket, operator_can_triage,
 from ticket_sla import ticket_sla_deadline, visible_overdue_ticket_ids
 from ticket_dashboard import TICKET_QUEUE_CATEGORIES, aggregate_ticket_activity_by_month, clear_ticket_selection, ticket_chart_style, ticket_month_labels, ticket_queue_predicate
 from ticket_timeline import SERVICE_MODES, WORK_CAUSES, WORK_RESULTS, activity_kind_for_status, build_timeline, format_duration, format_local_activity_datetime, matching_reply_templates, total_activity_minutes, visible_timeline_events
+from report_layout import report_column_widths
 from activity_reporting import (
     ACTIVITY_ORDER_NEWEST_FIRST,
     ACTIVITY_ORDER_OPTIONS,
@@ -392,7 +393,7 @@ def build_report_artifacts(title: str, summary: list[str], sections: list[dict],
             for row in shown_rows:
                 normalized = list(row) + [""] * max(0, len(headers) - len(row))
                 data.append([Paragraph(_report_escape(value), cell_style) for value in normalized[:len(headers)]])
-            table = Table(data, colWidths=[(page_size[0] - 24 * mm) / len(headers)] * len(headers), repeatRows=1, hAlign="LEFT")
+            table = Table(data, colWidths=report_column_widths(headers, shown_rows, page_size[0] - 24 * mm), repeatRows=1, hAlign="LEFT")
             table.setStyle(TableStyle([
                 ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#245579")),
                 ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#9aa7b2")),
@@ -7866,7 +7867,7 @@ def _render_main_page_content():
                         if machine is None:
                             continue
                         activity_rows.append([f"{machine['client_company'] or machine['client_name']}", f"ID{machine['client_machine_number']:04d}", machine["name"], display_date(activity["activity_date"]), activity["start_time"], activity["end_time"], activity["description"]])
-                    report_sections.append({"title": "Atividades das máquinas no período", "headers": ["Empresa", "ID", "Máquina", "Data", "Início", "Fim", "Descrição"], "rows": activity_rows})
+                    report_sections.append({"title": "Atividades das máquinas no período", "headers": ["Empresa", "ID", "Máquina", "Data", "Início", "Fim", "Descrição da Atividade"], "rows": activity_rows})
             elif report_category == "Contratos":
                 report_title = "Relatório de contratos"
                 contract_rows = [[company_label(client), client["name"], client["contract_type"] or "—", display_date(client["contract_expiration"]) or "—", client["sla"] or "—"] for client in clients]
@@ -7953,7 +7954,7 @@ def _render_main_page_content():
                             continue
                         activity_rows.append([f"ID{machine['client_machine_number']:04d}", machine["name"], display_date(activity["activity_date"]), activity["start_time"], activity["end_time"], activity["description"]])
                     section_title = "Atividades do cliente no período" if individual_type == "Somente atividades" else "Atividades das máquinas no período"
-                    report_sections.append({"title": section_title, "headers": ["ID", "Máquina", "Data", "Início", "Fim", "Descrição"], "rows": activity_rows})
+                    report_sections.append({"title": section_title, "headers": ["ID", "Máquina", "Data", "Início", "Fim", "Descrição da Atividade"], "rows": activity_rows})
                 report_signature = json.dumps([report_scope, client_for_report["id"], individual_type, selected_machine_ids, include_activities, include_machine_accesses, activity_date_from, activity_date_to, include_activities and activities_newest_first], ensure_ascii=False)
 
         if include_activities:
