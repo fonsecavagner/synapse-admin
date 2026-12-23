@@ -3692,7 +3692,7 @@ with st.sidebar:
     elif is_admin():
         allowed_pages = ["Visão geral", "Monitoração", "Visualizar clientes", "Cadastrar clientes", "Visualizar máquinas", "Cadastrar máquinas", "Cadastrar acessos", "Visualizar acessos", "Relatórios", "CRM", "Propostas", "Minha empresa", "Licenças", "Certificado HTTPS", "Usuários", "Auditoria", "Backup e restauração", "Recriar banco", "Configuração de e-mail", "Configuração de chamados por e-mail", "Configuração do Telegram", "Notificações internas de chamados"]
         groups = {
-            "Clientes": [("Cadastrar/Editar", "Cadastrar clientes"), ("Visualizar", "Visualizar clientes")],
+            "Clientes": [],
             "Máquinas": [],
             "Acessos": [],
         }
@@ -3707,12 +3707,10 @@ with st.sidebar:
             create_page = f"Cadastrar {module_key.lower()}" if module != "accesses" else "Cadastrar acessos"
             group_name = module_key
             if module == "clients":
-                groups[group_name] = []
                 if level == "edit":
                     allowed_pages.append(create_page)
-                    groups[group_name].append(("Cadastrar/Editar", create_page))
                 allowed_pages.append(view_page)
-                groups[group_name].append(("Visualizar", view_page))
+                groups.setdefault(group_name, [])
             else:
                 if level == "edit":
                     allowed_pages.append(create_page)
@@ -3771,12 +3769,13 @@ with st.sidebar:
     for group_name in ("Clientes", "Máquinas", "Acessos"):
         child_pages = groups.get(group_name, [])
         if not child_pages:
-            module_key = {"Máquinas": "machines", "Acessos": "accesses"}.get(group_name)
-            module_page = {"Máquinas": "Visualizar máquinas", "Acessos": "Visualizar acessos"}.get(group_name)
-            internal_page = "Cadastrar máquinas" if group_name == "Máquinas" else "Cadastrar acessos"
+            module_key = {"Clientes": "clients", "Máquinas": "machines", "Acessos": "accesses"}.get(group_name)
+            module_page = {"Clientes": "Visualizar clientes", "Máquinas": "Visualizar máquinas", "Acessos": "Visualizar acessos"}.get(group_name)
+            internal_page = {"Clientes": "Cadastrar clientes", "Máquinas": "Cadastrar máquinas", "Acessos": "Cadastrar acessos"}.get(group_name)
             if module_key and can_access_module(module_key) and st.button(group_name, key=f"menu_single_{module_key}", width="stretch", type="primary" if st.session_state.current_page in (module_page, internal_page) else "secondary"):
                 st.session_state.current_page = module_page
                 st.session_state.open_menu = None
+                st.session_state.pop("selected_client_view_id", None)
                 st.session_state.pop("selected_machine_view_id", None)
                 st.session_state.pop("selected_access_view_id", None)
                 st.rerun()
@@ -7977,65 +7976,105 @@ def _render_main_page_content():
         if not can_access_module("clients"):
             st.error("Você não tem permissão para visualizar clientes.")
             st.stop()
-        st.subheader("Clientes cadastrados")
-        if not clients:
-            st.info("Nenhum cliente cadastrado.")
-        for client in clients:
-            with st.expander(f"{company_label(client)} — {client['name']}"):
-                st.write(f"**Empresa:** {client['company'] or '—'}")
-                st.write(f"**Contato:** {client['name']} · {client['email'] or '—'} · {client['phone'] or '—'}")
-                if client["document_number"]:
-                    st.write(f"**Documento:** {client['document_type']} {format_document(client['document_number'], client['document_type'])}")
-                st.write(f"**Contrato:** {client['contract_type'] or '—'} · cliente de contrato: {'Sim' if client['is_contract_client'] else 'Não'} · vencimento {display_date(client['contract_expiration']) or '—'} · atendimento {client['service_type'] or 'NORMAL'} · SLA {client['sla'] or '—'}")
-                due_day_label = f"dia {int(client['invoice_due_day']):02d}" if client["invoice_due_day"] else "não configurado"
-                st.write(f"**Vencimento mensal da fatura:** {due_day_label}")
-                emails = get_client_emails(client["id"])
-                if emails:
-                    st.write("**E-mails adicionais:** " + " · ".join(f"{e['description']}: {e['email']}" for e in emails))
-                try:
-                    shown_domains = json.loads(client["client_domains"] or "[]")
-                except (TypeError, json.JSONDecodeError):
-                    shown_domains = []
-                st.write("**Domínios para triagem de chamados:** " + (", ".join(shown_domains) if shown_domains else "—"))
-                @st.fragment(key=f"client_sensitive_{client['id']}")
-                def render_client_sensitive_data(item=client):
-                    invoice_key = f"view_client_invoice_{item['id']}"
-                    invoice_shown = bool(st.session_state.get(invoice_key, False))
-                    if st.button("Ocultar dados para emissão de notas" if invoice_shown else "Visualizar dados para emissão de notas", key=f"toggle_invoice_{item['id']}"):
-                        st.session_state[invoice_key] = not invoice_shown
-                    if st.session_state.get(invoice_key, False):
-                        st.markdown("**Dados para emissão de notas fiscais**")
-                        st.write(f"**Nome / razão social:** {item['invoice_name'] or '—'}")
-                        invoice_doc = format_document(item["invoice_document"] or "")
-                        st.write(f"**CPF/CNPJ:** {invoice_doc or '—'}")
-                        st.write(f"**E-mail para envio:** {item['invoice_email'] or '—'}")
-                        st.write(f"**Inscrição municipal:** {item['invoice_municipal_registration'] or '—'}")
-                        st.write(f"**Código do serviço (NFS-e):** {item['invoice_service_code'] or '—'}")
-                        st.write(f"**Instruções complementares:** {item['invoice_notes'] or '—'}")
-                    notes_key = f"view_client_notes_{item['id']}"
-                    notes_shown = bool(st.session_state.get(notes_key, False))
-                    if st.button("Ocultar observações" if notes_shown else "Visualizar observações", key=f"toggle_client_notes_{item['id']}"):
-                        st.session_state[notes_key] = not notes_shown
-                    if st.session_state.get(notes_key, False):
-                        st.caption(f"Observações ({len(item['notes'] or '')}/{MAX_NOTES})")
-                        st.write(item["notes"] or "Nenhuma observação cadastrada.")
-                render_client_sensitive_data()
+        selected_client_id = st.session_state.get("selected_client_view_id")
+        selected_client = next((item for item in clients if selected_client_id is not None and int(item["id"]) == int(selected_client_id)), None)
+        if selected_client_id is not None and selected_client is None:
+            st.session_state.pop("selected_client_view_id", None)
+            st.info("Este cliente não está mais disponível para esta conta. Selecione outro registro na lista.")
+            selected_client_id = None
+        st.subheader("Cliente · detalhes" if selected_client is not None else "Clientes")
+        if selected_client is None and can_edit_module("clients") and st.button("Cadastrar cliente", key="client_tiles_create", type="primary"):
+            if acquire_ui_record_lock("client", "__new__"):
+                st.session_state["active_record_edit"] = ("new_client", 0)
+                st.session_state["client_return_to_tiles"] = True
+                st.session_state.current_page = "Cadastrar clientes"
+                st.rerun(scope="fragment")
+            else:
+                st.error("Não foi possível abrir o cadastro agora. Tente novamente.")
+        if selected_client is not None:
+            if st.button("← Voltar aos clientes", key="close_client_detail"):
+                st.session_state.pop("selected_client_view_id", None)
+                st.rerun(scope="fragment")
+            st.title(company_label(selected_client))
+            if selected_client["company"]:
+                st.write(f"**Empresa:** {selected_client['company']}")
+            st.write(f"**Contato:** {selected_client['name']} · {selected_client['email'] or '—'} · {selected_client['phone'] or '—'}")
+            if selected_client["document_number"]:
+                st.write(f"**Documento:** {selected_client['document_type']} {format_document(selected_client['document_number'], selected_client['document_type'])}")
+            st.write(f"**Contrato:** {selected_client['contract_type'] or '—'} · cliente de contrato: {'Sim' if selected_client['is_contract_client'] else 'Não'} · vencimento {display_date(selected_client['contract_expiration']) or '—'}")
+            st.write(f"**Atendimento:** {selected_client['service_type'] or 'NORMAL'} · **SLA:** {selected_client['sla'] or '—'}")
+            due_day_label = f"dia {int(selected_client['invoice_due_day']):02d}" if selected_client["invoice_due_day"] else "não configurado"
+            st.write(f"**Vencimento mensal da fatura:** {due_day_label}")
+            emails = get_client_emails(selected_client["id"])
+            if emails:
+                st.write("**E-mails adicionais:** " + " · ".join(f"{item['description']}: {item['email']}" for item in emails))
+            try:
+                shown_domains = json.loads(selected_client["client_domains"] or "[]")
+            except (TypeError, json.JSONDecodeError):
+                shown_domains = []
+            st.write("**Domínios para triagem de chamados:** " + (", ".join(shown_domains) if shown_domains else "—"))
+            invoice_key = f"view_client_invoice_{selected_client['id']}"
+            invoice_shown = bool(st.session_state.get(invoice_key, False))
+            if st.button("Ocultar dados para emissão de notas" if invoice_shown else "Visualizar dados para emissão de notas", key=f"toggle_invoice_{selected_client['id']}"):
+                st.session_state[invoice_key] = not invoice_shown
+                st.rerun(scope="fragment")
+            if st.session_state.get(invoice_key, False):
+                st.markdown("**Dados para emissão de notas fiscais**")
+                st.write(f"**Nome / razão social:** {selected_client['invoice_name'] or '—'}")
+                invoice_doc = format_document(selected_client["invoice_document"] or "")
+                st.write(f"**CPF/CNPJ:** {invoice_doc or '—'} · **E-mail:** {selected_client['invoice_email'] or '—'}")
+                st.write(f"**Inscrição municipal:** {selected_client['invoice_municipal_registration'] or '—'} · **Código do serviço:** {selected_client['invoice_service_code'] or '—'}")
+                st.write(f"**Instruções complementares:** {selected_client['invoice_notes'] or '—'}")
+            notes_key = f"view_client_notes_{selected_client['id']}"
+            notes_shown = bool(st.session_state.get(notes_key, False))
+            if st.button("Ocultar observações" if notes_shown else "Visualizar observações", key=f"toggle_client_notes_{selected_client['id']}"):
+                st.session_state[notes_key] = not notes_shown
+                st.rerun(scope="fragment")
+            if st.session_state.get(notes_key, False):
+                st.caption(f"Observações ({len(selected_client['notes'] or '')}/{MAX_NOTES})")
+                st.write(selected_client["notes"] or "Nenhuma observação cadastrada.")
+        else:
+            if not clients:
+                st.info("Nenhum cliente cadastrado.")
+            search_value = st.text_input("Filtrar por cliente", key="client_tile_filter", placeholder="Digite o nome do cliente")
+            normalized_search = search_value.strip().casefold()
+            visible_clients = [item for item in clients if not normalized_search or normalized_search in company_label(item).casefold()]
+            for tile_start in range(0, len(visible_clients), 3):
+                tile_cols = st.columns(3)
+                for tile_col, client in zip(tile_cols, visible_clients[tile_start:tile_start + 3]):
+                    with tile_col:
+                        with st.container(border=True):
+                            st.markdown(f"**{company_label(client)}**")
+                            st.caption(f"Atendimento {client['service_type'] or 'NORMAL'} · SLA {client['sla'] or '—'}")
+                            actions = st.columns(2 if can_edit_module("clients") else 1)
+                            if actions[0].button("Visualizar", key=f"tile_view_client_{client['id']}", width="stretch"):
+                                st.session_state["selected_client_view_id"] = int(client["id"])
+                                st.rerun(scope="fragment")
+                            if can_edit_module("clients") and actions[1].button("Editar", key=f"tile_edit_client_{client['id']}", width="stretch"):
+                                if acquire_ui_record_lock("client", client["id"]):
+                                    st.session_state["active_record_edit"] = ("client", client["id"])
+                                    st.session_state["client_return_to_tiles"] = True
+                                    st.session_state.current_page = "Cadastrar clientes"
+                                    st.rerun(scope="fragment")
+                                else:
+                                    st.error("Este cliente está sendo editado em outra sessão. Tente novamente mais tarde.")
 
     elif page == "Cadastrar clientes":
+        active_edit = st.session_state.get("active_record_edit")
+        if st.session_state.get("client_return_to_tiles") and active_edit is None:
+            st.session_state.pop("client_return_to_tiles", None)
+            st.session_state.current_page = "Visualizar clientes"
+            st.rerun(scope="fragment")
         if not can_edit_module("clients"):
             st.error("Você não tem permissão para cadastrar ou editar clientes.")
             st.stop()
-        st.subheader("Cadastrar cliente")
-        active_edit = st.session_state.get("active_record_edit")
+        if not isinstance(active_edit, (tuple, list)) or active_edit[0] not in ("new_client", "client"):
+            st.session_state.current_page = "Visualizar clientes"
+            st.rerun(scope="fragment")
         new_target = ("new_client", 0)
+        st.subheader("Cliente · edição" if active_edit[0] == "client" else "Cadastrar cliente")
         if active_edit == new_target:
             st.caption("Novo cadastro de cliente")
-        elif st.button("Cadastrar/Editar", key="open_new_client", type="primary", disabled=active_edit is not None):
-            if acquire_ui_record_lock("client", "__new__"):
-                st.session_state["active_record_edit"] = new_target
-                st.rerun(scope="fragment")
-        elif active_edit is not None:
-            st.caption("Finalize ou cancele a edição atual antes de iniciar outro cadastro.")
         if active_edit == new_target:
             new_client_lock_owned = ui_record_lock_owned("client", "__new__")
             if not new_client_lock_owned:
@@ -8088,6 +8127,7 @@ def _render_main_page_content():
                 if cancel_new:
                     release_ui_record_lock("client", "__new__")
                     st.session_state.pop("active_record_edit", None)
+                    st.session_state["client_return_to_tiles"] = True
                     st.rerun(scope="fragment")
                 if submitted and ui_record_lock_owned("client", "__new__", renew=False):
                     if not name.strip():
@@ -8114,16 +8154,17 @@ def _render_main_page_content():
                             create_permission_alert("clients", f"client-created:{new_client_id}", "Novo cliente cadastrado", "Um novo cadastro de cliente está disponível para conferência.", "Visualizar clientes")
                             audit_event("CREATE", "client", new_client_id, {"company": company.strip(), "contact": name.strip(), "service_type": service_type, "is_contract_client": bool(is_contract_client)})
                             st.session_state.pop("active_record_edit", None)
+                            st.session_state["client_return_to_tiles"] = True
                             st.success("Cliente cadastrado.")
                             release_ui_record_lock("client", "__new__")
                             st.rerun(scope="fragment")
                 elif submitted:
                     st.error("O bloqueio global do cadastro expirou. Nenhuma alteração foi salva; cancele e abra o formulário novamente.")
-        st.divider()
-        st.subheader("Clientes cadastrados")
         active_edit = st.session_state.get("active_record_edit")
-        for client in clients:
-            with st.expander(f"{client['name']}" + (f" — {client['company']}" if client['company'] else "")):
+        edit_client_id = int(active_edit[1]) if isinstance(active_edit, (tuple, list)) and active_edit[0] == "client" else None
+        edit_clients = [item for item in clients if int(item["id"]) == edit_client_id]
+        for client in edit_clients:
+            with st.container(border=True):
                 client_edit_target = ("client", client["id"])
                 if active_edit != client_edit_target:
                     if st.button("Editar cliente", key=f"open_edit_client_{client['id']}", disabled=active_edit is not None):
@@ -8136,6 +8177,7 @@ def _render_main_page_content():
                 if st.button("Cancelar edição do cliente", key=f"cancel_edit_client_{client['id']}"):
                     release_ui_record_lock("client", client["id"])
                     st.session_state.pop("active_record_edit", None)
+                    st.session_state["client_return_to_tiles"] = True
                     st.rerun(scope="fragment")
                 client_lock_owned = ui_record_lock_owned("client", client["id"])
                 if not client_lock_owned:
@@ -8231,6 +8273,7 @@ def _render_main_page_content():
                                     save_client_emails(conn, client["id"], emails_edit.to_dict("records"))
                                 audit_event("UPDATE", "client", client["id"], {"company": co.strip(), "contact": n.strip(), "service_type": service_type, "is_contract_client": bool(is_contract_client)})
                                 st.session_state.pop("active_record_edit", None)
+                                st.session_state["client_return_to_tiles"] = True
                                 st.success("Cliente atualizado.")
                                 release_ui_record_lock("client", client["id"])
                                 st.rerun(scope="fragment")
@@ -8249,6 +8292,7 @@ def _render_main_page_content():
                                     raise ValueError("O cliente não existe mais; atualize a lista antes de tentar novamente.")
                             audit_event("DELETE", "client", client["id"], {"company": client["company"], "contact": client["name"]})
                             st.session_state.pop("active_record_edit", None)
+                            st.session_state["client_return_to_tiles"] = True
                             st.success("Cliente e registros vinculados excluídos.")
                             release_ui_record_lock("client", client["id"])
                             st.rerun(scope="fragment")
