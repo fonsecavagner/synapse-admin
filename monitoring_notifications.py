@@ -662,8 +662,101 @@ def _ensure_notification_tables(conn: Any) -> None:
             ON monitoring_notification_transitions(machine_id,target_kind,target_name,created_at);
         ALTER TABLE monitoring_notification_queue ADD COLUMN IF NOT EXISTS notification_host_id INTEGER NOT NULL DEFAULT 0;
         ALTER TABLE monitoring_notification_queue ADD COLUMN IF NOT EXISTS occurrence_count INTEGER NOT NULL DEFAULT 1;
+        ALTER TABLE monitoring_notification_queue ADD COLUMN IF NOT EXISTS claimed_at TEXT NOT NULL DEFAULT '';
         """
     )
+
+
+NOTIFICATION_SENDING_STALE_MINUTES = 10
+NOTIFICATION_DISPATCH_RETENTION_DAYS = 30
+
+
+def reset_stale_sending_notifications(telemetry_conn: Any, now: datetime) -> int:
+    """Return claims to 'pending' only when the claim itself is old.
+
+    The claim time (``claimed_at``) is used, never ``created_at``: a row created long
+    ago and claimed a second ago is being delivered right now and must not be
+    released, otherwise concurrent flushers would send the same alert twice.
+    """
+    cutoff = (now - timedelta(minutes=NOTIFICATION_SENDING_STALE_MINUTES)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    cursor = telemetry_conn.execute(
+        "UPDATE monitoring_notification_queue SET status='pending', claimed_at='' "
+        "WHERE status='sending' AND COALESCE(NULLIF(claimed_at,''),%s)<=%s",
+        (cutoff, cutoff),
+    )
+    return int(getattr(cursor, "rowcount", 0) or 0)
+
+
+def notification_batch_already_delivered(telemetry_conn: Any, batch_key: str) -> bool:
+    """True when this exact batch was already delivered to at least one channel.
+
+    The marker is written in the same transaction as the 'sent' status, so it
+    survives status changes made by the user (e.g. cleanup) and prevents a
+    re-delivery if the status update is lost after the message left the server.
+    """
+    try:
+        _ensure_dispatch_table(telemetry_conn)
+        return telemetry_conn.execute(
+            "SELECT 1 FROM monitoring_alert_dispatches WHERE dispatch_key=%s LIMIT 1",
+            (f"batch:{batch_key}",),
+        ).fetchone() is not None
+    except Exception:
+        return False
+
+
+def clear_pending_monitoring_notifications(
+    telemetry_conn: Any, *, duplicate_only: bool, now: datetime | None = None,
+) -> dict[str, int]:
+    """Remove pending/sending rows (``duplicate_only`` keeps one per alert identity)."""
+    _ensure_notification_tables(telemetry_conn)
+    now = now or datetime.now(timezone.utc)
+    stamp = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+    rows = [dict(row) for row in telemetry_conn.execute(
+        "SELECT id,batch_key,machine_id,notification_host_id,target_kind,target_name,service_name,"
+        "previous_status,new_status,status FROM monitoring_notification_queue "
+        "WHERE status IN ('pending','sending') ORDER BY id"
+    ).fetchall()]
+    if duplicate_only:
+        removable = {int(row_id) for row_id in duplicate_pending_notification_ids(rows)}
+    else:
+        removable = {int(row["id"]) for row in rows}
+    if removable:
+        ids = sorted(removable)
+        marks = ",".join("%s" for _ in ids)
+        telemetry_conn.execute(
+            f"UPDATE monitoring_notification_queue SET status='discarded', sent_at=%s, "
+            f"last_error=%s WHERE id IN ({marks})",
+            [stamp, "Removida pelo administrador" if not duplicate_only else "Duplicata removida pelo administrador", *ids],
+        )
+        telemetry_conn.commit()
+    return {"pending": len(rows), "removed": len(removable), "kept": len(rows) - len(removable)}
+
+
+def duplicate_pending_notification_ids(rows: list[dict[str, Any]]) -> list[int]:
+    """Return redundant rows, keeping the newest one per alert identity and state.
+
+    ``service_name`` is ignored on purpose: for SNMP, hosts and services it is
+    empty or redundant, so identical alerts were never grouped before and the
+    cleanup removed nothing.
+    """
+    groups: dict[tuple[str, int, str, str], list[int]] = {}
+    for row in rows:
+        status = str(row.get("status") or "").casefold()
+        if status not in ("pending", "sending"):
+            continue
+        try:
+            notification_host_id = int(row.get("notification_host_id") or 0)
+            machine_id = int(row.get("machine_id") or 0)
+        except (TypeError, ValueError, OverflowError):
+            notification_host_id, machine_id = 0, 0
+        key = (
+            str(row.get("target_kind") or "").casefold(),
+            notification_host_id or machine_id,
+            str(row.get("target_name") or "").casefold(),
+            str(row.get("new_status") or "").casefold(),
+        )
+        groups.setdefault(key, []).append(int(row["id"]))
+    return [row_id for ids in groups.values() for row_id in sorted(ids)[:-1]]
 
 
 def _notification_batch_ready(mode: str, count: int, batch_count: int, due_at: str, now_stamp: str) -> bool:
@@ -744,10 +837,7 @@ def flush_pending_monitoring_notifications(
     now = now or datetime.now(timezone.utc)
     stamp = now.strftime("%Y-%m-%dT%H:%M:%SZ")
     base_cfg = load_monitoring_alert_config(main_conn, fernet)
-    telemetry_conn.execute(
-        "UPDATE monitoring_notification_queue SET status='pending' WHERE status='sending' AND created_at<%s",
-        ((now - timedelta(minutes=10)).strftime("%Y-%m-%dT%H:%M:%SZ"),),
-    )
+    reset_stale_sending_notifications(telemetry_conn, now)
     groups = telemetry_conn.execute(
         """SELECT batch_key, MIN(due_at) AS due_at, MIN(created_at) AS first_at,
                   MAX(batch_count) AS batch_count, MAX(delivery_mode) AS delivery_mode,
@@ -780,7 +870,8 @@ def flush_pending_monitoring_notifications(
             ids = [int(row["id"]) for row in rows]
             placeholders = ",".join("%s" for _ in ids)
             claim = telemetry_conn.execute(
-                f"UPDATE monitoring_notification_queue SET status='sending' WHERE id IN ({placeholders}) AND status='pending'", ids
+                f"UPDATE monitoring_notification_queue SET status='sending', claimed_at=%s "
+                f"WHERE id IN ({placeholders}) AND status='pending'", [stamp, *ids]
             )
             if int(getattr(claim, "rowcount", len(ids))) != len(ids):
                 telemetry_conn.rollback()
@@ -819,6 +910,7 @@ def flush_pending_monitoring_notifications(
                 f"UPDATE monitoring_notification_queue SET status='discarded',sent_at=%s,last_error='Estado do alvo mudou antes da entrega' WHERE id IN ({marks})",
                 [stamp, *ids_to_discard],
             )
+            telemetry_conn.commit()
             sent_groups += 1
             continue
         skipped_ids = []
@@ -847,18 +939,27 @@ def flush_pending_monitoring_notifications(
             continue
         cfg = resolve_monitoring_alert_config(base_cfg, int(events[0].get("client_id") or 0))
         placeholders = ",".join("%s" for _ in ids)
+        if notification_batch_already_delivered(telemetry_conn, str(group["batch_key"])):
+            # Never deliver the same batch twice, even if its status was lost.
+            telemetry_conn.execute(
+                f"UPDATE monitoring_notification_queue SET status='sent', sent_at=%s, "
+                f"last_error='Já entregue anteriormente; reenvio evitado' WHERE id IN ({placeholders})",
+                [stamp, *ids],
+            )
+            telemetry_conn.commit()
+            sent_groups += 1
+            continue
         if not cfg.get("enabled") or not (cfg.get("send_telegram") or cfg.get("send_email")):
             telemetry_conn.execute(f"UPDATE monitoring_notification_queue SET status='skipped', sent_at=%s WHERE id IN ({placeholders})", [stamp, *ids])
+            telemetry_conn.commit()
             sent_groups += 1
             continue
         cooldown_min = int(cfg.get("cooldown_minutes") or 0)
-        if cooldown_min > 0 and any(event["new_status"] in ("CRIT", "WARN", "OFFLINE") for event in events):
+        if cooldown_min > 0:
             _ensure_dispatch_table(telemetry_conn)
             since = (now - timedelta(minutes=cooldown_min)).strftime("%Y-%m-%dT%H:%M:%SZ")
             recently_sent = False
             for event in events:
-                if event["new_status"] not in ("CRIT", "WARN", "OFFLINE"):
-                    continue
                 evt_code = f"alert_sent:{event['target_kind']}:{event['target_name']}:{event['new_status']}"
                 if telemetry_conn.execute(
                     "SELECT 1 FROM monitoring_alert_dispatches WHERE machine_id=%s AND dispatch_key=%s AND created_at>=%s LIMIT 1",
@@ -868,6 +969,7 @@ def flush_pending_monitoring_notifications(
                     break
             if recently_sent:
                 telemetry_conn.execute(f"UPDATE monitoring_notification_queue SET status='skipped', sent_at=%s WHERE id IN ({placeholders})", [stamp, *ids])
+                telemetry_conn.commit()
                 sent_groups += 1
                 continue
         # Legacy databases may contain one row per duplicate event. Coalesce
@@ -896,10 +998,18 @@ def flush_pending_monitoring_notifications(
                  str(representative["previous_status"]), str(representative["new_status"]))
             }
             dispatch_keys.add((int(representative["machine_id"]), int(representative["client_id"]), f"batch:{group['batch_key']}", str(representative["previous_status"]), str(representative["new_status"])))
-            telemetry_conn.executemany(
-                "INSERT INTO monitoring_alert_dispatches(machine_id,client_id,dispatch_key,previous_status,new_status,summary,created_at) VALUES(%s,%s,%s,%s,%s,%s,%s)",
-                [(mid, cid, key, prev, new, "Notificação representativa enviada; eventos repetidos descartados", stamp) for mid, cid, key, prev, new in dispatch_keys],
+            with telemetry_conn.cursor() as dispatch_cursor:
+                dispatch_cursor.executemany(
+                    "INSERT INTO monitoring_alert_dispatches(machine_id,client_id,dispatch_key,previous_status,new_status,summary,created_at) VALUES(%s,%s,%s,%s,%s,%s,%s)",
+                    [(mid, cid, key, prev, new, "Notificação representativa enviada; eventos repetidos descartados", stamp) for mid, cid, key, prev, new in dispatch_keys],
+                )
+            telemetry_conn.execute(
+                "DELETE FROM monitoring_alert_dispatches WHERE created_at<%s",
+                ((now - timedelta(days=NOTIFICATION_DISPATCH_RETENTION_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ"),),
             )
+            # Persist delivery immediately: a later failure in the same connection
+            # must never bring a delivered alert back to 'pending'.
+            telemetry_conn.commit()
             sent_groups += 1
         else:
             attempts = max(int(row["attempts"]) for row in rows) + 1
@@ -1175,7 +1285,9 @@ def dispatch_monitoring_alerts(
             return result
         # Cooldown check using dedicated monitoring_alert_dispatches table when available
         cooldown_min = int(cfg.get("cooldown_minutes") or 0)
-        if cooldown_min > 0 and telemetry_conn is not None and new_status in ("CRIT", "WARN", "OFFLINE"):
+        # Applies to every transition, recovery included: concurrent workers that
+        # process the same sample must not deliver the same CRIT -> OK twice.
+        if cooldown_min > 0 and telemetry_conn is not None and str(previous_status or "") and str(new_status or ""):
             _ensure_dispatch_table(telemetry_conn)
             since = (datetime.now(timezone.utc) - timedelta(minutes=cooldown_min)).strftime("%Y-%m-%dT%H:%M:%SZ")
             evt_code = f"alert_sent:{target_kind}:{target_name}:{new_status}"
@@ -1244,4 +1356,5 @@ def dispatch_monitoring_alerts(
                 datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             ),
         )
+        telemetry_conn.commit()
     return result

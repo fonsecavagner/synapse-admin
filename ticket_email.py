@@ -62,6 +62,15 @@ def sender_domain(address: str) -> str:
         return ""
 
 
+def normalize_sender_address(value: str) -> str:
+    """Return the bare, case-folded address of a From/Reply-To header value."""
+    _, address = parseaddr(str(value or ""))
+    address = (address or "").strip()
+    if address.count("@") != 1 or address.startswith("@") or address.endswith("@"):
+        return ""
+    return address.casefold()
+
+
 def match_client_domain(sender: str, clients: list[dict]) -> tuple[int | None, str]:
     domain = sender_domain(sender)
     if not domain:
@@ -214,10 +223,12 @@ def classify_client_by_email_rules(message: dict, clients: list[dict], rules: li
             valid_rules.append(rule)
 
     sender = str(message.get("sender_email") or "").strip()
-    _, parsed_sender = parseaddr(sender)
-    parsed_sender = parsed_sender.casefold()
-    domain = sender_domain(sender)
-    subject = str(message.get("subject") or "").strip().casefold()
+    parsed_sender = normalize_sender_address(sender)
+    domain = sender_domain(parsed_sender or sender)
+    raw_subject = str(message.get("subject") or "").strip()
+    subject = " ".join(raw_subject.casefold().split())
+    # "RE: FWD: Erro na impressora" must match a rule written for "Erro na impressora".
+    subject_normalized = normalize_email_subject(raw_subject)
     body = str(message.get("body") or "")[:MAX_BODY_CHARS].strip().casefold()
     matches = []
     for rule in sorted(valid_rules, key=lambda item: (item["sort_order"], item["id"])):
@@ -229,13 +240,20 @@ def classify_client_by_email_rules(message: dict, clients: list[dict], rules: li
                 _safe_regex_search(value, parsed_sender) if kind == "email_regex" else
                 (domain == value or domain.endswith("." + value)) if kind == "domain" else
                 _safe_regex_search(value, domain) if kind == "domain_regex" else
-                subject == value if kind == "subject_exact" else
-                value in subject if kind == "subject_contains" else
+                (subject == value or subject_normalized == value) if kind == "subject_exact" else
+                (value in subject or value in subject_normalized) if kind == "subject_contains" else
                 _safe_regex_search(value, str(message.get("subject") or "")[:200]) if kind == "subject_regex" else
                 body == value if kind == "body_exact" else
                 value in body if kind == "body_contains" else
                 _safe_regex_search(value, str(message.get("body") or "")[:MAX_BODY_CHARS]) if kind == "body_regex" else False
             )
+            if not condition_matched and parsed_sender and kind.startswith("email_"):
+                # Replies and contact forms sometimes carry an empty/odd From;
+                # the Reply-To address is the real sender in those cases.
+                reply_sender = normalize_sender_address(message.get("reply_to") or "")
+                condition_matched = bool(reply_sender) and (
+                    reply_sender == value if kind == "email_exact" else _safe_regex_search(value, reply_sender)
+                )
             if not condition_matched:
                 matched = False
                 break
@@ -247,12 +265,14 @@ def classify_client_by_email_rules(message: dict, clients: list[dict], rules: li
         return next(iter(target_ids)), "Automática por regra", "Regra administrativa de classificação aplicada."
     if len(target_ids) > 1:
         return None, "Ambígua", "Regras correspondentes apontam para clientes diferentes; classifique manualmente."
-    if not valid_rules:
-        client_id, status = match_client_domain(sender, clients)
-        if client_id is not None:
-            return client_id, status, "Domínio cadastrado no cliente aplicado como regra legada."
-        if status == "Ambígua":
-            return None, status, "O domínio corresponde a mais de um cliente; classifique manualmente."
+    # No rule matched (or none exists): fall back to the domains registered on
+    # the clients, using the same From -> Reply-To resolution as the rules.
+    sender_for_domain = parsed_sender or normalize_sender_address(message.get("reply_to") or "")
+    client_id, status = match_client_domain(sender_for_domain, clients)
+    if client_id is not None:
+        return client_id, status, "Domínio cadastrado no cliente aplicado como regra de domínio."
+    if status == "Ambígua":
+        return None, status, "O domínio corresponde a mais de um cliente; classifique manualmente."
     return None, "Sem categorização", "Nenhuma regra correspondeu; classifique manualmente."
 
 
@@ -268,7 +288,7 @@ def normalize_email_subject(value: str) -> str:
     subject = " ".join(str(value or "").casefold().split())
     while True:
         stripped = re.sub(
-            r"^(?:(?:re|fw|fwd)\s*:\s*|\[[^\]]{1,40}\]\s*|atualiza[cç][aã]o\s+do\s+chamado\s+#\d+\s*:\s*)",
+            r"^(?:(?:re|fw|fwd|enc)\s*:\s*|\[[^\]]{1,40}\]\s*|atualiza[cç][aã]o\s+do\s+chamado\s+#\d+\s*:\s*)",
             "", subject, count=1, flags=re.IGNORECASE,
         )
         if stripped == subject:
@@ -566,8 +586,9 @@ def parse_email(raw: bytes) -> dict:
         "message_id": message_id,
         "in_reply_to": in_reply_to,
         "references": references,
-        "sender_name": sender_name[:200],
-        "sender_email": sender_address[:320],
+        "sender_name": str(sender_name or "").strip()[:200],
+        "sender_email": str(sender_address or "").strip()[:320],
+        "reply_to": str(message.get("Reply-To", "") or "")[:320],
         "subject": subject,
         "body": _message_body(message),
     }

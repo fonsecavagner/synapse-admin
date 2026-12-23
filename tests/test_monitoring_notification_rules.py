@@ -468,8 +468,10 @@ class MonitoringNotificationRuleTests(unittest.TestCase):
             {"id": 3, "status": "pending", "target_kind": "snmp", "machine_id": 7, "notification_host_id": 0, "target_name": "switch", "service_name": "if1", "new_status": "OK"},
             {"id": 4, "status": "sent", "target_kind": "snmp", "machine_id": 7, "notification_host_id": 0, "target_name": "switch", "service_name": "if1", "new_status": "CRIT"},
             {"id": 5, "status": "pending", "target_kind": "snmp", "machine_id": 8, "notification_host_id": 0, "target_name": "switch", "service_name": "if1", "new_status": "CRIT"},
+            {"id": 6, "status": "sending", "target_kind": "snmp", "machine_id": 7, "notification_host_id": 0, "target_name": "SWITCH", "service_name": "IF1", "new_status": "CRIT"},
         ]
-        self.assertEqual(_pending_notification_duplicate_ids(rows), [2])
+        # Same target/state is grouped even when service_name differs (SNMP leaves it empty).
+        self.assertEqual(_pending_notification_duplicate_ids(rows), [1, 2])
 
 
 if __name__ == "__main__":

@@ -284,26 +284,44 @@ def _dispatch_external_alerts_async(database_path: str, fernet: Fernet, result: 
                         and outcome.get("auto_ticket")
                         and target_kind in set(bridge_policy.get("target_kinds") or [])
                     )
-                    ticket_id = apply_monitoring_transition(
-                        conn,
-                        machine_id=int(kwargs["machine_id"]),
-                        claimed_client_id=int(kwargs["client_id"]),
-                        target_kind=target_kind,
-                        target_name=str(kwargs.get("target_name") or ""),
-                        previous_status=str(kwargs.get("previous_status") or ""),
-                        new_status=str(kwargs.get("new_status") or ""),
-                        notification_rule_id=str(outcome.get("notification_rule_id") or "default"),
-                        notification_eligible=eligible and rule_allows_ticket,
-                        transition_id=str(result.get("transition_id") or ""),
-                        details=details,
-                        auto_open_target_kinds=set(bridge_policy["target_kinds"]),
-                        auto_open_states=set(bridge_policy["open_states"]),
-                        auto_open_only_from_ok=bool(bridge_policy["only_from_ok"]),
-                        manage_tickets=rule_allows_ticket,
-                        close_on_ok=bool(bridge_policy.get("close_on_ok", True)),
-                    )
+                    ticket_id = None
+                    try:
+                        ticket_id = apply_monitoring_transition(
+                            conn,
+                            machine_id=int(kwargs["machine_id"]),
+                            claimed_client_id=int(kwargs["client_id"]),
+                            target_kind=target_kind,
+                            target_name=str(kwargs.get("target_name") or ""),
+                            previous_status=str(kwargs.get("previous_status") or ""),
+                            new_status=str(kwargs.get("new_status") or ""),
+                            notification_rule_id=str(outcome.get("notification_rule_id") or "default"),
+                            notification_eligible=eligible and rule_allows_ticket,
+                            transition_id=str(result.get("transition_id") or ""),
+                            details=details,
+                            auto_open_target_kinds=set(bridge_policy["target_kinds"]),
+                            auto_open_states=set(bridge_policy["open_states"]),
+                            auto_open_only_from_ok=bool(bridge_policy.get("only_from_ok")),
+                            manage_tickets=rule_allows_ticket,
+                            close_on_ok=bool(bridge_policy.get("close_on_ok", True)),
+                        )
+                    except Exception as exc:
+                        # A ticket failure must never roll back an already delivered
+                        # notification; only the ticket part of this transition is lost.
+                        try:
+                            conn.rollback()
+                        except Exception:
+                            pass
+                        logging.getLogger("synapse_agent_api").warning(json.dumps({
+                            "event": "monitoring_ticket_transition_failed", "error_type": type(exc).__name__,
+                        }))
                     if ticket_id is not None:
                         outcome["ticket_id"] = ticket_id
+                    # Persist delivery markers before the next transition is processed.
+                    for persist_conn in (tconn, conn):
+                        try:
+                            persist_conn.commit()
+                        except Exception:
+                            pass
                     return outcome
 
                 if has_machine_change:
