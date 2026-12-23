@@ -135,6 +135,42 @@ if [[ ! -x "${PYTHON}" ]]; then
   exit 1
 fi
 
+# Lista de hosts aceitos pelo Streamlit (proteção contra DNS rebinding).
+# Os hosts do SYNAPSE_ALLOWED_HOSTS e o hostname da origem do gateway e do
+# PUBLIC_APP_URL são SEMPRE mesclados: uma lista parcial no .env (por exemplo
+# "localhost,127.0.0.1" gravada por versões antigas do install_protection.sh)
+# fazia o Streamlit rejeitar o próprio acesso com "Rejecting WebSocket
+# connection with disallowed Origin or Host header".
+resolve_allowed_hosts() {
+  SYNAPSE_ALLOWED_HOSTS="$("${PYTHON}" - "${SYNAPSE_ALLOWED_HOSTS:-}" "${SESSION_COOKIE_GATEWAY_ALLOWED_ORIGIN:-}" "${PUBLIC_APP_URL:-}" <<'HOSTS_PY'
+import sys
+from urllib.parse import urlsplit
+
+extra, origins = sys.argv[1], sys.argv[2:]
+hosts = []
+
+def add(value):
+    value = value.strip().lower()
+    if value and value not in hosts:
+        hosts.append(value)
+
+for value in extra.split(","):
+    add(value)
+for raw in origins:
+    if not raw:
+        continue
+    try:
+        add(urlsplit(raw).hostname or "")
+    except ValueError:
+        continue
+for loop in ("localhost", "127.0.0.1", "[::1]"):
+    add(loop)
+print(",".join(hosts))
+HOSTS_PY
+)"
+  export SYNAPSE_ALLOWED_HOSTS
+}
+
 # Reject an invalid HTTPS origin before starting the agent API or cookie gateway.
 if [[ -f "${CERT_PATH}" && -f "${KEY_PATH}" ]]; then
   if [[ -z "${SESSION_COOKIE_GATEWAY_ALLOWED_ORIGIN:-}" || -z "${SESSION_COOKIE_GATEWAY_URL:-}" ]]; then
@@ -285,10 +321,9 @@ PY
     echo "ERRO: gateway seguro de sessão não ficou pronto; Streamlit não será iniciado." >&2
     exit 1
   fi
-  "${STREAMLIT}" run "${PROJECT_DIR}/app.py" \
-    --server.headless=true --server.address=0.0.0.0 --server.port="${PORT}" \
-    --server.enableCORS=true --server.enableXsrfProtection=true \
-    --server.sslCertFile="$CERT_PATH" --server.sslKeyFile="$KEY_PATH"
+  export TLS_CERT_PATH="$CERT_PATH" TLS_KEY_PATH="$KEY_PATH"
+  resolve_allowed_hosts
+  "${PYTHON}" "${PROJECT_DIR}/run_streamlit_hardened.py" "${PORT}" --tls
   exit $?
 fi
 
@@ -308,6 +343,5 @@ if ! wait_for_session_gateway; then
   echo "ERRO: gateway de sessão local não ficou pronto; Streamlit não será iniciado." >&2
   exit 1
 fi
-"${STREAMLIT}" run "${PROJECT_DIR}/app.py" \
-  --server.headless=true --server.address=127.0.0.1 --server.port="${PORT}" \
-  --server.enableCORS=true --server.enableXsrfProtection=true
+export SYNAPSE_STREAMLIT_BIND="127.0.0.1" SYNAPSE_HSTS_ENABLED=0
+"${PYTHON}" "${PROJECT_DIR}/run_streamlit_hardened.py" "${PORT}"

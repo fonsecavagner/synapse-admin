@@ -12,6 +12,7 @@ import os
 from collections import OrderedDict
 from database import OperationalError, connect, default_database_target
 import ssl
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -39,16 +40,58 @@ try:
 except ImportError:
     load_dotenv = None
 
+def _env_int(name: str, default: int, minimum: int = 1) -> int:
+    try:
+        return max(minimum, int(os.environ.get(name, str(default))))
+    except ValueError:
+        return default
+
+
 MAX_BODY_BYTES = 2 * 1024 * 1024  # 2 MiB
+MAX_JSON_DEPTH = _env_int("SYNAPSE_AGENT_JSON_MAX_DEPTH", 24)
+MAX_JSON_ITEMS = _env_int("SYNAPSE_AGENT_JSON_MAX_ITEMS", 20000)
+
+
+def _json_within_limits(value, max_depth: int, max_items: int) -> bool:
+    """Limita profundidade e número total de valores do JSON, sem recursão."""
+    budget = max_items
+    stack = [(value, 1)]
+    while stack:
+        item, depth = stack.pop()
+        if depth > max_depth:
+            return False
+        if isinstance(item, dict):
+            children = item.values()
+        elif isinstance(item, list):
+            children = item
+        else:
+            continue
+        for child in children:
+            budget -= 1
+            if budget < 0:
+                return False
+            if isinstance(child, (dict, list)):
+                stack.append((child, depth + 1))
+    return True
+
+
 RATE_WINDOW_SECONDS = 60
-RATE_MAX_ENROLL_PER_IP = 30
-RATE_MAX_INGEST_PER_IP = 300
+# Limites por IP por minuto; ajustáveis quando muitos agentes saem pelo mesmo IP
+# (NAT corporativo, coletor compartilhado, testes de carga).
+RATE_MAX_ENROLL_PER_IP = _env_int("SYNAPSE_AGENT_ENROLL_PER_IP_MIN", 30)
+RATE_MAX_INGEST_PER_IP = _env_int("SYNAPSE_AGENT_INGEST_PER_IP_MIN", 300)
 RATE_LIMITER_MAX_KEYS = 10_000
 REQUEST_SOCKET_TIMEOUT_SECONDS = 15
 REQUEST_BODY_TIMEOUT_SECONDS = 20
-MAX_REQUEST_WORKERS = 32
+MAX_REQUEST_WORKERS = _env_int("SYNAPSE_AGENT_API_WORKERS", 32)
 REQUEST_OVERLOAD_RETRY_AFTER_SECONDS = 2
 MAX_ALERT_WORKERS = 8
+INGEST_MAX_ATTEMPTS = 4
+try:  # PostgreSQL
+    from psycopg.errors import DeadlockDetected, SerializationFailure
+    INGEST_RETRYABLE_ERRORS: tuple[type[BaseException], ...] = (DeadlockDetected, SerializationFailure)
+except Exception:  # pragma: no cover
+    INGEST_RETRYABLE_ERRORS = (type('_Never', (Exception,), {}),)
 _alert_worker_slots = threading.BoundedSemaphore(MAX_ALERT_WORKERS)
 
 
@@ -102,9 +145,65 @@ def _request_client_ip(handler) -> str:
     return str(chain[0]) if chain else str(peer)
 
 
+class _IngestExhausted(Exception):
+    """Transação repetida sem sucesso por deadlock/serialização."""
+
+
+def _ingest_with_retry(server, body):
+    """Executa a ingestão com novas tentativas em deadlocks do PostgreSQL.
+
+    A ingestão é idempotente (assinatura + sequência do agente), então repetir
+    a transação inteira é seguro. Devolve (resultado, conexão aberta já
+    commitada) para que a resposta seja enviada fora da transação.
+    """
+    last_exc: Exception | None = None
+    for attempt in range(1, INGEST_MAX_ATTEMPTS + 1):
+        conn = _open_main_db(server.database_path)
+        try:
+            with open_telemetry_db(server.database_path) as tconn:
+                result = ingest_encrypted_telemetry(
+                    conn, tconn, server.fernet, body, retention_days=server.retention_days,
+                )
+            if not result.get("snmp_test_only"):
+                _create_monitoring_alert_if_needed(
+                    conn, result["machine_id"], result["client_id"],
+                    result["previous_status"], result["overall_status"],
+                )
+            conn.commit()
+            return result, conn
+        except INGEST_RETRYABLE_ERRORS as exc:
+            last_exc = exc
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            conn.close()
+            time.sleep(0.05 * (2 ** attempt))
+        except (PermissionError, ValueError) as exc:
+            # O chamador decide como responder e fecha a conexão.
+            try:
+                exc._ingest_conn = conn  # type: ignore[attr-defined]
+            except Exception:
+                pass
+            raise
+        except Exception as exc:
+            try:
+                exc._ingest_conn = conn  # type: ignore[attr-defined]
+            except Exception:
+                pass
+            raise
+    logging.getLogger("synapse_agent_api").warning(
+        json.dumps({"event": "agent_ingest_deadlock_exhausted", "attempts": INGEST_MAX_ATTEMPTS,
+                    "error": type(last_exc).__name__ if last_exc else ""}, separators=(",", ":")))
+    raise _IngestExhausted from last_exc
+
+
 class AgentHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
+    # A fila padrão do Python é 5: com dezenas de agentes simultâneos o kernel
+    # descartava SYN e o handshake TLS estourava. 512 conexões pendentes.
+    request_queue_size = _env_int("SYNAPSE_AGENT_API_BACKLOG", 512)
 
     def process_request(self, request, client_address):
         if not self._request_slots.acquire(blocking=False):
@@ -126,11 +225,57 @@ class AgentHTTPServer(ThreadingHTTPServer):
             self._request_slots.release()
             raise
 
+    tls_context = None  # definido por create_agent_server quando há TLS
+    _conn_slots = threading.BoundedSemaphore(_env_int("SYNAPSE_AGENT_API_MAX_CONNECTIONS", 256))
+
+    def get_request(self):
+        """Aceita a conexão crua; o handshake TLS é feito na thread da requisição.
+
+        O handshake no thread principal (comportamento padrão do SSLSocket)
+        serializava todos os handshakes e derrubava centenas de agentes com
+        "TLS handshake timeout" quando muitos reconectavam ao mesmo tempo.
+        """
+        sock, addr = self.socket.accept()
+        if not self._conn_slots.acquire(blocking=False):
+            # Conexões simultâneas acima do teto: fecha imediatamente para não
+            # esgotar threads/processos; o agente tenta de novo com backoff.
+            try:
+                sock.close()
+            except OSError:
+                pass
+            raise OSError("too many connections")
+        if self.tls_context is not None:
+            try:
+                sock = self.tls_context.wrap_socket(sock, server_side=True, do_handshake_on_connect=False)
+            except OSError:
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+                raise
+        return sock, addr
+
     def process_request_thread(self, request, client_address):
         try:
+            if self.tls_context is not None:
+                try:
+                    request.settimeout(REQUEST_SOCKET_TIMEOUT_SECONDS)
+                    request.do_handshake()
+                except (ssl.SSLError, OSError):
+                    self.shutdown_request(request)
+                    return
             super().process_request_thread(request, client_address)
         finally:
             self._request_slots.release()
+
+    def close_request(self, request):
+        try:
+            super().close_request(request)
+        finally:
+            try:
+                self._conn_slots.release()
+            except ValueError:
+                pass
 
     def __init__(
         self,
@@ -160,6 +305,16 @@ def _open_main_db(database_path: str):
     except Exception:
         conn.close()
         raise
+
+
+
+def _log_security_event(event: str, client_ip: str, **details) -> None:
+    """Registra o IP de origem para o fail2ban; nunca interrompe a requisição."""
+    try:
+        from security_events import log_security_event
+        log_security_event(event, client_ip, **details)
+    except Exception:
+        pass
 
 
 def build_ingest_rejection_body(exc: PermissionError) -> dict:
@@ -215,7 +370,7 @@ def _create_monitoring_alert_if_needed(
         level_label = "CRÍTICO" if new_status == "CRIT" else "ATENÇÃO"
         title = f"Monitoramento ({level_label}): {machine['name']}"
         body = f"{machine['client_label']} · Máquina {machine['name']} mudou para estado {level_label}."
-        for account in conn.execute("SELECT id,role,module_permissions,restrict_clients FROM users WHERE active=TRUE"):
+        for account in conn.execute("SELECT id,role,module_permissions,restrict_clients FROM users WHERE active=1"):
             allowed = account["role"] == "admin"
             if not allowed:
                 try:
@@ -439,6 +594,7 @@ class AgentHandler(BaseHTTPRequestHandler):
     def setup(self):
         super().setup()
         self.connection.settimeout(REQUEST_SOCKET_TIMEOUT_SECONDS)
+        self._started_at = time.monotonic()
 
     def log_message(self, format, *args):
         logging.getLogger("synapse_agent_api").info(
@@ -446,7 +602,10 @@ class AgentHandler(BaseHTTPRequestHandler):
                 {
                     "event": "agent_http_request",
                     "status": int(args[1]) if len(args) > 1 and str(args[1]).isdigit() else 0,
-                }
+                    # Duração para diagnóstico de desempenho (não contém dados).
+                    "duration_ms": int((time.monotonic() - getattr(self, "_started_at", time.monotonic())) * 1000),
+                },
+                separators=(",", ":"),
             )
         )
 
@@ -498,6 +657,9 @@ class AgentHandler(BaseHTTPRequestHandler):
         if not isinstance(parsed, dict):
             self._respond(400, {"error": "invalid_json_object"})
             return None
+        if not _json_within_limits(parsed, MAX_JSON_DEPTH, MAX_JSON_ITEMS):
+            self._respond(400, {"error": "json_too_complex"})
+            return None
         return parsed
 
     def do_GET(self):
@@ -546,6 +708,7 @@ class AgentHandler(BaseHTTPRequestHandler):
             return
         if parsed.path == "/api/agent/v1/enroll":
             if not self.server.rate_limiter.allow(f"enroll:{client_ip}", RATE_MAX_ENROLL_PER_IP):
+                _log_security_event("agent_rate_limited", client_ip, detail="enroll")
                 self._respond(429, {"error": "rate_limited"})
                 return
             body = self._read_json_body()
@@ -603,6 +766,7 @@ class AgentHandler(BaseHTTPRequestHandler):
                         "pending_hashed_enrollments": pending_count,
                     }, separators=(",", ":"))
                 )
+                _log_security_event("agent_auth_failure", client_ip, detail="enroll")
                 self._respond(403, {"error": str(exc)})
             except ValueError as exc:
                 if conn is None:
@@ -627,6 +791,7 @@ class AgentHandler(BaseHTTPRequestHandler):
 
         if parsed.path == "/api/agent/v1/ingest":
             if not self.server.rate_limiter.allow(f"ingest:{client_ip}", RATE_MAX_INGEST_PER_IP):
+                _log_security_event("agent_rate_limited", client_ip, detail="ingest")
                 self._respond(429, {"error": "rate_limited"})
                 return
             body = self._read_json_body()
@@ -634,82 +799,87 @@ class AgentHandler(BaseHTTPRequestHandler):
                 return
             conn = None
             try:
-                conn = _open_main_db(self.server.database_path)
-                with open_telemetry_db(self.server.database_path) as tconn:
-                    result = ingest_encrypted_telemetry(
-                        conn,
-                        tconn,
-                        self.server.fernet,
-                        body,
-                        retention_days=self.server.retention_days,
-                    )
-                if not result.get("snmp_test_only"):
-                    _create_monitoring_alert_if_needed(
-                        conn,
-                        result["machine_id"],
-                        result["client_id"],
-                        result["previous_status"],
-                        result["overall_status"],
-                    )
-                conn.commit()
-                if not result.get("snmp_test_only"):
-                    _dispatch_external_alerts_async(self.server.database_path, self.server.fernet, result)
-                response_body = {
-                    "status": "ok",
-                    "nonce": result["nonce"],
-                    "ciphertext": result["ciphertext"],
-                    "server_signature": result.get("server_signature", ""),
-                }
-                if result.get("snmp_test_only"):
-                    response_body.update({
-                        "snmp_test_only": True,
-                        "snmp_test_id": result["snmp_test_id"],
-                        "snmp_test_success": bool(result.get("snmp_test_success")),
-                    })
-                self._respond(
-                    200,
-                    response_body,
-                )
+                result, conn = _ingest_with_retry(self.server, body)
             except PermissionError as exc:
+                conn = getattr(exc, "_ingest_conn", None)
                 if conn is None:
                     self._respond(503, {"error": "internal_error"})
                     return
-                conn.rollback()
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+                conn.close()
                 code = str(exc)
                 status = 403 if code in ("agent_revoked", "agent_not_enrolled", "key_generation_mismatch") else 401
-                body = build_ingest_rejection_body(exc)
+                reject_body = build_ingest_rejection_body(exc)
                 logging.getLogger("synapse_agent_api").warning(
                     json.dumps(
                         {"event": "agent_ingest_rejected", "reason": code[:80], "client_ip_hash": hashlib.sha256(client_ip.encode("utf-8")).hexdigest()[:16]},
                         separators=(",", ":"),
                     )
                 )
-                self._respond(status, body)
+                if code in ("invalid_signature", "replay_detected", "agent_not_enrolled", "key_generation_mismatch",
+                            "clock_skew", "sequence_jump_too_large", "invalid_envelope", "decrypt_failed"):
+                    _log_security_event("agent_auth_failure", client_ip, detail="ingest", reason=code[:32])
+                self._respond(status, reject_body)
+                return
             except ValueError as exc:
-                if conn is None:
-                    self._respond(503, {"error": "internal_error"})
-                    return
-                conn.rollback()
-                self._respond(400, {"error": str(exc)})
-            except Exception as exc:
+                conn = getattr(exc, "_ingest_conn", None)
+                if conn is not None:
+                    try:
+                        conn.rollback()
+                    except Exception:
+                        pass
+                    conn.close()
+                self._respond(400, {"error": str(exc)[:200] or "invalid_request"})
+                return
+            except _IngestExhausted:
+                self._respond(503, {"error": "temporarily_unavailable"})
+                return
+            except ssl.SSLError:
+                self.close_connection = True
+                return
+            except Exception:
+                conn = getattr(sys.exc_info()[1], "_ingest_conn", None)
                 if conn is None:
                     logging.getLogger("synapse_agent_api").exception("Agent API database unavailable")
                     self._respond(503, {"error": "internal_error"})
                     return
-                conn.rollback()
-                # The request can contain encrypted telemetry and signed agent
-                # material; never log the body. The private server log needs the
-                # traceback to diagnose backend/schema failures behind HTTP 500.
-                logging.getLogger("synapse_agent_api").exception(
-                    "Agent telemetry ingestion failed (%s)", type(exc).__name__
-                )
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+                conn.close()
+                logging.exception("Agent telemetry ingestion failed")
                 self._respond(500, {"error": "internal_error"})
-            finally:
-                if conn is not None:
-                    conn.close()
+                return
+            if conn is not None:
+                conn.close()
+                conn = None
+            response_body = {
+                "status": "ok",
+                "nonce": result["nonce"],
+                "ciphertext": result["ciphertext"],
+                "server_signature": result.get("server_signature", ""),
+            }
+            if result.get("snmp_test_only"):
+                response_body.update({
+                    "snmp_test_only": True,
+                    "snmp_test_id": result["snmp_test_id"],
+                    "snmp_test_success": bool(result.get("snmp_test_success")),
+                })
+            else:
+                try:
+                    _dispatch_external_alerts_async(self.server.database_path, self.server.fernet, result)
+                except Exception:
+                    logging.getLogger("synapse_agent_api").exception("alert dispatch failed")
+            try:
+                self._respond(200, response_body)
+            except ssl.SSLError:
+                # Agente desconectou antes de ler a resposta: nada a fazer.
+                self.close_connection = True
             return
-
-        self._respond(404, {"error": "not_found"})
 
     def do_HEAD(self):
         self._respond(405, {"error": "method_not_allowed"})
@@ -761,7 +931,7 @@ def create_agent_server(
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         ctx.minimum_version = ssl.TLSVersion.TLSv1_2
         ctx.load_cert_chain(certfile=str(cert_path), keyfile=str(key_path))
-        server.socket = ctx.wrap_socket(server.socket, server_side=True)
+        server.tls_context = ctx
     return server
 
 

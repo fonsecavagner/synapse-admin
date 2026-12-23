@@ -12,7 +12,15 @@ Este guia descreve como instalar, proteger e realizar a configuração inicial d
 - **Python:** `3.10` ou superior com módulo `venv` e `pip`.
 - **PostgreSQL:** servidor local com schemas `app` e `telemetry`; os utilitários cliente `pg_dump` e `pg_restore` são necessários para backups/restaurações.
 - **OpenSSL CLI:** obrigatório no Linux/macOS para validação automática do par de certificado/chave TLS pelo `./run_https.sh`.
-- **Recursos recomendados:** 2 vCPUs, 2 GB de RAM (4 GB se houver muitos agentes simultâneos) e 10 GB livres em disco (acrescente espaço conforme a retenção desejada de backups automáticos e telemetria).
+- **Recursos recomendados (testados com agentes reais):**
+  - até 50 agentes ou hosts: 2 vCPUs, 2–4 GB de RAM e 20 GB de disco SSD;
+  - 50–200: 2–4 vCPUs, 4–8 GB e 40 GB;
+  - 200–400: 4 vCPUs, 8–12 GB e 60–80 GB;
+  - 400–800: 4–8 vCPUs, 12–16 GB e 100–150 GB;
+  - 800–2 000 ou mais: 8–16 vCPUs, 16–32 GB e 200 GB ou mais, com PostgreSQL dedicado.
+
+  Com 800 agentes, a telemetria ocupa cerca de 1,15 GB por dia. Detalhes, premissas e regras de dimensionamento estão em [SEGURANCA_SERVIDOR_ANTIATAQUES.md](SEGURANCA_SERVIDOR_ANTIATAQUES.md).
+- **Proteção do servidor:** após a instalação, execute `sudo bash scripts/install_protection.sh` (firewall ufw ou iptables, fail2ban, sysctl, systemd e, opcionalmente, nginx e AppArmor) e depois `sudo .venv/bin/python scripts/server_security_audit.py`. Veja [SEGURANCA_SERVIDOR_ANTIATAQUES.md](SEGURANCA_SERVIDOR_ANTIATAQUES.md).
 - **Go `1.24+` (opcional):** necessário apenas se você quiser recompilar os binários do `synapse-agent` a partir do código-fonte; os 8 binários pré-compilados já acompanham a pasta `synapse-agent/dist/`.
 
 ---
@@ -96,6 +104,9 @@ DATABASE_URL="host=/var/run/postgresql dbname=synapse_admin"
 SESSION_COOKIE_GATEWAY_ALLOWED_ORIGIN=https://synapse.suaempresa.com.br:8501
 SESSION_COOKIE_GATEWAY_URL=https://synapse.suaempresa.com.br:8767
 SESSION_COOKIE_GATEWAY_PORT=8767
+# Opcional: hosts adicionais aceitos pelo painel (sem https:// e sem porta).
+# O host de SESSION_COOKIE_GATEWAY_ALLOWED_ORIGIN é sempre aceito.
+# SYNAPSE_ALLOWED_HOSTS=controle.empresa.local,10.0.0.20
 # Se houver proxy reverso, encaminhe também a porta 8767 ao mesmo servidor
 # e preserve TLS até o gateway, ou termine TLS no gateway com o certificado configurado.
 
@@ -116,7 +127,38 @@ SYNAPSE_SECURITY_EVENT_RETENTION_DAYS=90
 Observações sobre o provisionamento inicial:
 - `ADMIN_PASSWORD` precisa ter **no mínimo 12 caracteres** e só é lida quando o banco ainda não possui nenhum usuário cadastrado. Depois de criar o primeiro administrador, você pode remover `ADMIN_PASSWORD` do `.env`.
 
-### 3.4 Primeira inicialização e ativação de HTTPS
+### 3.4 Hosts aceitos pelo painel (`SYNAPSE_ALLOWED_HOSTS`)
+
+Requer Streamlit 1.68 ou mais recente (já fixado em `requirements.txt`; o launcher não inicia com versão anterior). O Streamlit aceita conexões (página e WebSocket da sessão) apenas dos hosts de uma lista interna, como defesa contra DNS rebinding. O launcher `run_https.sh` monta essa lista a cada inicialização:
+
+1. os valores de `SYNAPSE_ALLOWED_HOSTS`, separados por vírgula, se a variável existir;
+2. **sempre** o hostname de `SESSION_COOKIE_GATEWAY_ALLOWED_ORIGIN` (e de `PUBLIC_APP_URL`, quando definida);
+3. `localhost`, `127.0.0.1` e `[::1]`.
+
+Exemplo com origem `https://synapse.empresa.local:8501` e `SYNAPSE_ALLOWED_HOSTS=controle.empresa.local`: a lista final é `controle.empresa.local,synapse.empresa.local,localhost,127.0.0.1,[::1]`.
+
+| Regra | Detalhe |
+|---|---|
+| Formato | Apenas nomes ou IPs, sem `https://`, sem porta e sem barra final; separados por vírgula. Maiúsculas e minúsculas são equivalentes. |
+| Obrigatório? | Não. Com a variável ausente, a lista é derivada da origem do gateway e do `PUBLIC_APP_URL`. |
+| Quando usar | Para acessar o painel também por outro nome (DNS secundário, IP fixo do servidor, alias do nginx). |
+| Alterar depois | Edite o `.env` e reinicie (`sudo systemctl restart synapse-admin`). O gateway e a API de agentes não dependem desta variável. |
+| Remover um host | Apague-o da variável e troque `SESSION_COOKIE_GATEWAY_ALLOWED_ORIGIN` para o host desejado. O host da origem não pode ser removido da lista. |
+| Coringa | `*` é tecnicamente aceito pelo Streamlit, mas **desativa** a proteção anti DNS rebinding. Não use. |
+
+**Sintoma de host não aceito:** o navegador abre a página, mas a sessão não conecta: a tela fica vazia e o log registra `Rejecting WebSocket connection with disallowed Origin or Host header: origin=https://HOST:8501, host=HOST:8501`. A página de HTML aparece porque o arquivo estático é servido antes da validação; o WebSocket da sessão é recusado.
+
+**Solução:** confirme no navegador o endereço exato usado (inclusive a porta). Compare com `SESSION_COOKIE_GATEWAY_ALLOWED_ORIGIN`; se for o mesmo, o host é aceito automaticamente. Se o acesso for por outro nome, acrescente-o em `SYNAPSE_ALLOWED_HOSTS` e reinicie. A auditoria `scripts/server_security_audit.py` sinaliza a lista quando ela não contém o host da origem.
+
+```bash
+# Conferir o endereço usado e a origem configurada
+grep -E '^(SYNAPSE_ALLOWED_HOSTS|SESSION_COOKIE_GATEWAY_ALLOWED_ORIGIN|PUBLIC_APP_URL)=' /opt/Synapse/.env
+# Depois de editar
+sudo systemctl restart synapse-admin
+sudo journalctl -u synapse-admin -n 20 --no-pager | grep -i "allowed\|streamlit"
+```
+
+### 3.5 Primeira inicialização e ativação de HTTPS
 
 Garanta permissão de execução ao launcher e inicie o servidor:
 

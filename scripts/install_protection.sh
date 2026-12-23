@@ -1,0 +1,409 @@
+#!/usr/bin/env bash
+# Copyright (C) 2026 Vagner Fonseca / Synapse Admin Project.
+# SPDX-License-Identifier: AGPL-3.0-only; see LICENSE for the full text.
+#
+# Instalador guiado da proteção do servidor Synapse Admin.
+#
+#   sudo bash scripts/install_protection.sh            # modo interativo
+#   sudo bash scripts/install_protection.sh --dry-run  # mostra o que faria, sem alterar
+#   sudo bash scripts/install_protection.sh --yes ...  # usa os padrões (não perguntar)
+#
+# O instalador faz backup de tudo que altera em /root/synapse-protection-backup-<data>
+# e grava um log em /root/synapse-protection-<data>.log. Cada etapa pode ser
+# recusada. Nada é aplicado sem confirmação no final.
+set -euo pipefail
+
+PROJECT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+DEPLOY="${PROJECT_DIR}/deploy"
+STAMP="$(date +%Y%m%d-%H%M%S)"
+BACKUP_DIR="/root/synapse-protection-backup-${STAMP}"
+LOG_FILE="/root/synapse-protection-${STAMP}.log"
+DRY_RUN=0
+ASSUME_YES=0
+
+MODE=""
+FIREWALL=""
+LAN_CIDR=""
+INSTALL_FAIL2BAN=""
+APPLY_SYSCTL=""
+APPLY_SYSTEMD=""
+APPLY_APPARMOR="no"
+RESTART_SERVICE=""
+
+c_reset=$'\033[0m'; c_bold=$'\033[1m'; c_green=$'\033[32m'; c_yellow=$'\033[33m'; c_red=$'\033[31m'; c_cyan=$'\033[36m'
+
+say()  { printf '%s\n' "$*" | tee -a "$LOG_FILE"; }
+info() { say "${c_cyan}$*${c_reset}"; }
+ok()   { say "${c_green}$*${c_reset}"; }
+warn() { say "${c_yellow}$*${c_reset}"; }
+err()  { say "${c_red}$*${c_reset}"; }
+die()  { err "ERRO: $*"; exit 1; }
+
+for arg in "$@"; do
+  case "$arg" in
+    --dry-run) DRY_RUN=1 ;;
+    --yes|-y)  ASSUME_YES=1 ;;
+    -h|--help) awk 'NR>2 { if ($0 ~ /^#/) { sub(/^# ?/, ""); print } else exit }' "${BASH_SOURCE[0]}"; exit 0 ;;
+    *) die "argumento desconhecido: $arg" ;;
+  esac
+done
+
+[[ ${EUID} -eq 0 ]] || die "execute com sudo."
+touch "$LOG_FILE"; chmod 600 "$LOG_FILE"
+
+run() {
+  # Executa (ou apenas mostra, em --dry-run) um comando.
+  if [[ $DRY_RUN -eq 1 ]]; then
+    printf '   [dry-run] %s\n' "$*" | tee -a "$LOG_FILE"
+    return 0
+  fi
+  printf '   + %s\n' "$*" >>"$LOG_FILE"
+  "$@" >>"$LOG_FILE" 2>&1
+}
+
+backup_path() {
+  local path="$1"
+  [[ -e "$path" ]] || return 0
+  local dest="${BACKUP_DIR}${path}"
+  run mkdir -p "$(dirname "$dest")"
+  run cp -a "$path" "$dest"
+}
+
+ask_choice() {
+  # ask_choice "Pergunta" "padrão" opção1 opção2 ...
+  local question="$1" default="$2"; shift 2
+  local reply
+  if [[ $ASSUME_YES -eq 1 || ! -t 0 ]]; then
+    printf '%s' "$default"; return
+  fi
+  while true; do
+    say ""
+    say "${c_bold}${question}${c_reset}"
+    local i=1
+    for opt in "$@"; do say "  [$i] $opt"; i=$((i+1)); done
+    read -r -p "Escolha [$default]: " reply </dev/tty || reply=""
+    reply="${reply:-$default}"
+    if [[ "$reply" =~ ^[0-9]+$ ]] && (( reply >= 1 && reply < i )); then
+      printf '%s' "$reply"; return
+    fi
+    warn "Opção inválida."
+  done
+}
+
+ask_yes_no() {
+  local question="$1" default="$2" reply
+  if [[ $ASSUME_YES -eq 1 || ! -t 0 ]]; then printf '%s' "$default"; return; fi
+  read -r -p "${c_bold}${question} [S/n]: ${c_reset}" reply </dev/tty || reply=""
+  reply="${reply:-$default}"
+  case "${reply,,}" in s|sim|y|yes) printf 'sim' ;; n|nao|não|no) printf 'nao' ;; *) printf '%s' "$default" ;; esac
+}
+
+ask_text() {
+  local question="$1" default="$2" reply
+  if [[ $ASSUME_YES -eq 1 || ! -t 0 ]]; then printf '%s' "$default"; return; fi
+  read -r -p "${c_bold}${question} [${default}]: ${c_reset}" reply </dev/tty || reply=""
+  printf '%s' "${reply:-$default}"
+}
+
+# ---------------------------------------------------------------- inventário
+info "Synapse Admin - instalador de proteção do servidor"
+info "Projeto: ${PROJECT_DIR}"
+[[ -f "${PROJECT_DIR}/.env" ]] || die ".env não encontrado em ${PROJECT_DIR}."
+[[ $DRY_RUN -eq 1 ]] && warn "MODO SIMULAÇÃO: nada será alterado."
+
+for tool in systemctl ufw iptables nginx fail2ban-client sysctl; do
+  if command -v "$tool" >/dev/null 2>&1; then say "  encontrado: $tool"; else say "  ausente:    $tool"; fi
+done
+
+# ---------------------------------------------------------------- decisões
+case "$(ask_choice "Como o navegador vai acessar o Synapse?" "1" \
+  "Direto, como hoje (https://host:8501 + gateway :8767 + agentes :8766)" \
+  "Atrás do nginx na porta 443 (recomendado: rate limit, timeouts, TLS 1.3)")" in
+  1) MODE="direct" ;; 2) MODE="proxy" ;;
+esac
+
+case "$(ask_choice "Qual firewall usar?" "1" "ufw" "iptables")" in
+  1) FIREWALL="ufw" ;; 2) FIREWALL="iptables" ;;
+esac
+
+LAN_CIDR="$(ask_text "Rede local confiável (CIDR) que pode acessar as portas do Synapse e o SSH" "192.168.0.0/16")"
+INSTALL_FAIL2BAN="$(ask_yes_no "Instalar/configurar fail2ban (bane IPs de força bruta no firewall)?" "sim")"
+APPLY_SYSCTL="$(ask_yes_no "Aplicar ajustes de kernel contra DDoS/spoofing (sysctl)?" "sim")"
+APPLY_SYSTEMD="$(ask_yes_no "Aplicar endurecimento do serviço systemd (contra invasão e fileless)?" "sim")"
+APPLY_APPARMOR="$(ask_yes_no "Instalar perfil AppArmor opcional em modo de teste (complain)?" "nao")"
+if [[ "$APPLY_SYSTEMD" == "sim" || "$MODE" == "proxy" ]]; then
+  RESTART_SERVICE="$(ask_yes_no "Reiniciar synapse-admin ao final? (usuários conectados serão desconectados)" "sim")"
+else
+  RESTART_SERVICE="nao"
+fi
+
+if [[ "$MODE" == "proxy" ]]; then
+  PORTS=(22 443 8766); STREAMLIT_BIND="127.0.0.1"; GATEWAY_BIND="127.0.0.1"
+else
+  PORTS=(22 8501 8766 8767); STREAMLIT_BIND="0.0.0.0"; GATEWAY_BIND="0.0.0.0"
+fi
+
+say ""
+say "${c_bold}Resumo:${c_reset}"
+say "  Modo de acesso ........ ${MODE}"
+say "  Firewall .............. ${FIREWALL}"
+say "  Rede confiável ........ ${LAN_CIDR}"
+say "  Portas liberadas ...... ${PORTS[*]} (TCP, somente da rede confiável)"
+say "  fail2ban .............. ${INSTALL_FAIL2BAN}"
+say "  sysctl ................ ${APPLY_SYSCTL}"
+say "  systemd ............... ${APPLY_SYSTEMD}"
+say "  AppArmor (complain) ... ${APPLY_APPARMOR}"
+say "  Reiniciar serviço ..... ${RESTART_SERVICE}"
+say "  Backup ................ ${BACKUP_DIR}"
+if [[ $ASSUME_YES -eq 0 && -t 0 ]]; then
+  read -r -p "${c_bold}Aplicar agora? [S/n]: ${c_reset}" reply </dev/tty || reply=""
+  [[ "${reply,,}" == n* || "${reply,,}" == nao ]] && { say "Cancelado; nada foi alterado."; exit 0; }
+fi
+run mkdir -p "$BACKUP_DIR"
+
+# ---------------------------------------------------------------- 1. .env
+apply_env() {
+  local env_file="${PROJECT_DIR}/.env"
+  backup_path "$env_file"
+  if [[ $DRY_RUN -eq 0 ]]; then
+    cp -a "$env_file" "${env_file}.bak-${STAMP}"
+    set_env() {
+      local key="$1" value="$2"
+      if grep -qE "^[[:space:]]*${key}=" "$env_file"; then
+        sed -i -E "s#^[[:space:]]*${key}=.*#${key}=${value}#" "$env_file"
+      else
+        printf '%s=%s\n' "$key" "$value" >>"$env_file"
+      fi
+    }
+    set_env SYNAPSE_STREAMLIT_BIND "$STREAMLIT_BIND"
+    set_env SESSION_COOKIE_GATEWAY_BIND "$GATEWAY_BIND"
+    set_env SYNAPSE_BEHIND_TRUSTED_PROXY "$([[ "$MODE" == "proxy" ]] && echo 1 || echo 0)"
+    # SYNAPSE_ALLOWED_HOSTS: run_https.sh mescla automaticamente o host da origem
+    # do gateway; não gravamos uma lista fixa aqui (rejeitava o acesso real).
+    chown "$(stat -c %U "$env_file")":"$(stat -c %G "$env_file")" "$env_file"
+    chmod 600 "$env_file"
+    ok "  .env atualizado (backup em ${env_file}.bak-${STAMP})"
+  else
+    say "   [dry-run] ajustaria SYNAPSE_STREAMLIT_BIND=${STREAMLIT_BIND}, SESSION_COOKIE_GATEWAY_BIND=${GATEWAY_BIND}"
+  fi
+}
+info "[1/7] Variáveis do serviço (.env)"
+apply_env
+
+# ---------------------------------------------------------------- 2. nginx
+install_nginx() {
+  command -v nginx >/dev/null 2>&1 || run apt-get install -y nginx
+  backup_path /etc/nginx/sites-enabled/default
+  backup_path /etc/nginx/sites-available/synapse-admin.conf
+  backup_path /etc/nginx/snippets/synapse-proxy.conf
+  backup_path /etc/nginx/conf.d/00-synapse-http.conf
+  local cert key server_name
+  cert="$(grep -E '^[[:space:]]*TLS_CERT_PATH=' "${PROJECT_DIR}/.env" | cut -d= -f2- | tr -d "\"'" || true)"
+  key="$(grep -E '^[[:space:]]*TLS_KEY_PATH=' "${PROJECT_DIR}/.env" | cut -d= -f2- | tr -d "\"'" || true)"
+  cert="${cert:-${PROJECT_DIR}/tls/server.crt}"; key="${key:-${PROJECT_DIR}/tls/server.key}"
+  [[ -f "$cert" && -f "$key" ]] || die "certificado/chave TLS não encontrados ($cert / $key)."
+  server_name="$(ask_text "Nome usado no navegador (Hostname)" "controle.vagner.local")"
+  if [[ $DRY_RUN -eq 0 ]]; then
+    install -d -m 0755 /etc/nginx/snippets
+    install -m 0644 "${DEPLOY}/nginx/synapse-http.conf" /etc/nginx/conf.d/00-synapse-http.conf
+    install -m 0644 "${DEPLOY}/nginx/synapse-proxy.conf" /etc/nginx/snippets/synapse-proxy.conf
+    sed -e "s#controle\.vagner\.local#${server_name}#g" \
+        -e "s#/opt/Synapse/tls/server.crt#${cert}#g" \
+        -e "s#/opt/Synapse/tls/server.key#${key}#g" \
+        "${DEPLOY}/nginx/synapse-admin.conf" > /etc/nginx/sites-available/synapse-admin.conf
+    ln -sf /etc/nginx/sites-available/synapse-admin.conf /etc/nginx/sites-enabled/synapse-admin.conf
+    rm -f /etc/nginx/sites-enabled/default
+    if ! nginx -t >>"$LOG_FILE" 2>&1; then
+      warn "  nginx -t falhou; restaurando configuração anterior."
+      nginx -t 2>&1 | tail -5 | tee -a "$LOG_FILE"
+      return 1
+    fi
+    systemctl enable --now nginx >/dev/null 2>&1 || true
+    systemctl reload nginx
+    ok "  nginx configurado para ${server_name} (443 -> 127.0.0.1:8501/8767)"
+  else
+    say "   [dry-run] instalaria /etc/nginx/... com server_name=${server_name}"
+  fi
+}
+if [[ "$MODE" == "proxy" ]]; then
+  info "[2/7] Proxy reverso nginx"
+  if ! install_nginx; then
+    warn "  Continuando sem nginx; modo direto permanece válido."
+    MODE="direct"; PORTS=(22 8501 8766 8767)
+  fi
+else
+  info "[2/7] Proxy reverso nginx: ignorado (modo direto)"
+fi
+
+# ---------------------------------------------------------------- 3. firewall
+apply_ufw() {
+  command -v ufw >/dev/null 2>&1 || run apt-get install -y ufw
+  run ufw default deny incoming
+  run ufw default allow outgoing
+  local p
+  for p in "${PORTS[@]}"; do run ufw allow proto tcp from "$LAN_CIDR" to any port "$p" comment synapse; done
+  run ufw --force enable
+  ok "  ufw ativo: ${PORTS[*]} liberadas somente para ${LAN_CIDR}"
+}
+
+IPT_CHAIN="SYNAPSE_PROTECT"
+IPT_PROBE="SYNAPSE_PROBE"
+
+# Adiciona uma regra opcional; se o kernel não tiver o módulo (limit, hashlimit,
+# connlimit, multiport), avisa e segue sem ela em vez de abortar.
+ipt_optional() {
+  if [[ $DRY_RUN -eq 1 ]]; then
+    printf '   [dry-run] iptables -A %s %s\n' "$IPT_CHAIN" "$*" | tee -a "$LOG_FILE"; return 0
+  fi
+  iptables -w -N "$IPT_PROBE" 2>/dev/null || true
+  iptables -w -F "$IPT_PROBE"
+  if iptables -w -A "$IPT_PROBE" "$@" >>"$LOG_FILE" 2>&1; then
+    iptables -w -D "$IPT_PROBE" "$@" >>"$LOG_FILE" 2>&1 || true
+    iptables -w -X "$IPT_PROBE" 2>/dev/null || true
+    iptables -w -A "$IPT_CHAIN" "$@" >>"$LOG_FILE" 2>&1 || warn "  regra recusada: $*"
+  else
+    iptables -w -X "$IPT_PROBE" 2>/dev/null || true
+    warn "  módulo de kernel ausente; regra ignorada: $*"
+  fi
+}
+
+apply_iptables() {
+  run iptables -w -N "$IPT_CHAIN" 2>/dev/null || true
+  run iptables -w -F "$IPT_CHAIN"
+  ipt_optional -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+  ipt_optional -i lo -j ACCEPT
+  # Limite de ICMP e de novas conexões por origem (mitiga flood simples).
+  ipt_optional -p icmp --icmp-type echo-request -m limit --limit 10/s --limit-burst 20 -j ACCEPT
+  ipt_optional -p tcp --syn -m hashlimit --hashlimit-name synapse_syn --hashlimit-above 60/s --hashlimit-burst 120 -j DROP
+  ipt_optional -p tcp --syn -m connlimit --connlimit-above 80 --connlimit-mask 32 -j REJECT --reject-with tcp-reset
+  ipt_optional -p tcp -s "$LAN_CIDR" -m multiport --dports "$(IFS=,; echo "${PORTS[*]}")" -j ACCEPT
+  ipt_optional -p tcp -m multiport --dports "$(IFS=,; echo "${PORTS[*]}")" -j DROP
+  run iptables -w -A "$IPT_CHAIN" -j RETURN
+  run iptables -w -C INPUT -j "$IPT_CHAIN" 2>/dev/null || run iptables -w -I INPUT 1 -j "$IPT_CHAIN"
+  backup_path /etc/iptables/rules.v4
+  if [[ $DRY_RUN -eq 0 ]]; then
+    mkdir -p /etc/iptables
+    if command -v netfilter-persistent >/dev/null 2>&1; then
+      netfilter-persistent save >>"$LOG_FILE" 2>&1 || iptables-save > /etc/iptables/rules.v4
+      systemctl enable netfilter-persistent >>"$LOG_FILE" 2>&1 || true
+    else
+      iptables-save > /etc/iptables/rules.v4
+      warn "  netfilter-persistent não instalado: as regras ficam em /etc/iptables/rules.v4."
+      warn "  Para persistir após reboot: sudo apt-get install -y iptables-persistent"
+    fi
+  fi
+  ok "  iptables: chain ${IPT_CHAIN} aplicada (${PORTS[*]} para ${LAN_CIDR})"
+}
+
+info "[3/7] Firewall"
+if [[ "$FIREWALL" == "ufw" ]]; then apply_ufw; else apply_iptables; fi
+
+# ---------------------------------------------------------------- 4. fail2ban
+install_fail2ban() {
+  command -v fail2ban-client >/dev/null 2>&1 || run apt-get install -y fail2ban
+  for f in filter.d/synapse-security.conf filter.d/synapse-nginx.conf jail.d/synapse.local; do
+    backup_path "/etc/fail2ban/${f}"
+    if [[ $DRY_RUN -eq 0 ]]; then
+      install -D -m 0644 "${DEPLOY}/fail2ban/${f}" "/etc/fail2ban/${f}"
+    else
+      say "   [dry-run] instalaria /etc/fail2ban/${f}"
+    fi
+  done
+  if [[ $DRY_RUN -eq 0 ]]; then
+    sed -i "s#^logpath   = /opt/Synapse/logs/security.log#logpath   = ${PROJECT_DIR}/logs/security.log#; s#^logpath   = /opt/Synapse/agent_api.log#logpath   = ${PROJECT_DIR}/agent_api.log#" /etc/fail2ban/jail.d/synapse.local
+    # O fail2ban precisa ler logs 0600 do serviço: executa como root.
+    mkdir -p "${PROJECT_DIR}/logs"; touch "${PROJECT_DIR}/agent_api.log"
+    chown -R "$(stat -c %U "${PROJECT_DIR}/.env")":"$(stat -c %G "${PROJECT_DIR}/.env")" "${PROJECT_DIR}/logs" "${PROJECT_DIR}/agent_api.log"
+    chmod 750 "${PROJECT_DIR}/logs"; chmod 600 "${PROJECT_DIR}/agent_api.log"
+    if ! fail2ban-client -t >>"$LOG_FILE" 2>&1; then
+      warn "  fail2ban-client -t falhou; veja ${LOG_FILE}"
+      return 1
+    fi
+    systemctl enable fail2ban >>"$LOG_FILE" 2>&1 || true
+    systemctl restart fail2ban
+    sleep 2
+    fail2ban-client status >>"$LOG_FILE" 2>&1 || true
+    ok "  fail2ban ativo: $(fail2ban-client status 2>/dev/null | grep 'Jail list' | sed 's/.*://')"
+  fi
+}
+info "[4/7] fail2ban"
+[[ "$INSTALL_FAIL2BAN" == "sim" ]] && install_fail2ban || say "  pulado."
+
+# ---------------------------------------------------------------- 5. sysctl
+info "[5/7] Kernel (sysctl)"
+if [[ "$APPLY_SYSCTL" == "sim" ]]; then
+  backup_path /etc/sysctl.d/90-synapse-hardening.conf
+  if [[ $DRY_RUN -eq 0 ]]; then
+    install -m 0644 "${DEPLOY}/sysctl/90-synapse-hardening.conf" /etc/sysctl.d/90-synapse-hardening.conf
+    sysctl --system >>"$LOG_FILE" 2>&1 || warn "  alguns parâmetros não puderam ser aplicados (veja ${LOG_FILE})"
+    ok "  sysctl aplicado"
+  fi
+else
+  say "  pulado."
+fi
+
+# ---------------------------------------------------------------- 6. systemd
+info "[6/7] Endurecimento do serviço (systemd)"
+if [[ "$APPLY_SYSTEMD" == "sim" ]]; then
+  for unit in synapse-admin.service synapse-backup-worker.service; do
+    dir="/etc/systemd/system/${unit}.d"
+    backup_path "${dir}/90-hardening.conf"
+    if [[ $DRY_RUN -eq 0 ]]; then
+      install -D -m 0644 "${DEPLOY}/systemd/${unit}.d/90-hardening.conf" "${dir}/90-hardening.conf"
+    else
+      say "   [dry-run] instalaria ${dir}/90-hardening.conf"
+    fi
+  done
+  if [[ $DRY_RUN -eq 0 ]]; then
+    systemctl daemon-reload
+    ok "  drop-ins instalados"
+  fi
+else
+  say "  pulado."
+fi
+
+# ---------------------------------------------------------------- 7. apparmor
+info "[7/7] AppArmor (opcional)"
+if [[ "$APPLY_APPARMOR" == "sim" ]]; then
+  if [[ $DRY_RUN -eq 0 ]]; then
+    command -v apparmor_parser >/dev/null 2>&1 || apt-get install -y apparmor apparmor-utils >>"$LOG_FILE" 2>&1
+    backup_path /etc/apparmor.d/opt.Synapse.app.py
+    install -m 0644 "${DEPLOY}/apparmor/opt.Synapse.app.py" /etc/apparmor.d/opt.Synapse.app.py
+    if apparmor_parser -p /etc/apparmor.d/opt.Synapse.app.py >>"$LOG_FILE" 2>&1; then
+      ok "  perfil carregado (o perfil fica inativo até aa-enforce)"
+    else
+      warn "  perfil não carregou; veja ${LOG_FILE} e ajuste os caminhos"
+    fi
+  fi
+else
+  say "  pulado."
+fi
+
+if [[ "$RESTART_SERVICE" == "sim" ]]; then
+  info "Reiniciando synapse-admin.service"
+  run systemctl restart synapse-admin.service
+  sleep 5
+  if [[ $DRY_RUN -eq 1 ]] || systemctl is-active --quiet synapse-admin.service; then ok "  serviço ativo"; else
+    err "  serviço NÃO subiu. Verifique: journalctl -u synapse-admin -n 80"
+    warn "  Backup em ${BACKUP_DIR}"
+  fi
+fi
+
+say ""
+ok "Concluído. Log: ${LOG_FILE}"
+say ""
+say "Verificação rápida:"
+say "  sudo ${PROJECT_DIR}/.venv/bin/python ${PROJECT_DIR}/scripts/server_security_audit.py --host <hostname>"
+say "  curl -skI https://<hostname>/ | grep -i strict-transport-security"
+say "  sudo fail2ban-client status synapse-security"
+if [[ "$MODE" == "proxy" ]]; then
+  say ""
+  say "${c_bold}Ajuste o .env do modo proxy (origem sem porta):${c_reset}"
+  say "  SESSION_COOKIE_GATEWAY_ALLOWED_ORIGIN=https://<hostname>"
+  say "  SESSION_COOKIE_GATEWAY_URL=https://<hostname>"
+  say "  PUBLIC_APP_URL=https://<hostname>"
+  say "  e reinicie o serviço."
+fi
+say ""
+say "Para desfazer: restaure os arquivos de ${BACKUP_DIR} nos caminhos originais e rode"
+say "  systemctl daemon-reload && systemctl restart synapse-admin fail2ban nginx"

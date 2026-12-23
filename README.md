@@ -2,6 +2,11 @@
 
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](https://www.gnu.org/licenses/agpl-3.0)
 
+> [!TIP]
+> 🍕 **Apoie o projeto.** Se você gostou do projeto, me pague uma pizza. **Pix:** `pix@vagnerfonseca.com.br`
+>
+> O Synapse Admin é desenvolvido de forma independente e distribuído gratuitamente sob a AGPL-3.0. Se ele economizou seu tempo ou ajudou a organizar sua empresa, considere uma contribuição. É opcional, sem contrapartida e não dá acesso a suporte ou licença comercial.
+
 **Autor:** Vagner Fonseca. **Agradecimento:** melhorias e testes realizados com auxílio da Manus IA; direção do projeto, revisão e responsabilidade pela distribuição permanecem com o autor.
 
 ## Copyright and Licensing
@@ -63,7 +68,7 @@ Regras de notificação escolhem clientes/hosts/tags/items, têm IDs de cinco d�
 
 ## Requisitos e limites importantes
 
-**Servidor:** Python **3.10+**, `venv`, `pip`, PostgreSQL e clientes `pg_dump`/`pg_restore`. OpenSSL é exigido no launcher Linux para validar certificado TLS. Produção deve ter TLS, conexão protegida e permissões de arquivos corretas. O guia sugere 2 vCPUs, 2 GB de RAM e 10 GB livres como referência inicial; ajuste para agentes, histórico e backups.
+**Servidor:** Python **3.10+**, `venv`, `pip`, PostgreSQL e clientes `pg_dump`/`pg_restore`. OpenSSL é exigido no launcher Linux para validar certificado TLS. Produção deve ter TLS, conexão protegida e permissões de arquivos corretas. Dimensionamento testado com agentes reais: até 50 agentes 2 vCPUs/2–4 GB; 50–200 2–4 vCPUs/4–8 GB; 200–400 4 vCPUs/8–12 GB; 400–800 4–8 vCPUs/12–16 GB; 800–2 000+ 8–16 vCPUs/16–32 GB (SSD). Depois de instalar, rode `scripts/install_protection.sh` (ufw ou iptables, fail2ban, sysctl, systemd) e `scripts/server_security_audit.py`.
 
 **Agentes:** binário compatível com SO/arquitetura, privilégio administrativo para instalação/serviço e relógio sincronizado com diferença máxima de **±5 minutos**. Saída HTTPS da máquina cliente para a API de agentes, sem abrir porta de entrada no cliente. O binário é estático; scripts podem precisar de shell/PowerShell/Python.
 
@@ -107,6 +112,7 @@ Instalação do agente, plataformas e resolução de problemas: [INSTALACAO_AGEN
 - [Instalação dos agentes](docs/INSTALACAO_AGENTES.md) (comandos e flags: seção "Comandos do agente" do manual)
 - [Agente offline no painel: diagnóstico](docs/AGENTE_OFFLINE_E_DIAGNOSTICO.md)
 - [Política pendente no agente](docs/CHECK_POLICY_PENDING.md)
+- [Segurança do servidor contra ataques web, DDoS, invasão, roubo de dados e fileless, com teste de carga e hardware](docs/SEGURANCA_SERVIDOR_ANTIATAQUES.md)
 - [Segurança e triagem de scripts](docs/SEGURANCA_TRIAGEM_SCRIPTS.md)
 
 ## Estrutura do repositório

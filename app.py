@@ -30,6 +30,7 @@ from pathlib import Path
 from crm import CRM_ACTIVITY_TYPES, CRM_SOURCES, CRM_STAGE_PROBABILITY, CRM_STAGES, crm_user_can_edit, money_to_cents, parse_br_date, render_crm_page, validate_activity, validate_opportunity
 from finance_integrations import parse_ofx, send_configured_email, validate_configured_email, validate_signature_image
 from login_security import next_account_lockout_state
+from security_events import log_security_event, normalize_ip as _security_normalize_ip
 from proposals import proposals_user_can_view, render_proposals_page, render_public_acceptance_page
 from licensing import render_source_offer
 from mfa import consume_recovery_code, encode_recovery_digests, generate_recovery_codes, generate_totp_secret, matching_totp_counter, otpauth_uri, verify_totp
@@ -2393,6 +2394,14 @@ def get_login_client_key():
     return "ip:" + hmac.new(secret, str(client_ip).encode("utf-8"), hashlib.sha256).hexdigest()
 
 
+def get_login_client_ip():
+    """IP de origem (texto) apenas para o log de bloqueio do fail2ban."""
+    try:
+        return _security_normalize_ip(st.context.ip_address)
+    except Exception:
+        return None
+
+
 def get_login_account_key(username):
     normalized = str(username or "").strip().casefold()
     if not normalized:
@@ -3480,6 +3489,7 @@ def set_login(cookie_controller):
                         valid_proof, new_recovery_hashes = consume_recovery_code(proof, pending_user["mfa_recovery_hashes"])
                 if not valid_proof:
                     failures, cooldown = record_login_failure(client_key, account_key)
+                    log_security_event("mfa_failure", get_login_client_ip(), account=get_login_account_key(pending_user["username"]) or "-", detail="mfa")
                     audit_event("MFA_FAILED", "user", pending_user["id"], {"failure_count": failures, "cooldown_seconds": cooldown}, actor=dict(pending_user))
                     st.error("Código inválido ou expirado. Tente novamente.")
                 else:
@@ -3553,6 +3563,7 @@ def set_login(cookie_controller):
             checked_keys.append(account_key)
         blocked_seconds = login_rate_limit_remaining(*checked_keys)
         if blocked_seconds:
+            log_security_event("login_blocked", get_login_client_ip(), account=get_login_account_key(username) or "-", seconds=int(blocked_seconds))
             st.error(f"Usuário ou senha incorretos, ou conta desativada. Tente novamente em {blocked_seconds} s.")
         else:
             if row and row["active"] and verify_password(entered, row["password_hash"]):
@@ -3568,6 +3579,7 @@ def set_login(cookie_controller):
                     st.rerun()
             else:
                 failures, cooldown = record_login_failure(client_key, account_key if row and row["active"] else None)
+                log_security_event("auth_failure", get_login_client_ip(), account=get_login_account_key(username) or "-", detail="password")
                 audit_event("LOGIN_FAILED", "user", username.strip(), {"username_attempt": username.strip(), "failure_count_for_origin": failures, "cooldown_seconds": cooldown}, actor={"username": username.strip() or "unknown", "id": None})
                 st.error("Usuário ou senha incorretos, ou conta desativada.")
     st.stop()

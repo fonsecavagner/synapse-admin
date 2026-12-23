@@ -117,6 +117,15 @@ func RunOnce(ctx context.Context, configPath string, col *collector.Collector, f
 		var resyncs int
 		for {
 			policy, err = client.Ingest(ctx, cfg, item.Payload)
+			if errors.Is(err, transport.ErrAlreadyApplied) {
+				// Reenvio idempotente aceito: a telemetria já está no servidor.
+				if saveErr := config.Save(configPath, cfg); saveErr != nil {
+					return nil, saveErr
+				}
+				policy = nil
+				err = nil
+				break
+			}
 			if !errors.Is(err, transport.ErrSeqResync) {
 				break
 			}
