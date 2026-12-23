@@ -365,7 +365,20 @@ sudo /usr/local/bin/synapse-agent once --config /etc/synapse-agent/config.json
 | Sintoma | Causa provável | Como resolver |
 |---|---|---|
 | `connection refused` na porta `8766` | `SYNAPSE_AGENT_API_BIND` está em `127.0.0.1` ou porta bloqueada no firewall | Defina `SYNAPSE_AGENT_API_BIND=0.0.0.0` no `.env` do servidor, reinicie `./run_https.sh` e libere `8766/tcp`. |
-| `x509: certificate signed by unknown authority` | Servidor usa certificado autoassinado ou CA interna | Passe `--ca-cert /caminho/server.crt` (ou `--insecure` em VPN interna) no `enroll`. |
-| `timestamp outside replay window` / erro `401` | Relógio do cliente ou servidor dessincronizado (>5 min) | Ajuste NTP/Chrony/W32Time no cliente e no servidor. |
+| `x509: certificate signed by unknown authority` | Servidor usa certificado autoassinado ou CA interna | Passe `--ca-cert /caminho/server.crt` no `enroll`. A opção `--insecure` foi removida. |
+| `timestamp_out_of_window` / `401` | Relógio do cliente ou servidor dessincronizado (>5 min) | Ajuste NTP/Chrony/W32Time no cliente e no servidor. Desde a 1.2.4 o agente informa a diferença em segundos no `status` e se recupera sozinho. |
+| `replay_detected` / `401` | O servidor já aceitou uma sequência maior (restauração de backup do banco ou do `config.json`) | Desde a 1.2.4 o agente ressincroniza o contador sozinho no próximo ciclo. |
 | Checks Python não aparecem | `python3` não está instalado no host | Comportamento esperado; instale `python3` se desejar os 12 checks multiplataforma. |
 | Agente aparece `OFFLINE` após revogação | Chave antiga foi revogada pelo administrador | Gere novo token em **Agentes, Chaves e SNMP** e rode novo `enroll` no cliente. |
+
+### Listar no cliente os itens monitorados pelo agente
+
+```bash
+sudo /usr/local/bin/synapse-agent checks results --config /etc/synapse-agent/config.json
+sudo /usr/local/bin/synapse-agent checks results --config /etc/synapse-agent/config.json --json
+```
+
+A tabela mostra tipo (Sistema, Disco, Interface, Processo, Serviço, Plugin, SNMP, REST), nome do item, origem, estado, duração e valor/resultado da última coleta. O `--json` devolve o relatório completo, incluindo limites warn/crit e métricas.
+
+O comando `status` mostra ainda **Último envio aceito** e **Último erro de envio**. O rótulo `Estado: ATIVO` indica apenas que o `config.json` está pareado e não revogado; a confirmação de comunicação vem desses dois campos ou do painel do servidor. Diagnóstico detalhado: [Agente offline no painel](AGENTE_OFFLINE_E_DIAGNOSTICO.md).
+

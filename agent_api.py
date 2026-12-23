@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import ipaddress
 import logging
 import os
@@ -159,6 +160,28 @@ def _open_main_db(database_path: str):
     except Exception:
         conn.close()
         raise
+
+
+def build_ingest_rejection_body(exc: PermissionError) -> dict:
+    """Public rejection body for /api/agent/v1/ingest.
+
+    Only non-secret diagnostics are attached: the server clock and the last
+    sequence already accepted for this agent UUID, so a desynchronised agent
+    can explain the failure and recover instead of retrying forever.
+    """
+    body: dict = {"error": str(exc)}
+    server_last_seq = getattr(exc, "server_last_seq", None)
+    if isinstance(server_last_seq, int) and server_last_seq >= 0:
+        body["server_last_seq"] = server_last_seq
+    server_time = getattr(exc, "server_time", None)
+    agent_time = getattr(exc, "agent_time", None)
+    tolerance = getattr(exc, "tolerance_seconds", None)
+    if isinstance(server_time, int) and isinstance(agent_time, int):
+        body["server_time"] = server_time
+        body["agent_time"] = agent_time
+        if isinstance(tolerance, int):
+            body["tolerance_seconds"] = tolerance
+    return body
 
 
 def _record_audit(conn, action: str, entity_id, details: dict) -> None:
@@ -636,7 +659,14 @@ class AgentHandler(BaseHTTPRequestHandler):
                 conn.rollback()
                 code = str(exc)
                 status = 403 if code in ("agent_revoked", "agent_not_enrolled", "key_generation_mismatch") else 401
-                self._respond(status, {"error": code})
+                body = build_ingest_rejection_body(exc)
+                logging.getLogger("synapse_agent_api").warning(
+                    json.dumps(
+                        {"event": "agent_ingest_rejected", "reason": code[:80], "client_ip_hash": hashlib.sha256(client_ip.encode("utf-8")).hexdigest()[:16]},
+                        separators=(",", ":"),
+                    )
+                )
+                self._respond(status, body)
             except ValueError as exc:
                 if conn is None:
                     self._respond(503, {"error": "internal_error"})

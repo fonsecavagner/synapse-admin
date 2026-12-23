@@ -17,7 +17,7 @@ import (
 	agentcrypto "synapse-agent/internal/crypto"
 )
 
-const AgentVersion = "1.2.3"
+const AgentVersion = "1.2.4"
 
 // AllowedIntervals defines the installation-selectable push intervals in seconds:
 // 1m (default), 2m, 3m, 5m.
@@ -97,21 +97,26 @@ type SNMPTarget struct {
 
 // Config is persisted on the monitored host with restricted permissions (0600 on Unix).
 type Config struct {
-	ServerURL           string             `json:"server_url"`
-	CACertPath          string             `json:"ca_cert_path,omitempty"`
-	InsecureSkipVerify  bool               `json:"insecure_skip_verify,omitempty"`
-	IntervalSeconds     int                `json:"interval_seconds"`
-	AgentUUID           string             `json:"agent_uuid,omitempty"`
-	KeyGeneration       int                `json:"key_generation,omitempty"`
-	KeyFingerprint      string             `json:"key_fingerprint,omitempty"`
-	AgentX25519PrivB64  string             `json:"agent_x25519_priv_b64,omitempty"`
-	AgentX25519PubB64   string             `json:"agent_x25519_pub_b64,omitempty"`
-	AgentEd25519PrivB64 string             `json:"agent_ed25519_priv_b64,omitempty"`
-	AgentEd25519PubB64  string             `json:"agent_ed25519_pub_b64,omitempty"`
-	ServerX25519PubB64  string             `json:"server_x25519_pub_b64,omitempty"`
-	ServerEd25519PubB64 string             `json:"server_ed25519_pub_b64,omitempty"`
-	SessionKeyB64       string             `json:"session_key_b64,omitempty"`
-	LastSeq             int64              `json:"last_seq"`
+	ServerURL           string `json:"server_url"`
+	CACertPath          string `json:"ca_cert_path,omitempty"`
+	InsecureSkipVerify  bool   `json:"insecure_skip_verify,omitempty"`
+	IntervalSeconds     int    `json:"interval_seconds"`
+	AgentUUID           string `json:"agent_uuid,omitempty"`
+	KeyGeneration       int    `json:"key_generation,omitempty"`
+	KeyFingerprint      string `json:"key_fingerprint,omitempty"`
+	AgentX25519PrivB64  string `json:"agent_x25519_priv_b64,omitempty"`
+	AgentX25519PubB64   string `json:"agent_x25519_pub_b64,omitempty"`
+	AgentEd25519PrivB64 string `json:"agent_ed25519_priv_b64,omitempty"`
+	AgentEd25519PubB64  string `json:"agent_ed25519_pub_b64,omitempty"`
+	ServerX25519PubB64  string `json:"server_x25519_pub_b64,omitempty"`
+	ServerEd25519PubB64 string `json:"server_ed25519_pub_b64,omitempty"`
+	SessionKeyB64       string `json:"session_key_b64,omitempty"`
+	LastSeq             int64  `json:"last_seq"`
+	// LastSuccessAt/LastError/LastErrorAt let "synapse-agent status" explain the
+	// last accepted push or the reason the server keeps rejecting telemetry.
+	LastSuccessAt       string             `json:"last_success_at,omitempty"`
+	LastError           string             `json:"last_error,omitempty"`
+	LastErrorAt         string             `json:"last_error_at,omitempty"`
 	MonitoredServices   []string           `json:"monitored_services,omitempty"`
 	MonitoredProcesses  []string           `json:"monitored_processes,omitempty"`
 	SNMPEnabled         bool               `json:"snmp_enabled"`

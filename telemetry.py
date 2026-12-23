@@ -3137,7 +3137,13 @@ def ingest_encrypted_telemetry(
 
     current_ts = int(time.time()) if now_unix is None else int(now_unix)
     if abs(current_ts - ts) > MAX_CLOCK_SKEW_SECONDS:
-        raise PermissionError("timestamp_out_of_window")
+        exc = PermissionError("timestamp_out_of_window")
+        # Unauthenticated diagnostics only: lets the agent explain the rejection
+        # (clock offset) without weakening the signed telemetry protocol.
+        exc.server_time = current_ts
+        exc.agent_time = int(ts)
+        exc.tolerance_seconds = MAX_CLOCK_SKEW_SECONDS
+        raise exc
     agent_ed25519_pub = Ed25519PublicKey.from_public_bytes(_b64decode(reg["agent_ed25519_pub_b64"], expected_len=32))
     signature = _b64decode(signature_b64, expected_len=64)
     sign_msg = f"{agent_uuid}|{key_generation}|{seq}|{ts}|{nonce_b64}|{ciphertext_b64}".encode("utf-8")
@@ -3226,7 +3232,11 @@ def ingest_encrypted_telemetry(
             **reply,
         }
     if seq <= int(reg["last_seq"]):
-        raise PermissionError("replay_detected")
+        exc = PermissionError("replay_detected")
+        # The envelope is authenticated (signature verified above), so telling the
+        # agent the server-side counter lets it resynchronise instead of looping.
+        exc.server_last_seq = int(reg["last_seq"])
+        raise exc
 
     legacy_management_fields = (
         "terminal_poll", "terminal_session_id", "terminal_state",
