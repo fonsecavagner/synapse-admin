@@ -27,6 +27,43 @@ type Payload struct {
 	// SCA: última execução do Security Configuration Assessment (campo próprio,
 	// fora do limite de plugins locais).
 	SCA *config.SCARun `json:"sca,omitempty"`
+	// Discos físicos (lista para a tela de seleção do SMART) e resultados SMART
+	// dos discos escolhidos pelo administrador (política "smart_devices").
+	BlockDevices []BlockDeviceInfo `json:"block_devices,omitempty"`
+	SmartDisks   []SmartDiskResult `json:"smart,omitempty"`
+}
+
+// BlockDeviceInfo describes one physical disk (no partitions) for SMART selection.
+type BlockDeviceInfo struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Model      string `json:"model"`
+	Serial     string `json:"serial"`
+	SizeBytes  uint64 `json:"size_bytes"`
+	Rotational bool   `json:"rotational"`
+	Removable  bool   `json:"removable"`
+	Type       string `json:"type"`
+	Supported  bool   `json:"smart_supported"`
+}
+
+// SmartDiskResult is the read-only SMART summary of one selected disk.
+type SmartDiskResult struct {
+	ID                 string   `json:"id"`
+	Name               string   `json:"name"`
+	Model              string   `json:"model"`
+	Serial             string   `json:"serial"`
+	Health             string   `json:"health"`
+	ExitStatus         int      `json:"exit_status"`
+	TemperatureC       *float64 `json:"temperature_c,omitempty"`
+	ReallocatedSectors *float64 `json:"reallocated_sectors,omitempty"`
+	PendingSectors     *float64 `json:"pending_sectors,omitempty"`
+	Uncorrectable      *float64 `json:"uncorrectable_sectors,omitempty"`
+	WearPercent        *float64 `json:"wear_percent,omitempty"`
+	PowerOnHours       *float64 `json:"power_on_hours,omitempty"`
+	CriticalWarning    *float64 `json:"critical_warning,omitempty"`
+	Available          bool     `json:"available"`
+	Message            string   `json:"message"`
+	CheckedAt          string   `json:"checked_at"`
 }
 
 type CollectorMetrics struct {

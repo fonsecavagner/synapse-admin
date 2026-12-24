@@ -3,7 +3,7 @@
 
 Este documento explica como o Synapse Admin associa cada mensagem recebida na caixa de **Recebimento de chamados por e-mail** a um cliente, o que pode ser preenchido em cada campo do cadastro de regras e como evitar regras que não funcionam.
 
-> Se você gostou do projeto, me pague uma pizza. **Pix: pix@vagnerfonseca.com.br**
+> Se você gostou do projeto, me pague uma pizza. **Pix: pix@vagnerfonseca.com.br** *Sua contribuição é bem vinda.*
 
 ## 1. Onde fica
 

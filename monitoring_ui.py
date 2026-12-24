@@ -86,6 +86,7 @@ from telemetry import (
     effective_machine_status,
     ensure_monitoring_schema,
     format_bytes_human,
+    smart_item_name,
     format_hardware_disks_display,
     get_plugin_machine_ids,
     get_snmp_dashboard_preferences,
@@ -6468,6 +6469,14 @@ def render_monitoring_page(
                 with db_ctx() as conn:
                     effective_snmp_all = resolve_effective_collector_snmp_targets(conn, fernet, mid) if item["snmp_enabled"] else []
                     try:
+                        _smart_rows = conn.execute(
+                            "SELECT service_name, status FROM monitoring_service_latest "
+                            "WHERE machine_id=%s AND service_name LIKE 'SMART [%%'", (mid,),
+                        ).fetchall()
+                        smart_last_states = {str(r["service_name"]): str(r["status"]) for r in _smart_rows}
+                    except Exception:  # noqa: BLE001
+                        smart_last_states = {}
+                    try:
                         import security_sca as _sca_host
                         sca_excluded_curr = _sca_host.host_excludes_sca_overall(conn, mid)
                     except Exception:  # noqa: BLE001 - nunca impede a configuração do agente
@@ -6661,6 +6670,64 @@ def render_monitoring_page(
                             if not discovered_disks:
                                 st.caption("Nenhum disco/partição foi reportado por este host neste ciclo.")
 
+                        with st.expander("Discos monitorados via SMART (saúde, temperatura e setores)", expanded=bool(rules_curr.get("smart_devices"))):
+                            st.caption(
+                                "Marque os discos que o agente deve avaliar via SMART (somente leitura: smartctl no Linux, "
+                                "Storage Reliability no Windows). Cada disco marcado vira o item `SMART [disco]` com estado, "
+                                "temperatura, setores pendentes/realocados e desgaste. Desmarcar remove o item da monitoração. "
+                                "Requer agente 1.5.0 ou superior; no Linux, o pacote smartmontools."
+                            )
+                            smart_curr = [str(x) for x in (rules_curr.get("smart_devices") or [])]
+                            smart_curr_keys = {x.casefold() for x in smart_curr}
+                            chosen_smart: list[str] = []
+                            listed_smart: set[str] = set()
+                            block_devs = [
+                                dev for dev in (latest_payload.get("block_devices") or [])
+                                if isinstance(dev, dict) and smart_item_name(dev.get("id"))
+                            ]
+                            for s_idx, dev in enumerate(block_devs[:32]):
+                                dev_id = str(dev.get("id") or "")
+                                listed_smart.add(dev_id.casefold())
+                                last_state = smart_last_states.get(smart_item_name(dev_id), "")
+                                size_txt = format_bytes_human(int(dev.get("size_bytes") or 0))
+                                label = " · ".join(part for part in (
+                                    str(dev.get("name") or dev_id), str(dev.get("model") or "") or "modelo não informado",
+                                    size_txt, str(dev.get("type") or "?").upper(),
+                                    f"último estado {last_state}" if last_state else "",
+                                ) if part)
+                                dev_digest = hashlib.sha256(dev_id.encode("utf-8")).hexdigest()[:10]
+                                if st.checkbox(label, value=dev_id.casefold() in smart_curr_keys, key=f"smart_dev_{mid}_{dev_digest}",
+                                               help="Disco físico detectado pelo agente." + ("" if dev.get("smart_supported", True) else " Este tipo de disco pode não expor SMART.")):
+                                    chosen_smart.append(dev_id)
+                            for prev_idx, prev_dev in enumerate(smart_curr):
+                                if prev_dev.casefold() in listed_smart:
+                                    continue
+                                listed_smart.add(prev_dev.casefold())
+                                last_state = smart_last_states.get(smart_item_name(prev_dev), "")
+                                dev_digest = hashlib.sha256(prev_dev.encode("utf-8")).hexdigest()[:10]
+                                label = f"{prev_dev} · não listado nesta coleta" + (f" · último estado {last_state}" if last_state else "")
+                                if st.checkbox(label, value=True, key=f"smart_prev_{mid}_{dev_digest}"):
+                                    chosen_smart.append(prev_dev)
+                            if not block_devs:
+                                st.caption("A lista de discos aparece após a primeira telemetria do agente 1.5.0 ou superior "
+                                           "(use 'Atualizar todos os agentes' ou 'Solicitar atualização segura').")
+                            smart_extra_txt = st.text_input(
+                                "Outros discos por identificador (vírgula) — ex.: sda, nvme0n1",
+                                value="", key=f"smart_extra_{mid}", max_chars=500,
+                                help="Use quando o agente ainda não envia a lista de discos. No Windows use o UniqueId do disco.",
+                            )
+                            sw1, sw2 = st.columns(2)
+                            smart_warn = sw1.number_input(
+                                "SMART · temperatura WARN (°C)", min_value=30.0, max_value=85.0,
+                                value=float(rules_curr.get("smart_temp_warn") or 50.0), step=1.0, key=f"smart_tw_{mid}",
+                            )
+                            smart_crit = sw2.number_input(
+                                "SMART · temperatura CRIT (°C)", min_value=31.0, max_value=95.0,
+                                value=float(rules_curr.get("smart_temp_crit") or 60.0), step=1.0, key=f"smart_tc_{mid}",
+                            )
+                            if smart_crit <= smart_warn:
+                                st.caption("O limite CRIT será ajustado para 5 °C acima do WARN ao salvar.")
+
                         if st.form_submit_button("Salvar política e regras de monitoramento", type="primary"):
                             updated_rules = {
                                 "metrics": {"cpu": m_cpu, "ram": m_ram, "disks": m_dsk, "tcp": m_tcp, "network": m_net, "services": m_svc, "processes": m_prc},
@@ -6671,6 +6738,13 @@ def render_monitoring_page(
                                 "traffic_light_item": rules_curr.get("traffic_light_item"),
                                 "rest_api_checks": new_rest_checks,
                                 "disabled_plugin_names": new_disabled_plugin_names,
+                                "smart_devices": list(dict.fromkeys(
+                                    chosen_smart + [
+                                        str(x) for x in (smart_extra_txt or "").split(",")
+                                    ]
+                                )),
+                                "smart_temp_warn": float(smart_warn),
+                                "smart_temp_crit": float(smart_crit),
                             }
                             with db_ctx() as conn:
                                 update_agent_policy(
