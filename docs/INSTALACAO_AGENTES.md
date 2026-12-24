@@ -95,6 +95,41 @@ Não apague nem copie separadamente os arquivos da fila ou `.spool-key`: perder 
 - **CA corporativa interna:** copie o arquivo PEM da CA para o cliente e informe `--ca-cert /caminho/da/ca.pem`.
 - **Certificado autoassinado gerado pelo próprio Synapse Admin:** informe `--ca-cert /caminho/para/server.crt` para confiar explicitamente no certificado; a validação TLS não pode ser desativada.
 
+### Agente atrás de proxy reverso (nginx) e certificados
+
+O agente **sempre exige HTTPS** e valida o certificado como um cliente TLS comum: a cadeia precisa chegar a uma CA de confiança do sistema operacional e o nome do certificado precisa ser igual ao nome usado em `server_url`. A opção `--insecure` foi removida; `--ca-cert` apenas acrescenta uma CA interna ou um certificado autoassinado à confiança.
+
+| Cenário | Endereço usado pelo agente | Certificado que o agente valida |
+|---|---|---|
+| A. Direto na API de agentes (porta `8766`, padrão) | `https://monitor.suaempresa.com:8766` | O certificado configurado em `TLS_CERT_PATH`/`TLS_KEY_PATH` do servidor (padrão `tls/server.crt`). Let's Encrypt serve, desde que o arquivo use a cadeia completa (`fullchain.pem`) |
+| B. Através do nginx (mesma porta 443 do painel) | `https://monitor.suaempresa.com` (sem porta) | O certificado do nginx, porque é o nginx que encerra o TLS |
+| Domínio interno (`*.local`, `*.lan`) | igual a A ou B | Let's Encrypt não emite para domínios internos: use uma CA interna (ex.: `step-ca`, `mkcert`) ou certificado autoassinado com `--ca-cert` no agente |
+
+**Recomendado em produção:** cenário B, com domínio público e Let's Encrypt. Não é preciso certificado próprio na 8766, a porta pode ficar fechada para fora e o agente usa a mesma porta 443. Exemplo de bloco nginx:
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name monitor.suaempresa.com;
+    ssl_certificate     /etc/letsencrypt/live/monitor.suaempresa.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/monitor.suaempresa.com/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+
+    location /api/agent/ {
+        proxy_pass https://127.0.0.1:8766;
+        proxy_ssl_verify off;                 # trecho local nginx -> API
+        proxy_set_header X-Forwarded-For $remote_addr;
+        client_max_body_size 16m;             # telemetria com inventário SCA
+        proxy_read_timeout 60s;
+    }
+    # location / e /gateway para o painel web, como já configurado
+}
+```
+
+Todos os endpoints do agente ficam sob `/api/agent/v1/` (pareamento, envio de telemetria e download de atualização), por isso o encaminhamento funciona sem mudanças no agente. No servidor, defina `SYNAPSE_AGENT_TRUSTED_PROXIES=127.0.0.1` para que o IP real da máquina seja registrado a partir de `X-Forwarded-For`; fora desse endereço confiável o cabeçalho é ignorado. Não aplique login por cookie nesse `location`.
+
+**Cuidados:** use em `server_url` exatamente o nome do certificado (um IP falha porque o certificado não tem SAN de IP); mantenha `client_max_body_size` em 16 MB ou mais; se escolher o cenário A, configure a API com o certificado correto (`TLS_CERT_PATH`, `TLS_KEY_PATH`) e o bind acessível (`SYNAPSE_AGENT_API_BIND`). A carga continua cifrada ponta a ponta (`X25519 + Ed25519 + AES-256-GCM`) e assinada por máquina; o TLS protege apenas o canal.
+
 ---
 
 ## 4. Instalação passo a passo por sistema operacional
@@ -156,7 +191,7 @@ Abra o **PowerShell como Administrador**.
   -Token "SEU_TOKEN_UNICO" `
   -Interval 60
 
-# Com certificado autoassinado (use -CaCert ou -Insecure)
+# Com certificado autoassinado ou CA interna (use -CaCert; -Insecure foi removido)
 .\install_windows.ps1 `
   -BinaryPath .\synapse-agent-windows-amd64.exe `
   -ServerUrl "https://SEU_SERVIDOR:8766" `
