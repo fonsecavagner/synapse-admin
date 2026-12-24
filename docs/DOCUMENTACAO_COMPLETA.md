@@ -209,7 +209,7 @@ Relatórios fornece PDFs de clientes, máquinas, contratos, atividades, chamados
 
 Abas: **Visão Geral de Clientes**, **Dashboards Personalizados**, **Painel Geral**, **Detalhes da Máquina**, **Dispositivos SNMP**, **Agentes, Chaves e SNMP**, **Relatórios de Monitoração** e **Agentes** quando há binários publicados. Conta dashboard_viewer vê somente as três primeiras. A gestão exige edição/admin.
 
-Visão Geral de Clientes apresenta saúde e inventário por cliente. Painel Geral mostra agentes/SNMP e causas atuais de WARN/CRIT. Detalhes da Máquina apresenta métricas, hardware, serviços/processos e eventos. Dispositivos SNMP mostra alvo/coletor, sistema/interfaces/OIDs e eventos.
+Visão Geral de Clientes apresenta saúde e inventário por cliente. Painel Geral mostra agentes/SNMP e causas atuais de WARN/CRIT. Detalhes da Máquina apresenta filtro de cliente, menu SCA, painéis SNMP do agente coletor, métricas, hardware, serviços/processos e eventos. Dispositivos SNMP mostra alvo/coletor, sistema/interfaces/OIDs e eventos.
 
 Dashboards Personalizados seleciona cliente, página Grade/Mapa, rotação de **10/15/30/60/120/300 s**, atualização de **15/30 s,1/2/5/10 min** ou desativada. O layout tem rascunho e lock por dashboard. Grade organiza itens descobertos em modelos/gráficos; Mapa usa imagem PNG/JPEG/WebP até **4 MB** e marcadores vinculados ao host/item. Editar posições/tamanhos/marcadores e **Salvar dashboard** torna permanente; descartar conserva o anterior. Exclusão exige confirmação.
 

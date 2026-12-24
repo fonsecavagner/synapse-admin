@@ -29,7 +29,7 @@ from monitoring_helpers import format_uptime as _format_uptime, proc_mem_pct as 
 from client_scope import client_selector_options
 from monitoring_check_ui import render_rest_api_checks_ui
 from monitoring_discovery_ui import discovery_host_pairs, filter_discovered_entities, filter_unmonitored_entities
-from sca_ui import render_sca_admin_panel, render_sca_machine_panel
+from sca_ui import render_sca_admin_panel, render_sca_machine_panel, sca_machine_summary
 from server_time import format_server_datetime, parse_timestamp, server_now
 from monitoring_notifications import (
     clear_pending_monitoring_notifications,
@@ -179,6 +179,30 @@ def _log_monitoring_load_metrics(duration_seconds: float, registration_count: in
         max(0.0, float(duration_seconds)),
         max(0, int(registration_count)),
         max(0, int(snmp_count)),
+    )
+
+
+def _is_sca_alert(alert: Any) -> bool:
+    """SCA alerts use codes like ``sca_crit:<rule>`` and live inside the SCA expander."""
+    return isinstance(alert, dict) and str(alert.get("code") or "").lower().startswith("sca_")
+
+
+def _sca_alerts_from_latest(latest: Any) -> list[dict[str, Any]]:
+    """Return the SCA alerts stored in the latest telemetry row (never raises)."""
+    if not isinstance(latest, dict):
+        return []
+    try:
+        alerts = json.loads(latest.get("alerts_json") or "[]")
+    except (TypeError, ValueError):
+        return []
+    return [alert for alert in alerts if _is_sca_alert(alert)]
+
+
+def _detail_machine_label(item: dict[str, Any]) -> str:
+    """Label used by 'Selecione a máquina' (also used to preselect a collector from SNMP shortcuts)."""
+    return (
+        f"{item['client_label']} · ID{int(item['client_machine_number']):04d} · "
+        f"{item['machine_name']} [{item['effective_status']}]"
     )
 
 
@@ -3666,8 +3690,8 @@ def render_monitoring_page(
 
             def _open_snmp_device_details(collector_id: int, target_name: str, target_host: str) -> None:
                 st.session_state["monitoring_main_tabs"] = "Detalhes da Máquina"
-                st.session_state["mon_detail_snmp_identity"] = (collector_id, target_name, target_host)
-                st.session_state["mon_expand_snmp_detail"] = True
+                # The target is rendered in 'Painéis SNMP coletados por esta máquina' of its collector.
+                st.session_state["mon_detail_open_collector"] = int(collector_id)
                 st.rerun(scope="app")
 
             collector_client = {int(m["machine_id"]): (int(m["client_id"]), str(m["client_label"])) for m in live_enriched}
@@ -3820,47 +3844,72 @@ def render_monitoring_page(
 
     # TAB 3: DETALHES DA MÁQUINA
     with tabs[3]:
-        if snmp_rows:
-            snmp_expander_requested = bool(st.session_state.pop("mon_expand_snmp_detail", False))
-            with st.expander("Detalhes de equipamentos SNMP (inclui alvos sem agente)", expanded=snmp_expander_requested):
-                snmp_detail_map = {
-                    f"{s.get('target_name', 'Alvo')} · {s.get('target_host', '')} · coletor {int(s.get('collector_machine_id') or 0)}": s
-                    for s in snmp_rows
-                }
-                requested_identity = st.session_state.pop("mon_detail_snmp_identity", None)
-                if isinstance(requested_identity, (tuple, list)) and len(requested_identity) == 3:
-                    requested_collector, requested_name, requested_host = requested_identity
-                    requested_label = next(
-                        (
-                            label for label, row in snmp_detail_map.items()
-                            if int(row.get("collector_machine_id") or 0) == int(requested_collector)
-                            and str(row.get("target_name") or "Alvo") == str(requested_name)
-                            and str(row.get("target_host") or "") == str(requested_host)
-                        ),
-                        None,
-                    )
-                    if requested_label is not None:
-                        st.session_state["mon_detail_snmp_target"] = requested_label
-                snmp_detail_label = st.selectbox("Dispositivo SNMP", list(snmp_detail_map), key="mon_detail_snmp_target")
-                selected_snmp_detail = snmp_detail_map[snmp_detail_label]
-                st.caption(f"Coleta: {_format_local_datetime(selected_snmp_detail.get('collected_at'))}")
-                _render_snmp_device_dashboard(
-                    st, selected_snmp_detail, db_path, "detail_snmp_direct",
-                    bool(can_edit_monitoring or is_admin_user), palette,
-                )
+        detail_client_labels = sorted(
+            {str(item.get("client_label") or "Cliente") for item in enriched}, key=str.casefold
+        )
+        # SNMP targets are shown in 'Painéis SNMP coletados por esta máquina'; shortcuts jump to their collector.
+        pending_collector = st.session_state.pop("mon_detail_open_collector", None)
+        st.session_state.pop("mon_detail_snmp_identity", None)
+        st.session_state.pop("mon_expand_snmp_detail", None)
+        if pending_collector is not None:
+            collector_item = next(
+                (item for item in enriched if int(item.get("machine_id") or 0) == int(pending_collector)), None
+            )
+            if collector_item is not None:
+                st.session_state["mon_detail_client"] = str(collector_item.get("client_label") or "Cliente")
+                st.session_state["mon_detail_machine"] = _detail_machine_label(collector_item)
+        detail_client = None
+        if detail_client_labels:
+            detail_client = st.selectbox(
+                "Cliente",
+                [None, *detail_client_labels],
+                format_func=lambda client: client or "Todos os clientes",
+                key="mon_detail_client",
+                help="Filtra as máquinas monitoradas listadas em Selecione a máquina.",
+            )
         if not enriched:
             st.info("Habilite ao menos uma máquina para monitoramento na aba 'Agentes, Chaves e SNMP'.")
         else:
+            detail_machines = [
+                item for item in enriched
+                if detail_client is None or str(item.get("client_label") or "Cliente") == detail_client
+            ]
             machine_options = {
-                f"{item['client_label']} · ID{int(item['client_machine_number']):04d} · {item['machine_name']} [{item['effective_status']}]": item
-                for item in enriched
+                _detail_machine_label(item): item
+                for item in detail_machines
             }
+            if machine_options:
+                # A previous selection from another client must not leak into this client's list.
+                if st.session_state.get("mon_detail_machine") not in machine_options:
+                    st.session_state["mon_detail_machine"] = next(iter(machine_options))
+            else:
+                # Every listed client owns at least one monitored agent; keep a safe fallback anyway.
+                st.caption("Nenhuma máquina monitorada por agente encontrada para este cliente; exibindo todas.")
+                machine_options = {
+                    _detail_machine_label(item): item
+                    for item in enriched
+                }
+                if st.session_state.get("mon_detail_machine") not in machine_options:
+                    st.session_state["mon_detail_machine"] = next(iter(machine_options))
             sel_col, win_col, det_ref_col = st.columns([2.6, 1.4, 1.4])
             selected_label = sel_col.selectbox("Selecione a máquina", list(machine_options), key="mon_detail_machine")
             selected_window_label = win_col.selectbox("Janela histórica", list(WINDOW_OPTIONS), index=2, key="mon_detail_window")
             det_refresh_label, det_refresh_delta = _select_panel_refresh_delta(det_ref_col, key="mon_refresh_interval_detail")
             selected_item_static = machine_options[selected_label]
             mid = int(selected_item_static["machine_id"])
+
+            # Kept outside the live fragment so a refresh never resets the SCA widgets being edited.
+            with st.expander(
+                "Resultados da coleta SCA desta máquina · Avaliação de Segurança (CIS Nível 1)",
+                expanded=False,
+            ):
+                st.caption(sca_machine_summary(db_path, mid))
+                render_sca_machine_panel(
+                    st, db_ctx=db_ctx, db_path=db_path, machine_id=mid,
+                    can_edit=bool(can_edit_monitoring or is_admin_user),
+                    audit_event=audit_event, user=user,
+                    sca_alerts=_sca_alerts_from_latest(selected_item_static.get("latest")),
+                )
 
             static_disks = (json.loads((selected_item_static.get("latest") or {}).get("payload_json") or "{}")).get("disks") or []
             if (can_edit_monitoring or is_admin_user) and static_disks:
@@ -3916,13 +3965,6 @@ def render_monitoring_page(
                             f"Disco crítico salvo e mantido para esta máquina: {sel_crit_mp or 'Automático (maior uso)'}."
                         )
                         st.rerun()
-
-            with st.expander("Avaliação de Segurança (SCA · CIS Nível 1) — esta máquina", expanded=False):
-                render_sca_machine_panel(
-                    st, db_ctx=db_ctx, db_path=db_path, machine_id=mid,
-                    can_edit=bool(can_edit_monitoring or is_admin_user),
-                    audit_event=audit_event, user=user,
-                )
 
             @st.fragment(run_every=det_refresh_delta)
             def _live_machine_detail_panel():
@@ -4041,6 +4083,8 @@ def render_monitoring_page(
 
                 detail_alerts = json.loads(latest.get("alerts_json") or "[]")
                 for alert in detail_alerts:
+                    if _is_sca_alert(alert):
+                        continue  # shown inside 'Resultados da coleta SCA desta máquina'
                     (st.error if alert.get("level") == "CRIT" else st.warning)(alert.get("message", ""))
 
                 payload = json.loads(latest.get("payload_json") or "{}")

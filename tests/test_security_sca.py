@@ -239,3 +239,54 @@ def test_schema_declared_in_bootstrap_and_telemetry():
         assert re.search(rf"CREATE TABLE IF NOT EXISTS {name} \(", sca_source)
     assert "process_sca_run" in telemetry_source and "build_sca_policy" in telemetry_source
     assert '"sca": _build_sca_reply' in telemetry_source
+
+
+def test_sca_summary_caption_for_machine_details():
+    assert "Nenhuma coleta SCA" in sca_ui.format_sca_summary(None)
+    assert "Nenhuma coleta SCA" in sca_ui.format_sca_summary({"last_run": None, "results": []})
+    summary = sca_ui.format_sca_summary({
+        "last_run": {"score": 82, "overall": "CRIT", "pass_count": 40, "fail_count": 9, "evaluated_at": "2026-12-23T22:00:00Z"},
+        "results": [{"status": "CRIT"}, {"status": "WARN"}, {"status": "WARN"}, {"status": "OK"}],
+    })
+    assert summary.startswith("Pontuação 82%")
+    assert "40 OK / 9 falha(s)" in summary
+    assert "1 crítica(s), 2 alerta(s)" in summary
+    assert "última coleta" in summary
+
+
+def test_machine_details_order_client_machine_sca_rest():
+    source = (ROOT / "monitoring_ui.py").read_text(encoding="utf-8")
+    tab = source.index("    # TAB 3: DETALHES DA MÁQUINA")
+    client = source.index('key="mon_detail_client"', tab)
+    selector = source.index('key="mon_detail_machine"', tab)
+    sca = source.index('"Resultados da coleta SCA desta máquina · Avaliação de Segurança (CIS Nível 1)"', tab)
+    fragment = source.index("@st.fragment(run_every=det_refresh_delta)", tab)
+    cleanup = source.index('"Remover mensagens SNMP de dispositivos inativos"', tab)
+    assert client < selector < sca < fragment < cleanup
+    tab3 = source[tab:source.index("# TAB 4: DISPOSITIVOS SNMP", tab)]
+    assert "Detalhes de equipamentos SNMP" not in tab3
+    assert 'st.session_state["mon_detail_open_collector"] = int(collector_id)' in source
+    assert "mon_detail_snmp_target" not in source.replace('st.session_state.pop("mon_detail_snmp_identity", None)', '')
+    section = source[sca - 160:sca]
+    assert "with st.expander(" in section and "expanded=False" in source[sca:sca + 200]
+    assert "sca_alerts=_sca_alerts_from_latest(selected_item_static.get(\"latest\"))" in source[sca:sca + 800]
+    live = source[fragment:fragment + 9000]
+    assert "_is_sca_alert(alert):" in live and "continue" in live
+
+
+def test_sca_alerts_move_from_general_boxes_into_sca_menu():
+    import monitoring_ui
+
+    assert monitoring_ui._is_sca_alert({"code": "sca_crit:1.2.3"})
+    assert not monitoring_ui._is_sca_alert({"code": "cpu"})
+    assert not monitoring_ui._is_sca_alert("sca")
+    latest = {"alerts_json": '[{"level":"CRIT","code":"sca_crit:1.2.3","message":"x"},'
+                             '{"level":"WARN","code":"disk","message":"y"}]'}
+    assert monitoring_ui._sca_alerts_from_latest(latest) == [{"level": "CRIT", "code": "sca_crit:1.2.3", "message": "x"}]
+    assert monitoring_ui._sca_alerts_from_latest({"alerts_json": "não é json"}) == []
+    assert monitoring_ui._sca_alerts_from_latest(None) == []
+    sca_source = (ROOT / "sca_ui.py").read_text(encoding="utf-8")
+    assert "Mensagens de alerta da coleta SCA (" in sca_source
+    # The "Criar exceção manual" popover inside the machine body needs the db context factory.
+    assert "sca_alerts=sca_alerts, db_ctx=db_ctx," in sca_source
+    assert "    db_ctx=None,\n" in sca_source
