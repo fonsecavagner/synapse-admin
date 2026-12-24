@@ -260,3 +260,104 @@ def test_update_agent_policy_persists_smart_selection(pg, monkeypatch):
     assert "traffic_light_item" in saved
     pg.execute("DELETE FROM agent_registrations WHERE machine_id=9901")
     pg.commit() if hasattr(pg, "commit") else None
+
+
+# --- regressão: leituras opcionais nunca abortam a transação do painel ---------------------
+
+class _FakeCur:
+    def __init__(self, one=None, many=None):
+        self._one = one
+        self._many = many or []
+
+    def fetchone(self):
+        return self._one
+
+    def fetchall(self):
+        return self._many
+
+
+class _FakeTelemetryConn:
+    def __init__(self, has_table, rows=()):
+        self.has_table = has_table
+        self.rows = list(rows)
+        self.calls = []
+
+    def execute(self, sql, params=()):
+        self.calls.append((" ".join(sql.split()), params))
+        if "to_regclass" in sql:
+            return _FakeCur(one=("telemetry.monitoring_service_latest",) if self.has_table else (None,))
+        return _FakeCur(many=self.rows)
+
+
+class _Ctx:
+    def __init__(self, value):
+        self.value = value
+
+    def __enter__(self):
+        return self.value
+
+    def __exit__(self, *exc):
+        return False
+
+
+def test_smart_last_states_uses_telemetry_schema_and_parses_rows(monkeypatch):
+    import monitoring_ui
+
+    tconn = _FakeTelemetryConn(True, [("SMART [sda]", "OK"), ("SMART [nvme0n1]", "CRIT")])
+    monkeypatch.setattr(monitoring_ui, "open_telemetry_db", lambda db: _Ctx(tconn))
+    assert monitoring_ui._load_smart_last_states("/x", 7) == {"SMART [sda]": "OK", "SMART [nvme0n1]": "CRIT"}
+    select = [c for c in tconn.calls if "FROM monitoring_service_latest" in c[0]][0]
+    assert "LIKE %s" in select[0] and select[1] == (7, "SMART [%")
+
+
+def test_smart_last_states_skips_missing_table(monkeypatch):
+    import monitoring_ui
+
+    tconn = _FakeTelemetryConn(False)
+    monkeypatch.setattr(monitoring_ui, "open_telemetry_db", lambda db: _Ctx(tconn))
+    assert monitoring_ui._load_smart_last_states("/x", 7) == {}
+    assert not any("FROM monitoring_service_latest" in c[0] for c in tconn.calls)
+
+
+def test_smart_last_states_never_raises(monkeypatch):
+    import monitoring_ui
+
+    def boom(db):
+        raise RuntimeError("db indisponível")
+
+    monkeypatch.setattr(monitoring_ui, "open_telemetry_db", boom)
+    assert monitoring_ui._load_smart_last_states("/x", 7) == {}
+
+
+def test_agent_form_never_queries_telemetry_tables_on_app_connection():
+    import inspect
+
+    import monitoring_ui
+
+    src = inspect.getsource(monitoring_ui.render_monitoring_page)
+    assert "smart_last_states = _load_smart_last_states(db_path, mid)" in src
+    assert "monitoring_service_latest" not in src
+
+
+def test_host_flag_query_never_aborts_caller_transaction(pg):
+    """Tabela ausente na conexão do painel: a transação continua utilizável depois da leitura."""
+    import psycopg
+    from test_sca_catalog_store import ADMIN_DSN
+
+    import security_sca as sca
+
+    pg.execute("DROP TABLE IF EXISTS app.sca_host_settings")
+    dsn = ADMIN_DSN.replace("dbname=sca_e2e", f"dbname={pg.info.dbname}")
+    conn = psycopg.connect(dsn, autocommit=False, row_factory=psycopg.rows.dict_row)
+    try:
+        conn.execute("SET search_path TO app, public")
+        assert sca.host_excludes_sca_overall(conn, 1) is False
+        assert sca.host_exclude_sca_overall_map(conn, [1, 2]) == {}
+        # Sem o savepoint, o PostgreSQL abortaria a transação e este SELECT falharia.
+        assert conn.execute("SELECT 1 AS ok").fetchone()["ok"] == 1
+        conn.commit()
+        sca.set_host_exclude_sca_overall(conn, 3, True, actor="admin", now="t")
+        conn.commit()
+        assert sca.host_excludes_sca_overall(conn, 3) is True
+    finally:
+        conn.close()

@@ -349,21 +349,53 @@ def ensure_sca_host_settings(conn: Any) -> None:
         _HOST_SETTINGS_READY.add(key)
 
 
+def _optional_fetch(conn: Any, sql: str, params: Any, *, one: bool = False) -> list[Any]:
+    """Leitura opcional que nunca deixa a transação do chamador abortada.
+
+    No PostgreSQL um comando com erro interrompe a transação inteira; por isso a consulta
+    roda dentro de um savepoint (``conn.transaction()``) que é desfeito se falhar.
+    ``one=True`` lê só a primeira linha (sempre devolve lista).
+    """
+    def _read(cur: Any) -> list[Any]:
+        if one:
+            row = cur.fetchone()
+            return [row] if row else []
+        return list(cur.fetchall() or [])
+
+    transaction = getattr(conn, "transaction", None)
+    if callable(transaction):
+        try:
+            with transaction():
+                return _read(conn.execute(sql, params))
+        except Exception:  # noqa: BLE001
+            return []
+    try:
+        conn.execute("SAVEPOINT synapse_optional_read")
+        rows = _read(conn.execute(sql, params))
+        conn.execute("RELEASE SAVEPOINT synapse_optional_read")
+        return rows
+    except Exception:  # noqa: BLE001
+        try:
+            conn.execute("ROLLBACK TO SAVEPOINT synapse_optional_read")
+        except Exception:  # noqa: BLE001
+            pass
+        return []
+
+
 def host_excludes_sca_overall(conn: Any, machine_id: Any) -> bool:
     """True quando o administrador marcou 'Não considerar resultados SCA na saúde do host'.
 
-    Nunca levanta: qualquer erro (tabela ausente, sem acesso) conta como desligado.
+    Nunca levanta e nunca deixa a transação abortada: qualquer erro (tabela ausente,
+    sem acesso) conta como desligado.
     """
     try:
         mid = int(machine_id)
     except (TypeError, ValueError):
         return False
-    try:
-        row = conn.execute(
-            "SELECT exclude_overall FROM app.sca_host_settings WHERE machine_id=%s", (mid,)
-        ).fetchone()
-    except Exception:  # noqa: BLE001 - tabela ainda não criada: comportamento padrão (conta)
-        return False
+    rows = _optional_fetch(
+        conn, "SELECT exclude_overall FROM app.sca_host_settings WHERE machine_id=%s", (mid,), one=True
+    )
+    row = rows[0] if rows else None
     if not row:
         return False
     return bool(row["exclude_overall"] if hasattr(row, "keys") else row[0])
@@ -374,14 +406,12 @@ def host_exclude_sca_overall_map(conn: Any, machine_ids: list[int]) -> dict[int,
     ids = [int(mid) for mid in machine_ids if mid is not None][:5000]
     if not ids:
         return {}
-    try:
-        rows = conn.execute(
-            "SELECT machine_id, exclude_overall FROM app.sca_host_settings WHERE machine_id IN ("
-            + ",".join("%s" for _ in ids) + ") AND exclude_overall=1",
-            ids,
-        ).fetchall()
-    except Exception:  # noqa: BLE001
-        return {}
+    rows = _optional_fetch(
+        conn,
+        "SELECT machine_id, exclude_overall FROM app.sca_host_settings WHERE machine_id IN ("
+        + ",".join("%s" for _ in ids) + ") AND exclude_overall=1",
+        ids,
+    )
     return {int(r["machine_id"]): True for r in rows}
 
 
