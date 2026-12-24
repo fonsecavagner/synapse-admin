@@ -66,8 +66,8 @@ def classification_levels(
 ) -> list[list[dict[str, Any]]]:
     """Return the visible levels. Each entry: {id, name, selected, options:[{id,label,...}]}.
 
-    Level 0 holds root fields. A deeper level is visible only when every field of the previous
-    level has a selected option that belongs to it (and matches the parent option, if any).
+    Level 0 holds root fields. A deeper field appears when its own parent field has a selected
+    option (and the field has options for that choice). Independent roots advance on their own.
     """
     by_id = {int(f["id"]): dict(f) for f in fields}
     options_by_field: dict[int, list[dict[str, Any]]] = {}
@@ -83,7 +83,6 @@ def classification_levels(
     seen: set[int] = set()
     while current:
         rendered = []
-        complete = True
         for field in current:
             fid = int(field["id"])
             if fid in seen:
@@ -106,14 +105,12 @@ def classification_levels(
             if not field["enabled"]:
                 continue
             rendered.append({"id": fid, "name": field["name"], "parent_field_id": field["parent_field_id"], "selected": chosen, "options": valid})
-            if chosen is None or not valid:
-                complete = False
         if not rendered:
             break
         levels.append(rendered)
-        if not complete:
+        next_ids = {entry["id"] for entry in rendered if entry["selected"] is not None}
+        if not next_ids:
             break
-        next_ids = {entry["id"] for entry in rendered}
         current = [f for f in by_id.values() if f["parent_field_id"] in next_ids and f["id"] not in seen]
     return levels
 
@@ -159,6 +156,35 @@ def selected_path(
 
 def classification_label(path: Iterable[Mapping[str, Any]]) -> str:
     return PATH_SEPARATOR.join(str(item["label"]) for item in path)
+
+
+def pending_child_fields(
+    fields: list[Mapping[str, Any]],
+    options: list[Mapping[str, Any]],
+    selected: Mapping[int, int],
+) -> list[dict[str, Any]]:
+    """Child fields that would show after the current choice but have no option for it.
+
+    Used to explain, in the ticket screen, why a derived field did not appear.
+    """
+    selections = {int(k): int(v) for k, v in dict(selected).items() if v is not None}
+    option_by_id = {int(o["id"]): dict(o) for o in options}
+    hints: list[dict[str, Any]] = []
+    for level in classification_levels(fields, options, selections):
+        chosen = [entry for entry in level if entry["selected"] is not None]
+        for entry in chosen:
+            for child in fields:
+                if _int_or_none(child.get("parent_field_id")) != entry["id"] or not child.get("enabled", True):
+                    continue
+                child_options = [dict(o) for o in options if int(o["field_id"]) == int(child["id"]) and o.get("enabled", True)]
+                if not child_options:
+                    continue
+                if any(_int_or_none(o["parent_option_id"]) == entry["selected"] for o in child_options):
+                    continue
+                parents = sorted({option_by_id[int(o["parent_option_id"])]["label"] for o in child_options if o.get("parent_option_id") in option_by_id})
+                chosen_option = option_by_id.get(entry["selected"], {})
+                hints.append({"child": child["name"], "parent": entry["name"], "parent_label": chosen_option.get("label", ""), "depends_on": parents})
+    return hints
 
 
 def descendant_ids(fields: Iterable[Mapping[str, Any]], field_id: int) -> set[int]:
