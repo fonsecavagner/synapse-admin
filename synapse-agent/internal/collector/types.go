@@ -3,24 +3,30 @@
 
 package collector
 
+import "synapse-agent/internal/config"
+
 // Payload is the complete telemetry snapshot serialized to JSON and encrypted before push.
 type Payload struct {
-	AgentVersion     string            `json:"agent_version"`
-	OS               string            `json:"os"`
-	Arch             string            `json:"arch"`
-	CollectedAt      string            `json:"collected_at"`
-	UptimeSeconds    uint64            `json:"uptime_seconds"`
-	CPU              CPUMetrics        `json:"cpu"`
-	Memory           MemoryMetrics     `json:"memory"`
-	Disks            []DiskMetric      `json:"disks"`
-	Network          NetworkMetrics    `json:"network"`
-	TCPConnections   TCPMetrics        `json:"tcp_connections"`
-	Services         []ServiceMetric   `json:"services"`
-	Processes        ProcessMetrics    `json:"processes"`
-	Hardware         *HardwareInfo     `json:"hardware,omitempty"`
-	SNMPResults      []SNMPResult      `json:"snmp_results,omitempty"`
-	LocalPlugins     []PluginResult    `json:"local_plugins,omitempty"`
-	CollectorMetrics *CollectorMetrics `json:"collector_metrics,omitempty"`
+	AgentVersion     string                `json:"agent_version"`
+	OS               string                `json:"os"`
+	Arch             string                `json:"arch"`
+	CollectedAt      string                `json:"collected_at"`
+	UptimeSeconds    uint64                `json:"uptime_seconds"`
+	CPU              CPUMetrics            `json:"cpu"`
+	Memory           MemoryMetrics         `json:"memory"`
+	Disks            []DiskMetric          `json:"disks"`
+	Network          NetworkMetrics        `json:"network"`
+	TCPConnections   TCPMetrics            `json:"tcp_connections"`
+	Services         []ServiceMetric       `json:"services"`
+	Processes        ProcessMetrics        `json:"processes"`
+	Hardware         *HardwareInfo         `json:"hardware,omitempty"`
+	SNMPResults      []SNMPResult          `json:"snmp_results,omitempty"`
+	LocalPlugins     []PluginResult        `json:"local_plugins,omitempty"`
+	Vuln             *config.VulnInventory `json:"vuln,omitempty"`
+	CollectorMetrics *CollectorMetrics     `json:"collector_metrics,omitempty"`
+	// SCA: última execução do Security Configuration Assessment (campo próprio,
+	// fora do limite de plugins locais).
+	SCA *config.SCARun `json:"sca,omitempty"`
 }
 
 type CollectorMetrics struct {

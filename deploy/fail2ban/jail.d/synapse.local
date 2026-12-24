@@ -1,0 +1,58 @@
+# Copyright (C) 2026 Vagner Fonseca / Synapse Admin Project.
+# SPDX-License-Identifier: AGPL-3.0-only; see LICENSE for the full text.
+#
+# Destino: /etc/fail2ban/jail.d/synapse.local
+# Bloqueia no firewall (nftables/iptables via fail2ban) IPs que abusam de:
+#   - senha/MFA do Synapse (logs/security.log)
+#   - acesso web (nginx: 400/403/404/405/429/444)
+#   - SSH
+# e bane reincidentes por uma semana.
+
+[DEFAULT]
+bantime   = 1h
+findtime  = 10m
+maxretry  = 10
+# Rede local sempre liberada (ajuste para a sua faixa).
+ignoreip  = 127.0.0.1/8 ::1 192.168.0.0/16
+
+[synapse-security]
+enabled   = true
+backend   = polling
+logpath   = /opt/Synapse/logs/security.log
+filter    = synapse-security
+maxretry  = 10
+findtime  = 10m
+bantime   = 4h
+
+[synapse-agent-auth]
+enabled   = true
+backend   = polling
+logpath   = /opt/Synapse/agent_api.log
+filter    = synapse-security
+maxretry  = 20
+findtime  = 10m
+bantime   = 4h
+
+[synapse-nginx]
+enabled   = true
+port      = http,https
+filter    = synapse-nginx
+logpath   = /var/log/nginx/synapse_access.log
+maxretry  = 40
+findtime  = 5m
+bantime   = 4h
+
+[sshd]
+enabled   = true
+port      = ssh
+maxretry  = 5
+findtime  = 10m
+bantime   = 1h
+
+[recidive]
+enabled   = true
+logpath   = /var/log/fail2ban.log
+banaction = %(banaction_allports)s
+bantime   = 1w
+findtime  = 1d
+maxretry  = 3

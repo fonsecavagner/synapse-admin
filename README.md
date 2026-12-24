@@ -2,6 +2,11 @@
 
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](https://www.gnu.org/licenses/agpl-3.0)
 
+> [!TIP]
+> 🍕 **Apoie o projeto.** Se você gostou do projeto, me pague uma pizza. **Pix:** `pix@vagnerfonseca.com.br`
+>
+> O Synapse Admin é desenvolvido de forma independente e distribuído gratuitamente sob a AGPL-3.0. Se ele economizou seu tempo ou ajudou a organizar sua empresa, considere uma contribuição. É opcional, sem contrapartida e não dá acesso a suporte ou licença comercial.
+
 **Autor:** Vagner Fonseca. **Agradecimento:** melhorias e testes realizados com auxílio da Manus IA; direção do projeto, revisão e responsabilidade pela distribuição permanecem com o autor.
 
 ## Copyright and Licensing
@@ -32,7 +37,7 @@ A distribuição é destinada à **instalação nova** e cria os schemas `app` e
 | **Máquinas** | Inventário por cliente, identificador ID0001, SO/IP, serviços, atividades, virtualizadores/VM, tags e escolha agente/SNMP. |
 | **Acessos** | Credenciais cifradas por máquina/cliente, cadastro/edição e revelação de senha somente para contas autorizadas, com auditoria. |
 | **Chamados** | Fila, estados/triagem, responsáveis, anexos, histórico, respostas prontas, SLA, importação IMAP, arquivamento e reabertura exclusiva de admin. |
-| **Monitoração** | Visão Geral de Clientes, Dashboards Personalizados, Painel Geral, Detalhes da Máquina, Dispositivos SNMP, Agentes/Chaves/SNMP, relatórios e downloads. |
+| **Monitoração** | Visão Geral de Clientes, Dashboards Personalizados, Painel Geral, Detalhes da Máquina, Dispositivos SNMP, Agentes/Chaves/SNMP, relatórios e downloads. Inclui **Avaliação de Segurança (SCA)** executada pelo agente (CIS, SSG, STIG, HardeningKitty e vulnerabilidades CVE). |
 | **CRM** | Oportunidades comerciais e Propostas com editor, modelos, link público e aceite. |
 | **Financeiro** | Sete abas de acompanhamento manual: faturas/NFS-e, contratos/cobranças, lançamentos, OFX, conciliação, meios de pagamento e relatórios. |
 | **Relatórios** | PDFs de cadastros, contratos, chamados, atividades por data (mais antigas primeiro por padrão) e monitoração autorizada. |
@@ -45,7 +50,7 @@ O menu muda com o perfil e as permissões. Configurações também permite escol
 
 Dashboards Personalizados tem páginas **Grade** ou **Mapa**, por cliente, rascunho de edição e bloqueio para evitar sobrescrita. Podem ser rotativos, em tela cheia e nas proporções **16:9, 16:10, 21:9 e Full**, com rodapé da aplicação oculto e área de fundo transparente. O layout salvo usa itens já coletados e pode ser ajustado conforme o usuário.
 
-Agentes Go recebem política cifrada/assinada e enviam telemetria. O token de pareamento é único e expira; chaves podem ser revogadas/renegociadas. A política define intervalos, limites de CPU/RAM/disco/TCP, itens habilitados, serviços, processos e plugins. SNMP v1/v2c/v3 é coletado localmente pelo agente.
+Agentes Go recebem política cifrada/assinada e enviam telemetria. A partir da versão 1.4.1 o agente também executa o **SCA** somente leitura: CIS Nível 1 (52 regras Linux, 16 Windows) e, quando ativados, catálogos SSG (CIS L1/L2 e STIG para Ubuntu 22.04/24.04, Debian 12 e RHEL/Rocky 9), DISA STIG e HardeningKitty (STIG e Microsoft Baseline para Windows), diferenciados por categoria de máquina (desktop, servidor etc.), 1 vez por dia por padrão (até 4 vezes, com custo mostrado ao administrador). Catálogo versionado com changelog, aprovação e rollback, bundles assinados (HMAC-SHA256), consulta mensal às fontes oficiais, relatório de conformidade com o **CIS Controls v8**, **vulnerabilidades conhecidas (CVE)** via inventário de pacotes e OSV, aprendizado de comportamento, exceções, reconhecimento de falhas e chamados automáticos. O token de pareamento é único e expira; chaves podem ser revogadas/renegociadas. A política define intervalos, limites de CPU/RAM/disco/TCP, itens habilitados, serviços, processos e plugins. SNMP v1/v2c/v3 é coletado localmente pelo agente.
 
 Regras de notificação escolhem clientes/hosts/tags/items, têm IDs de cinco dígitos e agrupam alertas por quantidade, tempo ou ambos. O envio mostra a última notificação e conserva primeira/última ocorrência. Só transições de estado geram novo aviso. Telegram/e-mail, janelas de manutenção e abertura/fechamento de chamados são configuráveis.
 
@@ -63,7 +68,7 @@ Regras de notificação escolhem clientes/hosts/tags/items, têm IDs de cinco d�
 
 ## Requisitos e limites importantes
 
-**Servidor:** Python **3.10+**, `venv`, `pip`, PostgreSQL e clientes `pg_dump`/`pg_restore`. OpenSSL é exigido no launcher Linux para validar certificado TLS. Produção deve ter TLS, conexão protegida e permissões de arquivos corretas. O guia sugere 2 vCPUs, 2 GB de RAM e 10 GB livres como referência inicial; ajuste para agentes, histórico e backups.
+**Servidor:** Python **3.10+**, `venv`, `pip`, PostgreSQL e clientes `pg_dump`/`pg_restore`. OpenSSL é exigido no launcher Linux para validar certificado TLS. Produção deve ter TLS, conexão protegida e permissões de arquivos corretas. Dimensionamento testado com agentes reais: até 50 agentes 2 vCPUs/2–4 GB; 50–200 2–4 vCPUs/4–8 GB; 200–400 4 vCPUs/8–12 GB; 400–800 4–8 vCPUs/12–16 GB; 800–2 000+ 8–16 vCPUs/16–32 GB (SSD). Depois de instalar, rode `scripts/install_protection.sh` (ufw ou iptables, fail2ban, sysctl, systemd) e `scripts/server_security_audit.py`.
 
 **Agentes:** binário compatível com SO/arquitetura, privilégio administrativo para instalação/serviço e relógio sincronizado com diferença máxima de **±5 minutos**. Saída HTTPS da máquina cliente para a API de agentes, sem abrir porta de entrada no cliente. O binário é estático; scripts podem precisar de shell/PowerShell/Python.
 
@@ -107,7 +112,10 @@ Instalação do agente, plataformas e resolução de problemas: [INSTALACAO_AGEN
 - [Instalação dos agentes](docs/INSTALACAO_AGENTES.md) (comandos e flags: seção "Comandos do agente" do manual)
 - [Agente offline no painel: diagnóstico](docs/AGENTE_OFFLINE_E_DIAGNOSTICO.md)
 - [Política pendente no agente](docs/CHECK_POLICY_PENDING.md)
+- [Regras de classificação automática de chamados por e-mail](docs/REGRAS_CLASSIFICACAO_CHAMADOS.md)
+- [Segurança do servidor contra ataques web, DDoS, invasão, roubo de dados e fileless, com teste de carga e hardware](docs/SEGURANCA_SERVIDOR_ANTIATAQUES.md)
 - [Segurança e triagem de scripts](docs/SEGURANCA_TRIAGEM_SCRIPTS.md)
+- [Avaliação de Segurança (SCA · CIS, SSG, STIG, HardeningKitty e CVE)](docs/AVALIACAO_SEGURANCA_SCA.md): perfis e categorias de máquina, catálogo versionado e assinado, atualizações mensais, CIS Controls v8, vulnerabilidades, frequência com custo e dependências por sistema operacional
 
 ## Estrutura do repositório
 

@@ -2,6 +2,8 @@
 
 O **Synapse Agent** é o agente oficial multiplataforma do Synapse Admin, escrito em **Go** e compilado como um **binário estático único (`CGO_ENABLED=0`)**. Ele opera em modo **push**: o agente sempre inicia a conexão de saída para a API do servidor Synapse Admin (porta padrão `8766`), usando criptografia assimétrica individual por máquina (`X25519 + Ed25519 + HKDF-SHA256 + AES-256-GCM`) e autenticação mútua.
 
+> **Versão 1.4.1.** Esta versão traz o SCA com múltiplos perfis (CIS, SSG, STIG e HardeningKitty selecionados pelo servidor conforme o sistema operacional e a categoria da máquina), política SCA com hash (`unchanged` evita reenvio de regras), inventário somente leitura de pacotes (`dpkg`, `rpm`, `apk`) para detecção de vulnerabilidades conhecidas (CVE) os comandos `synapse-agent sca results|rules|run` e a **janela horária** da coleta (ex.: só entre 01:00 e 05:00, no horário local do host). As máquinas devem ser atualizadas por **Solicitar atualização segura** ou **Atualizar todos os agentes** para receber as novas verificações.
+
 ---
 
 ## 1. Pré-requisitos de software na máquina cliente
@@ -79,7 +81,7 @@ Antes de instalar na máquina cliente, prepare o cadastro no servidor Synapse Ad
 3. Em **Cadastrar → Máquinas**, certifique-se de que a máquina existe e marque o modo de monitoramento como **Monitorada via Agente Synapse (Go)** (ou marque também como **Agente Coletor SNMP** se ela for consultar switches/firewalls/impressoras daquela rede).
 4. Abra **Monitoramento → Agentes, Chaves e SNMP**, selecione o cliente e a máquina, clique em **Habilitar / Gerar token de pareamento** e copie o **token único** exibido (ele expira automaticamente após o prazo configurado e só pode ser usado uma vez).
 
-Depois de instalado, um administrador pode selecionar o host na mesma aba e usar **Solicitar atualização segura**. A ação aparece somente para agentes ativos, conectados recentemente e com asset compatível no manifesto; requer confirmação na interface. O agente valida a política assinada, o caminho fixo, tamanho e SHA-256 do binário. A atualização substitui apenas o executável e conserva `config.json`, identidade e chaves. O pedido pode ser cancelado antes do próximo contato.
+Depois de instalado, um administrador pode selecionar o host na mesma aba e usar **Solicitar atualização segura**. A ação aparece somente para agentes ativos, conectados recentemente e com asset compatível no manifesto; requer confirmação na interface. Para frotas inteiras, o administrador usa **Atualizar todos os agentes**, logo abaixo de **Filtrar por cliente** e ao lado da caixa de confirmação: o lote inclui todos os agentes elegíveis do cliente escolhido (ou de todos os clientes acessíveis). Cada máquina passa pelas mesmas verificações da atualização individual; agentes offline, inativos, sem binário para a plataforma, já na versão publicada ou com pedido pendente ficam de fora e são listados com o motivo. O resultado por máquina é mostrado na tela e registrado na auditoria como `REQUEST_AGENT_UPDATE_BULK`. O agente valida a política assinada, o caminho fixo, tamanho e SHA-256 do binário. A atualização substitui apenas o executável e conserva `config.json`, identidade e chaves. O pedido pode ser cancelado antes do próximo contato.
 
 ### Buffer local e limite de offline
 

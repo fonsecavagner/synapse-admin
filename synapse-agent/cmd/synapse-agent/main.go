@@ -55,6 +55,8 @@ func main() {
 		err = cmdSNMP(args)
 	case "plugins":
 		err = cmdPlugins(args)
+	case "sca":
+		err = cmdSCA(args)
 	case "install-service":
 		err = cmdServiceControl("install", args)
 	case "uninstall-service":
@@ -90,6 +92,8 @@ Uso:
   synapse-agent run [--config PATH]
   synapse-agent status [--config PATH]
   synapse-agent checks results [--config PATH] [--json]
+  synapse-agent sca results|rules [--config PATH] [--json]
+  synapse-agent sca run [--config PATH] [--save] [--json]   (executa o SCA CIS Nível 1 agora, somente leitura)
   synapse-agent snmp list [--config PATH]
   synapse-agent snmp test --host IP [--port 161] [--version v1|v2c|v3] [credenciais] [--config PATH] (one-shot, não salva alvo)
   synapse-agent snmp add --name NOME --host IP [--port 161] --version v1|v2c|v3 [...] [--config PATH]
@@ -355,6 +359,8 @@ func cmdChecks(args []string) error {
 			kind = "Plugin"
 		case "snmp":
 			kind = "SNMP"
+		case "sca":
+			kind = "SCA"
 		case "service":
 			kind = "Serviço"
 		case "disk":

@@ -104,6 +104,9 @@ CLASSIFICATION_RULE_TYPES = {
     "body_regex",
 }
 
+# Como combinar os critérios de uma regra: "all" = E (todos), "any" = OU (qualquer um).
+CLASSIFICATION_MATCH_MODES = {"all", "any"}
+
 
 def _validate_safe_regex(pattern: str) -> str:
     """Allow a deliberately small, linear-time regex subset (one quantifier; no groups/alternation)."""
@@ -177,7 +180,11 @@ def _normalize_classification_condition(condition: dict) -> dict:
 
 
 def validate_email_classification_rule(rule: dict) -> dict:
-    """Normalize one rule; all its conditions must match (legacy single criteria remain valid)."""
+    """Normalize one rule; by default all conditions must match ("all"/E).
+
+    match_mode="any" (OU) makes the rule match when at least one condition
+    matches. Legacy rules without match_mode remain "all".
+    """
     if not isinstance(rule, dict):
         raise ValueError("A regra de classificação deve ser um objeto.")
     rule_id = str(rule.get("id") or "").strip()[:80]
@@ -197,6 +204,9 @@ def validate_email_classification_rule(rule: dict) -> dict:
         raise ValueError("Informe um identificador e um nome para a regra.")
     if client_id < 1:
         raise ValueError("Selecione um cliente válido para a regra.")
+    match_mode = str(rule.get("match_mode") or "all").strip().lower()
+    if match_mode not in CLASSIFICATION_MATCH_MODES:
+        raise ValueError("Selecione como combinar os itens de comparação (E ou OU).")
     first_condition = conditions[0]
     return {
         "id": rule_id,
@@ -204,6 +214,7 @@ def validate_email_classification_rule(rule: dict) -> dict:
         "match_type": first_condition["match_type"],
         "value": first_condition["value"],
         "conditions": conditions,
+        "match_mode": match_mode,
         "client_id": client_id,
         "sort_order": max(0, min(sort_order, 10000)),
         "enabled": bool(rule.get("enabled", True)),
@@ -232,7 +243,8 @@ def classify_client_by_email_rules(message: dict, clients: list[dict], rules: li
     body = str(message.get("body") or "")[:MAX_BODY_CHARS].strip().casefold()
     matches = []
     for rule in sorted(valid_rules, key=lambda item: (item["sort_order"], item["id"])):
-        matched = True
+        combine_any = rule["match_mode"] == "any"
+        matched = not combine_any  # OU começa falso e vira verdadeiro no primeiro critério atendido.
         for condition in rule["conditions"]:
             kind, value = condition["match_type"], condition["value"]
             condition_matched = (
@@ -254,7 +266,11 @@ def classify_client_by_email_rules(message: dict, clients: list[dict], rules: li
                 condition_matched = bool(reply_sender) and (
                     reply_sender == value if kind == "email_exact" else _safe_regex_search(value, reply_sender)
                 )
-            if not condition_matched:
+            if combine_any:
+                if condition_matched:
+                    matched = True
+                    break
+            elif not condition_matched:
                 matched = False
                 break
         if matched:

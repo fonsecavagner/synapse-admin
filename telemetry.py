@@ -23,6 +23,7 @@ import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from collections.abc import Callable, Iterable
 from typing import Any
 
 from cryptography.exceptions import InvalidSignature, InvalidTag
@@ -656,6 +657,7 @@ def release_client_dashboard_edit_lock(
     return True
 
 
+
 def ensure_telemetry_schema(tconn: Any) -> None:
     """Create telemetry tables for time-series, snapshots, inventory and SNMP."""
     execute_ddl_script(tconn,
@@ -669,20 +671,20 @@ def ensure_telemetry_schema(tconn: Any) -> None:
             cpu_percent DOUBLE PRECISION NOT NULL DEFAULT 0,
             cpu_load_1m DOUBLE PRECISION NOT NULL DEFAULT 0,
             ram_percent DOUBLE PRECISION NOT NULL DEFAULT 0,
-            ram_used_bytes INTEGER NOT NULL DEFAULT 0,
-            ram_total_bytes INTEGER NOT NULL DEFAULT 0,
+            ram_used_bytes BIGINT NOT NULL DEFAULT 0,
+            ram_total_bytes BIGINT NOT NULL DEFAULT 0,
             swap_percent DOUBLE PRECISION NOT NULL DEFAULT 0,
             disk_max_percent DOUBLE PRECISION NOT NULL DEFAULT 0,
             net_rx_bps DOUBLE PRECISION NOT NULL DEFAULT 0,
             net_tx_bps DOUBLE PRECISION NOT NULL DEFAULT 0,
-            tcp_established INTEGER NOT NULL DEFAULT 0,
-            tcp_listen INTEGER NOT NULL DEFAULT 0,
-            tcp_time_wait INTEGER NOT NULL DEFAULT 0,
-            tcp_close_wait INTEGER NOT NULL DEFAULT 0,
-            tcp_total INTEGER NOT NULL DEFAULT 0,
-            process_count INTEGER NOT NULL DEFAULT 0,
-            services_failed INTEGER NOT NULL DEFAULT 0,
-            uptime_seconds INTEGER NOT NULL DEFAULT 0,
+            tcp_established BIGINT NOT NULL DEFAULT 0,
+            tcp_listen BIGINT NOT NULL DEFAULT 0,
+            tcp_time_wait BIGINT NOT NULL DEFAULT 0,
+            tcp_close_wait BIGINT NOT NULL DEFAULT 0,
+            tcp_total BIGINT NOT NULL DEFAULT 0,
+            process_count BIGINT NOT NULL DEFAULT 0,
+            services_failed BIGINT NOT NULL DEFAULT 0,
+            uptime_seconds BIGINT NOT NULL DEFAULT 0,
             alerts_json TEXT NOT NULL DEFAULT '[]',
             network_interfaces_json TEXT NOT NULL DEFAULT '[]'
         );
@@ -701,20 +703,20 @@ def ensure_telemetry_schema(tconn: Any) -> None:
             cpu_percent DOUBLE PRECISION NOT NULL DEFAULT 0,
             cpu_load_1m DOUBLE PRECISION NOT NULL DEFAULT 0,
             ram_percent DOUBLE PRECISION NOT NULL DEFAULT 0,
-            ram_used_bytes INTEGER NOT NULL DEFAULT 0,
-            ram_total_bytes INTEGER NOT NULL DEFAULT 0,
+            ram_used_bytes BIGINT NOT NULL DEFAULT 0,
+            ram_total_bytes BIGINT NOT NULL DEFAULT 0,
             swap_percent DOUBLE PRECISION NOT NULL DEFAULT 0,
             disk_max_percent DOUBLE PRECISION NOT NULL DEFAULT 0,
             net_rx_bps DOUBLE PRECISION NOT NULL DEFAULT 0,
             net_tx_bps DOUBLE PRECISION NOT NULL DEFAULT 0,
-            tcp_established INTEGER NOT NULL DEFAULT 0,
-            tcp_listen INTEGER NOT NULL DEFAULT 0,
-            tcp_time_wait INTEGER NOT NULL DEFAULT 0,
-            tcp_close_wait INTEGER NOT NULL DEFAULT 0,
-            tcp_total INTEGER NOT NULL DEFAULT 0,
-            process_count INTEGER NOT NULL DEFAULT 0,
-            services_failed INTEGER NOT NULL DEFAULT 0,
-            uptime_seconds INTEGER NOT NULL DEFAULT 0,
+            tcp_established BIGINT NOT NULL DEFAULT 0,
+            tcp_listen BIGINT NOT NULL DEFAULT 0,
+            tcp_time_wait BIGINT NOT NULL DEFAULT 0,
+            tcp_close_wait BIGINT NOT NULL DEFAULT 0,
+            tcp_total BIGINT NOT NULL DEFAULT 0,
+            process_count BIGINT NOT NULL DEFAULT 0,
+            services_failed BIGINT NOT NULL DEFAULT 0,
+            uptime_seconds BIGINT NOT NULL DEFAULT 0,
             alerts_json TEXT NOT NULL DEFAULT '[]',
             payload_json TEXT NOT NULL DEFAULT '{}'
         );
@@ -744,7 +746,7 @@ def ensure_telemetry_schema(tconn: Any) -> None:
             cpu_cores INTEGER NOT NULL DEFAULT 0,
             cpu_threads INTEGER NOT NULL DEFAULT 0,
             architecture TEXT NOT NULL DEFAULT '',
-            ram_total_bytes INTEGER NOT NULL DEFAULT 0,
+            ram_total_bytes BIGINT NOT NULL DEFAULT 0,
             os_name TEXT NOT NULL DEFAULT '',
             os_version TEXT NOT NULL DEFAULT '',
             kernel_version TEXT NOT NULL DEFAULT '',
@@ -767,11 +769,11 @@ def ensure_telemetry_schema(tconn: Any) -> None:
             error_message TEXT NOT NULL DEFAULT '',
             sys_name TEXT NOT NULL DEFAULT '',
             sys_descr TEXT NOT NULL DEFAULT '',
-            sys_uptime_seconds INTEGER NOT NULL DEFAULT 0,
+            sys_uptime_seconds BIGINT NOT NULL DEFAULT 0,
             cpu_percent DOUBLE PRECISION,
             ram_percent DOUBLE PRECISION,
-            interfaces_up INTEGER NOT NULL DEFAULT 0,
-            interfaces_down INTEGER NOT NULL DEFAULT 0,
+            interfaces_up BIGINT NOT NULL DEFAULT 0,
+            interfaces_down BIGINT NOT NULL DEFAULT 0,
             interfaces_json TEXT NOT NULL DEFAULT '[]',
             extra_oids_json TEXT NOT NULL DEFAULT '{}',
             collected_at TEXT NOT NULL,
@@ -786,11 +788,11 @@ def ensure_telemetry_schema(tconn: Any) -> None:
             target_machine_id INTEGER,
             target_name TEXT NOT NULL,
             status TEXT NOT NULL DEFAULT 'OK',
-            sys_uptime_seconds INTEGER NOT NULL DEFAULT 0,
+            sys_uptime_seconds BIGINT NOT NULL DEFAULT 0,
             cpu_percent DOUBLE PRECISION,
             ram_percent DOUBLE PRECISION,
-            interfaces_up INTEGER NOT NULL DEFAULT 0,
-            interfaces_down INTEGER NOT NULL DEFAULT 0,
+            interfaces_up BIGINT NOT NULL DEFAULT 0,
+            interfaces_down BIGINT NOT NULL DEFAULT 0,
             interfaces_json TEXT NOT NULL DEFAULT '[]',
             collected_at TEXT NOT NULL
         );
@@ -875,6 +877,8 @@ def ensure_telemetry_schema(tconn: Any) -> None:
             updated_at TEXT NOT NULL
         )
     """)
+    # Colunas que crescem sem limite (bytes de RAM, uptime, contadores) são
+    # BIGINT desde a criação: INTEGER estourava com 32 GB de RAM (HTTP 500).
 
 
 def telemetry_retention_days(value: int | str | None, *, default: int) -> int:
@@ -2043,6 +2047,89 @@ def cancel_agent_update_request(conn: Any, machine_id: int) -> bool:
     return cur.rowcount > 0
 
 
+MAX_BULK_AGENT_UPDATES = 2000
+
+
+def plan_agent_update_targets(
+    candidates: Iterable[dict[str, Any]],
+    target_version: str,
+    asset_available: Callable[[str, str], bool],
+) -> dict[str, list[dict[str, Any]]]:
+    """Split agent rows into bulk-update targets and skipped rows with the reason.
+
+    Only pre-filters what the inventory already exposes (status, version, pending
+    request and platform binary). The authoritative checks still run inside
+    ``request_agent_update`` for every selected machine.
+    """
+    target_tuple = _agent_version_tuple(target_version)
+    if target_tuple is None:
+        raise ValueError("Versão de atualização inválida.")
+    eligible: list[dict[str, Any]] = []
+    skipped: list[dict[str, Any]] = []
+    for machine in candidates:
+        try:
+            mid = int(machine.get("machine_id") or 0)
+        except (TypeError, ValueError):
+            continue
+        if mid <= 0:
+            continue
+        name = str(machine.get("machine_name") or machine.get("name") or mid)
+
+        def _skip(reason: str, _mid: int = mid, _name: str = name) -> None:
+            skipped.append({"machine_id": _mid, "machine_name": _name, "reason": reason})
+
+        if str(machine.get("status") or "") != "active":
+            _skip("agente inativo")
+            continue
+        if str(machine.get("effective_status") or "").upper() == "OFFLINE":
+            _skip("agente offline")
+            continue
+        current_tuple = _agent_version_tuple(machine.get("agent_version"))
+        if current_tuple is None:
+            _skip("versão instalada desconhecida")
+            continue
+        if current_tuple >= target_tuple:
+            _skip("já está na versão publicada")
+            continue
+        if str(machine.get("update_requested_version") or "").strip():
+            _skip("já existe pedido de atualização pendente")
+            continue
+        goos = str(machine.get("agent_os") or "").strip()
+        arch = str(machine.get("agent_arch") or "").strip()
+        if not asset_available(goos, arch):
+            _skip(f"sem binário para {goos or '?'}/{arch or '?'}")
+            continue
+        if len(eligible) >= MAX_BULK_AGENT_UPDATES:
+            _skip(f"limite de {MAX_BULK_AGENT_UPDATES} agentes por lote atingido; repita a operação")
+            continue
+        eligible.append({"machine_id": mid, "machine_name": name, "current_version": str(machine.get("agent_version"))})
+    return {"eligible": eligible, "skipped": skipped}
+
+
+def bulk_request_agent_updates(
+    conn: Any,
+    targets: Iterable[dict[str, Any]],
+    *,
+    target_version: str,
+    actor_username: str,
+    now_dt: datetime | None = None,
+) -> dict[str, list[dict[str, Any]]]:
+    """Queue the same release for several agents; per-machine failures never abort the batch."""
+    ensure_monitoring_schema(conn)
+    requested: list[dict[str, Any]] = []
+    failed: list[dict[str, Any]] = []
+    for target in targets:
+        mid = int(target.get("machine_id") or 0)
+        name = str(target.get("machine_name") or mid)
+        try:
+            requested.append(request_agent_update(
+                conn, mid, target_version=target_version, actor_username=actor_username, now_dt=now_dt,
+            ))
+        except ValueError as exc:
+            failed.append({"machine_id": mid, "machine_name": name, "reason": str(exc)})
+    return {"requested": requested, "failed": failed}
+
+
 def list_snmp_collector_agents(
     conn: Any,
     *,
@@ -2498,11 +2585,14 @@ def enroll_agent(
     """Perform first-connection asymmetric X25519+Ed25519 negotiation for a single agent."""
     ensure_monitoring_schema(conn)
     token = str(request_body.get("enrollment_token", "") or "").strip()
-    if len(token) < 16:
+    if len(token) < 16 or len(token) > 128:
         raise PermissionError("Token de pareamento ausente ou inválido.")
     token_hash = hash_enrollment_token(token)
+    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     candidates = conn.execute(
-        "SELECT * FROM agent_registrations WHERE status='pending_enrollment' AND enrollment_token_hash<>''"
+        "SELECT * FROM agent_registrations WHERE status='pending_enrollment' AND enrollment_token_hash<>'' "
+        "AND (enrollment_expires_at IS NULL OR enrollment_expires_at='' OR enrollment_expires_at > %s)",
+        (now_iso,),
     ).fetchall()
     matched = None
     for row in candidates:
@@ -2993,6 +3083,7 @@ def _build_agent_policy_reply(
             "rest_api_checks": rest_api_checks,
             "snmp_test_request": snmp_test_request,
             "agent_update": None,
+            "sca": _build_sca_reply(main_conn, fernet, reg),
         },
     }
     reply_nonce = os.urandom(12)
@@ -3096,6 +3187,51 @@ def prune_discovered_entities(conn: Any, *, retention_days: Any = _DISCOVERY_RET
     cutoff=((now or datetime.now(timezone.utc))-timedelta(days=days)).isoformat()
     cur=conn.execute("UPDATE discovered_entities SET status='retained',retained_at=%s WHERE status='orphaned' AND COALESCE(NULLIF(orphaned_at,''),last_seen_at)<%s",(utc_now_iso(),cutoff))
     return cur.rowcount
+
+
+MAX_SEQ_JUMP = 10000  # Saltos de sequência maiores são rejeitados (proteção contra abuso).
+
+def _process_vuln_payload(
+    telemetry_conn: Any, main_conn: Any, machine_id: int, client_id: int, vuln_payload: dict[str, Any],
+    received_at: str, sca_settings: dict[str, Any], *, current_is_newer: bool,
+) -> dict[str, Any]:
+    """Processa o inventário só quando ele muda; nos demais ciclos reaproveita o resultado."""
+    import sca_vuln as _vuln
+    collected_at = str(vuln_payload.get("collected_at") or "")[:40]
+    if collected_at and current_is_newer:
+        _vuln.ensure_vuln_schema(telemetry_conn)
+        last = telemetry_conn.execute(
+            "SELECT collected_at FROM vuln_runs WHERE machine_id=%s ORDER BY received_at DESC, id DESC LIMIT 1",
+            (int(machine_id),),
+        ).fetchone()
+        if last and str(last["collected_at"] or "") == collected_at:
+            states = _vuln.vuln_previous_states(telemetry_conn, machine_id)
+            overall = "CRIT" if any(v == "CRIT" for v in states.values()) else ("WARN" if states else "OK")
+            return {"states": states, "alerts": [], "security_events": [], "overall": overall}
+    return _vuln.process_vuln_inventory(
+        telemetry_conn, main_conn, machine_id, client_id, vuln_payload, received_at,
+        settings=sca_settings, current_is_newer=current_is_newer,
+    )
+
+
+def _build_sca_reply(main_conn: Any, fernet: Any, reg: Any, sca_payload: Any = None) -> dict[str, Any] | None:
+    """Política SCA para o agente, ou None quando desligada.
+
+    Quando a telemetria trouxe o último resultado SCA com o mesmo hash de regras
+    e o agente anuncia ``supports_delta``, a resposta leva só o hash (as regras já
+    estão aplicadas no agente), reduzindo a banda da telemetria.
+    """
+    try:
+        import security_sca as _sca
+        payload = sca_payload if isinstance(sca_payload, dict) else {}
+        return _sca.build_sca_policy(
+            main_conn, reg, _sca.load_sca_settings(main_conn, fernet),
+            agent_policy_hash=str(payload.get("policy_hash") or "")[:64],
+            agent_supports_delta=bool(payload.get("supports_delta")),
+        )
+    except Exception:  # noqa: BLE001
+        logging.getLogger("synapse_sca").warning("sca_policy_build_failed", exc_info=True)
+        return None
 
 
 def ingest_encrypted_telemetry(
@@ -3231,6 +3367,10 @@ def ingest_encrypted_telemetry(
             "snmp_transitions": [], "service_transitions": [], "security_events": [],
             **reply,
         }
+    # Limita saltos de sequência: um agente legítimo offline incrementa pouco
+    # por ciclo; saltos enormes ampliam trabalho de manutenção/notificação.
+    if seq > int(reg["last_seq"]) + MAX_SEQ_JUMP:
+        raise PermissionError("sequence_jump_too_large")
     if seq <= int(reg["last_seq"]):
         exc = PermissionError("replay_detected")
         # The envelope is authenticated (signature verified above), so telling the
@@ -3311,6 +3451,59 @@ def ingest_encrypted_telemetry(
     _prune_monitoring_service_statuses(
         telemetry_conn, machine_id, service_states, current_is_newer=current_is_newer
     )
+    sca_payload = payload.get("sca") if isinstance(payload.get("sca"), dict) else None
+    sca_result: dict[str, Any] = {"states": {}, "alerts": [], "security_events": [], "overall": "OK"}
+    sca_settings: dict[str, Any] = {}
+    try:
+        import security_sca as _sca
+        sca_settings = _sca.load_sca_settings(main_conn, fernet)
+        if sca_payload is not None:
+            sca_result = _sca.process_sca_run(
+                telemetry_conn, machine_id, client_id, sca_payload, received_at,
+                settings=sca_settings, current_is_newer=current_is_newer,
+            )
+            if sca_result.get("states"):
+                service_states.update(sca_result["states"])
+                alerts.extend(sca_result["alerts"])
+                if sca_settings.get("elevate_overall"):
+                    overall_status = _sca.worst_status(overall_status, str(sca_result.get("overall") or "OK"))
+        elif current_is_newer:
+            # Sem resultado SCA nesta telemetria: mantém os itens SCA já avaliados.
+            restored, stale_warning = _sca.sca_previous_states(
+                telemetry_conn, machine_id, received_at, stale_hours=int(sca_settings["stale_hours"])
+            )
+            if restored:
+                service_states.update(restored)
+            if stale_warning and sca_settings.get("enabled") and sca_settings.get("notify"):
+                alerts.append({"level": "WARN", "code": "sca_stale", "message": stale_warning})
+                if sca_settings.get("elevate_overall"):
+                    overall_status = _sca.worst_status(overall_status, "WARN")
+    except Exception:  # noqa: BLE001 - SCA nunca deve impedir a ingestão de telemetria
+        logging.getLogger("synapse_sca").exception("sca_processing_failed")
+    vuln_result: dict[str, Any] = {"states": {}, "alerts": [], "security_events": [], "overall": "OK"}
+    try:
+        import sca_vuln as _vuln
+        if not sca_settings:
+            import security_sca as _sca_mod
+            sca_settings = _sca_mod.load_sca_settings(main_conn, fernet)
+        vuln_payload = payload.get("vuln") if isinstance(payload.get("vuln"), dict) else None
+        if vuln_payload is not None:
+            vuln_result = _process_vuln_payload(
+                telemetry_conn, main_conn, machine_id, client_id, vuln_payload, received_at,
+                sca_settings, current_is_newer=current_is_newer,
+            )
+            if vuln_result.get("states"):
+                service_states.update(vuln_result["states"])
+                alerts.extend(vuln_result["alerts"])
+                if sca_settings.get("elevate_overall"):
+                    overall_status = _sca_mod.worst_status(overall_status, str(vuln_result.get("overall") or "OK"))
+        elif current_is_newer and sca_settings.get("vuln_enabled"):
+            restored = _vuln.vuln_previous_states(telemetry_conn, machine_id)
+            service_states.update(restored)
+        elif current_is_newer:
+            _vuln.prune_machine(telemetry_conn, machine_id)
+    except Exception:  # noqa: BLE001 - inventário de vulnerabilidades nunca impede a ingestão
+        logging.getLogger("synapse_sca_vuln").exception("vuln_processing_failed")
     previous_service_statuses = (
         _load_monitoring_service_statuses(telemetry_conn, machine_id)
         if service_states and current_is_newer else {}
@@ -3379,6 +3572,10 @@ def ingest_encrypted_telemetry(
         None,
     )
     new_security_events: list[dict[str, Any]] = []
+    if vuln_result.get("security_events"):
+        new_security_events.extend(vuln_result["security_events"])
+    if sca_result.get("security_events"):
+        new_security_events.extend(sca_result["security_events"])
     if current_security and current_is_newer:
         sec_status = str(current_security.get("status") or "OK").upper()
         sec_summary = str(current_security.get("summary") or "").strip()[:500]
@@ -3743,6 +3940,7 @@ def ingest_encrypted_telemetry(
             "remote_plugins": remote_plugins,
             "disabled_plugin_names": monitoring_rules.get("disabled_plugin_names", []),
             "agent_update": agent_update,
+            "sca": _build_sca_reply(main_conn, fernet, reg, payload.get("sca")),
         },
     }
     reply_nonce = os.urandom(12)

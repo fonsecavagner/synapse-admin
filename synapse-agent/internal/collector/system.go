@@ -116,6 +116,9 @@ func (c *Collector) Collect(
 		managedDir = DefaultManagedPluginsDir(config.DefaultConfigPath())
 	}
 	allPlugins = append(allPlugins, SyncAndCollectRemotePlugins(ctx, cfg, managedDir)...)
+	if cfg.SCALastRun != nil {
+		p.SCA = cfg.SCALastRun
+	}
 	restAPIResults := CollectRESTAPIChecks(ctx, cfg.ServerRESTAPIChecks)
 	allPlugins = append(allPlugins, restAPIResults...)
 	allPlugins = filterDisabledPluginResults(allPlugins, cfg.DisabledPluginNames)

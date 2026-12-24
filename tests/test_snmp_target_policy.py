@@ -178,14 +178,51 @@ def test_disabled_snmp_items_are_removed_from_discovered_catalog():
 def test_snmp_target_save_and_remove_buttons_share_bottom_aligned_row():
     root = Path(__file__).resolve().parents[1]
     source = (root / "monitoring_ui.py").read_text(encoding="utf-8")
-    section_start = source.index('if is_admin_user:\n                            action_cols = st.columns([3.5, 2.5, 1.45, 1.65]')
+    section_start = source.index('if is_admin_user:\n                            action_cols = st.columns([3.2, 2.2, 1.05, 1.35, 1.5]')
     section = source[section_start:source.index("if save_target:", section_start)]
-    assert 'action_cols = st.columns([3.5, 2.5, 1.45, 1.65], vertical_alignment="bottom", gap="small")' in section
+    assert 'action_cols = st.columns([3.2, 2.2, 1.05, 1.35, 1.5], vertical_alignment="bottom", gap="small")' in section
+    assert 'action_cols = st.columns([4.3, 1.05, 1.35, 1.5], vertical_alignment="bottom", gap="small")' in section
     assert 'save_target = action_cols[0].button("Salvar configuração e política deste alvo"' in section
     assert 'test_target = action_cols[1].button("Testar somente a comunicação via agente"' in section
+    assert 'cancel_col.button("Cancelar"' in section
+    assert '_reset_snmp_target_widgets(st.session_state, target_collector_id, target_name, target_host)' in section
     assert 'confirm_col, remove_button_col = action_cols[-2:]' in section
     assert 'confirm_col.checkbox("Confirmo remover"' in section
     assert 'remove_button_col.button("Remover alvo"' in section
     assert 'background:#075985 !important; color:#ffffff !important' in source
     assert 'background:#164e63 !important; color:#f8fafc !important' in source
     assert 'button:disabled' in source
+
+
+def test_snmp_new_target_button_next_to_machine_selector():
+    root = Path(__file__).resolve().parents[1]
+    source = (root / "monitoring_ui.py").read_text(encoding="utf-8")
+    start = source.index('editor_columns = st.columns(editor_cols')
+    section = source[start:source.index("if selected_editor_machine and selected_editor_machine.get", start)]
+    assert '"Tipo de máquina monitorada"' in section
+    assert 'key="monitoring_agent_editor_kind_v3"' in section
+    assert '"Máquina monitorada (agente)" if editor_kind == "agent" else "Dispositivo SNMP monitorado"' in section
+    assert '"Cadastrar alvo SNMP"' in section
+    assert "_render_snmp_target_registration(" in section
+    # Ao abrir um alvo pela lista de coletores, o tipo muda para Dispositivos SNMP.
+    opener = source[source.index("def _open_snmp_target_entry"):]
+    opener = opener[:opener.index("for item in management_enriched")]
+    assert 'st.session_state["monitoring_agent_editor_kind_v3"] = "snmp"' in opener
+    assert '"Cadastrar alvo SNMP"' in section
+    assert "_render_snmp_target_registration(" in section
+
+
+def test_reset_snmp_target_widgets_restores_saved_values():
+    import monitoring_ui
+
+    digest = monitoring_ui.hashlib.sha256("Switch1".encode()).hexdigest()[:10]
+    state = {
+        f"snmp_host_name_{digest}": "alterado",
+        f"snmp_host_community_{digest}": "segredo",
+        "snmp_item_enabled_9_abc123": False,
+        "snmp_item_warn_8_abc123": 5,
+        "monitoring_agent_editor_machine_v2": "x",
+        "sca_cfg_runs": 2,
+    }
+    monitoring_ui._reset_snmp_target_widgets(state, 9, "Switch1", "10.0.0.1")
+    assert state == {"snmp_item_warn_8_abc123": 5, "monitoring_agent_editor_machine_v2": "x", "sca_cfg_runs": 2}

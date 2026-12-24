@@ -94,6 +94,8 @@ func RunOnce(ctx context.Context, configPath string, col *collector.Collector, f
 	if err != nil {
 		return nil, err
 	}
+	maybeRunSCA(ctx, cfg, logger)
+	maybeRunVuln(ctx, cfg, logger)
 	payload := col.Collect(ctx, cfg, forceHardware)
 	if err := localresults.Save(configPath, payload, cfg); err != nil && logger != nil {
 		logger.Printf("AVISO: não foi possível salvar o relatório local dos checks: %v", err)
@@ -117,6 +119,15 @@ func RunOnce(ctx context.Context, configPath string, col *collector.Collector, f
 		var resyncs int
 		for {
 			policy, err = client.Ingest(ctx, cfg, item.Payload)
+			if errors.Is(err, transport.ErrAlreadyApplied) {
+				// Reenvio idempotente aceito: a telemetria já está no servidor.
+				if saveErr := config.Save(configPath, cfg); saveErr != nil {
+					return nil, saveErr
+				}
+				policy = nil
+				err = nil
+				break
+			}
 			if !errors.Is(err, transport.ErrSeqResync) {
 				break
 			}
@@ -158,6 +169,13 @@ func RunOnce(ctx context.Context, configPath string, col *collector.Collector, f
 			cfg.AllowLocalSNMP = false
 			pluginReconcileResults := applyRemotePluginPolicy(cfg, policy.Config.RemotePlugins, cfg.ManagedPluginsDir)
 			cfg.ServerRESTAPIChecks = policy.Config.RESTAPIChecks
+			if applySCAPolicy(cfg, policy.Config.SCA) && logger != nil {
+				if cfg.SCA != nil {
+					logger.Printf("política SCA aplicada: perfil=%s regras=%d frequência=%s", cfg.SCA.Profile, len(cfg.SCA.Rules), scaInterval(cfg.SCA))
+				} else {
+					logger.Printf("SCA desligado pela política do servidor")
+				}
+			}
 			if logger != nil {
 				logger.Printf("política SNMP aplicada: habilitado=%t, alvos_centrais=%d", cfg.SNMPEnabled, len(cfg.ServerSNMPTargets))
 			}

@@ -17,7 +17,7 @@ import (
 	agentcrypto "synapse-agent/internal/crypto"
 )
 
-const AgentVersion = "1.2.4"
+const AgentVersion = "1.4.1"
 
 // AllowedIntervals defines the installation-selectable push intervals in seconds:
 // 1m (default), 2m, 3m, 5m.
@@ -133,8 +133,17 @@ type Config struct {
 	DisabledPluginNames []string           `json:"disabled_plugin_names,omitempty"`
 	ServerRESTAPIChecks []RESTAPICheckSpec `json:"-"`
 	ServerRESTSealedB64 string             `json:"server_rest_api_sealed_b64,omitempty"`
-	Revoked             bool               `json:"revoked,omitempty"`
-	RevokedReason       string             `json:"revoked_reason,omitempty"`
+	// Security Configuration Assessment (SCA): política selada em disco, última
+	// execução (enviada na telemetria em "sca") e próximo horário agendado (epoch).
+	SCA           *SCAPolicy     `json:"-"`
+	SCASealedB64  string         `json:"sca_sealed_b64,omitempty"`
+	SCALastRun    *SCARun        `json:"sca_last_run,omitempty"`
+	VulnLastRun   *VulnInventory `json:"vuln_last_run,omitempty"`
+	VulnNextRunAt int64          `json:"vuln_next_run_at,omitempty"`
+	VulnHash      string         `json:"vuln_hash,omitempty"`
+	SCANextRunAt  int64          `json:"sca_next_run_at,omitempty"`
+	Revoked       bool           `json:"revoked,omitempty"`
+	RevokedReason string         `json:"revoked_reason,omitempty"`
 }
 
 // DefaultConfigPath returns the standard OS-specific configuration file path.
@@ -330,6 +339,14 @@ func Load(path string) (*Config, error) {
 				}
 			}
 		}
+		if cfg.SCASealedB64 != "" {
+			if plain, err := agentcrypto.OpenLocalData(sessKey, cfg.AgentUUID, "sca_policy", cfg.SCASealedB64); err == nil {
+				var policy SCAPolicy
+				if json.Unmarshal(plain, &policy) == nil && len(policy.Rules) > 0 {
+					cfg.SCA = &policy
+				}
+			}
+		}
 		if cfg.ServerRESTSealedB64 != "" {
 			if plain, err := agentcrypto.OpenLocalData(sessKey, cfg.AgentUUID, "server_rest_api_checks", cfg.ServerRESTSealedB64); err == nil {
 				var checks []RESTAPICheckSpec
@@ -362,6 +379,7 @@ func Save(path string, cfg *Config) error {
 	}
 	// Persist SNMP credentials encrypted at rest whenever the agent is enrolled with a session key.
 	toDisk := *cfg
+	toDisk.SCA = nil
 	if sessKey, err := base64.StdEncoding.DecodeString(strings.TrimSpace(cfg.SessionKeyB64)); err == nil && len(sessKey) == 32 && cfg.AgentUUID != "" {
 		if len(cfg.ServerSNMPTargets) > 0 {
 			plain, err := json.Marshal(cfg.ServerSNMPTargets)
@@ -405,6 +423,19 @@ func Save(path string, cfg *Config) error {
 			toDisk.ServerRESTSealedB64 = sealed
 		} else {
 			toDisk.ServerRESTSealedB64 = ""
+		}
+		if cfg.SCA != nil && len(cfg.SCA.Rules) > 0 {
+			plain, err := json.Marshal(cfg.SCA)
+			if err != nil {
+				return err
+			}
+			sealed, err := localDataSealer(sessKey, cfg.AgentUUID, "sca_policy", plain)
+			if err != nil {
+				return fmt.Errorf("falha ao cifrar a política SCA: %w", err)
+			}
+			toDisk.SCASealedB64 = sealed
+		} else {
+			toDisk.SCASealedB64 = ""
 		}
 	} else if len(cfg.ServerRESTAPIChecks) > 0 {
 		return errors.New("não é possível persistir credenciais de checks remotos sem a chave de sessão do agente")
