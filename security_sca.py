@@ -319,6 +319,82 @@ def ensure_sca_schema(tconn: Any) -> None:
     tconn.execute(
         "CREATE INDEX IF NOT EXISTS idx_sca_exceptions_machine ON app.sca_exceptions(machine_id, status)"
     )
+    ensure_sca_host_settings(tconn)
+
+
+_HOST_SETTINGS_READY: set[tuple[str, str, str]] = set()
+
+
+def _conn_key(conn: Any) -> tuple[str, str, str]:
+    info = getattr(conn, "info", None)
+    return (str(getattr(info, "dbname", "") or ""), str(getattr(info, "host", "") or ""), str(getattr(info, "port", "") or ""))
+
+
+def ensure_sca_host_settings(conn: Any) -> None:
+    """Tabela app.sca_host_settings (flag por host). Idempotente e com cache por conexão."""
+    key = _conn_key(conn)
+    if key != ("", "", "") and key in _HOST_SETTINGS_READY:
+        return
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS app.sca_host_settings (
+            machine_id INTEGER PRIMARY KEY,
+            exclude_overall INTEGER NOT NULL DEFAULT 0 CHECK(exclude_overall IN (0,1)),
+            updated_by TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL DEFAULT ''
+        )
+        """
+    )
+    if key != ("", "", ""):
+        _HOST_SETTINGS_READY.add(key)
+
+
+def host_excludes_sca_overall(conn: Any, machine_id: Any) -> bool:
+    """True quando o administrador marcou 'Não considerar resultados SCA na saúde do host'.
+
+    Nunca levanta: qualquer erro (tabela ausente, sem acesso) conta como desligado.
+    """
+    try:
+        mid = int(machine_id)
+    except (TypeError, ValueError):
+        return False
+    try:
+        row = conn.execute(
+            "SELECT exclude_overall FROM app.sca_host_settings WHERE machine_id=%s", (mid,)
+        ).fetchone()
+    except Exception:  # noqa: BLE001 - tabela ainda não criada: comportamento padrão (conta)
+        return False
+    if not row:
+        return False
+    return bool(row["exclude_overall"] if hasattr(row, "keys") else row[0])
+
+
+def host_exclude_sca_overall_map(conn: Any, machine_ids: list[int]) -> dict[int, bool]:
+    """Flag por máquina (uma consulta). Vazio quando a tabela não existe."""
+    ids = [int(mid) for mid in machine_ids if mid is not None][:5000]
+    if not ids:
+        return {}
+    try:
+        rows = conn.execute(
+            "SELECT machine_id, exclude_overall FROM app.sca_host_settings WHERE machine_id IN ("
+            + ",".join("%s" for _ in ids) + ") AND exclude_overall=1",
+            ids,
+        ).fetchall()
+    except Exception:  # noqa: BLE001
+        return {}
+    return {int(r["machine_id"]): True for r in rows}
+
+
+def set_host_exclude_sca_overall(conn: Any, machine_id: Any, exclude: bool, *, actor: str = "", now: str = "") -> None:
+    """Grava (upsert) a flag do host. Não apaga a linha ao desmarcar (mantém o histórico de quem alterou)."""
+    mid = int(machine_id)
+    ensure_sca_host_settings(conn)
+    conn.execute(
+        """INSERT INTO app.sca_host_settings(machine_id, exclude_overall, updated_by, updated_at)
+           VALUES(%s,%s,%s,%s) ON CONFLICT(machine_id) DO UPDATE SET
+           exclude_overall=excluded.exclude_overall, updated_by=excluded.updated_by, updated_at=excluded.updated_at""",
+        (mid, 1 if exclude else 0, _clean(actor, 120), str(now or "")),
+    )
 
 
 # --------------------------------------------------------------------------- política

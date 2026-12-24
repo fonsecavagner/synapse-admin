@@ -71,6 +71,7 @@ from telemetry import (
     get_client_dashboard_edit_lock,
     load_client_dashboard_draft,
     release_client_dashboard_edit_lock,
+    recompute_latest_overall_status,
     save_client_dashboard_draft,
     acknowledge_security_alert_event,
     cancel_agent_update_request,
@@ -6466,6 +6467,12 @@ def render_monitoring_page(
                 discovered_disks = latest_payload.get("disks") or []
                 with db_ctx() as conn:
                     effective_snmp_all = resolve_effective_collector_snmp_targets(conn, fernet, mid) if item["snmp_enabled"] else []
+                    try:
+                        import security_sca as _sca_host
+                        sca_excluded_curr = _sca_host.host_excludes_sca_overall(conn, mid)
+                    except Exception:  # noqa: BLE001 - nunca impede a configuração do agente
+                        _sca_host = None
+                        sca_excluded_curr = False
                     assigned_plugin_rows = conn.execute(
                         """SELECT p.id, p.name, p.enabled FROM agent_plugins p
                            JOIN machine_agent_plugins mp ON mp.plugin_id=p.id
@@ -6556,6 +6563,14 @@ def render_monitoring_page(
 
                         with st.expander("Habilitar ou desabilitar itens", expanded=False):
                             st.caption("As opções abaixo controlam os alertas e os itens incluídos na política desta máquina.")
+                            sca_excl_ed = st.checkbox(
+                                "Não considerar resultados SCA na saúde do host",
+                                value=bool(sca_excluded_curr),
+                                key=f"sca_host_excl_{mid}",
+                                help="A Avaliação de Segurança (SCA) continua rodando e monitorando esta máquina, mas os itens "
+                                     "SCA/CVE não elevam o estado geral do host (OK/WARN/CRIT) nos painéis, relatórios e "
+                                     "histórico. Alertas, notificações e chamados continuam iguais.",
+                            )
                             mc_cols = st.columns(7)
                             m_cpu = mc_cols[0].checkbox("CPU", value=rules_curr["metrics"]["cpu"], key=f"rm_cpu_{mid}")
                             m_ram = mc_cols[1].checkbox("RAM", value=rules_curr["metrics"]["ram"], key=f"rm_ram_{mid}")
@@ -6670,6 +6685,20 @@ def render_monitoring_page(
                                     fernet=fernet,
                                     monitoring_rules=updated_rules,
                                 )
+                            sca_flag_changed = bool(sca_excl_ed) != bool(sca_excluded_curr)
+                            if sca_flag_changed and _sca_host is not None:
+                                with db_ctx() as conn:
+                                    _sca_host.set_host_exclude_sca_overall(
+                                        conn, mid, bool(sca_excl_ed),
+                                        actor=str(user.get("username") or ""), now=server_now().isoformat(),
+                                    )
+                                audit_event("UPDATE_SCA_HOST_HEALTH_FLAG", "machine", mid, {"exclude_sca_overall": bool(sca_excl_ed)})
+                                if sca_excl_ed:
+                                    try:
+                                        with open_telemetry_db(db_path) as tconn:
+                                            recompute_latest_overall_status(tconn, dict(item))
+                                    except Exception:  # noqa: BLE001 - próximo resultado SCA já usa a nova regra
+                                        pass
                             audit_event("UPDATE_AGENT_POLICY", "machine", mid, {"interval_seconds": int(interval_ed), "snmp_enabled": bool(snmp_en_ed), "service_rules": len(new_svc_rules)})
                             st.success("Política e regras atualizadas (enviadas cifradas ao agente no próximo ciclo).")
                             st.rerun()

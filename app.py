@@ -1142,6 +1142,12 @@ def _initialize_db_schema():
                 UNIQUE(machine_id, rule_id, value_key, source)
             );
             CREATE INDEX IF NOT EXISTS idx_sca_exceptions_machine ON sca_exceptions(machine_id, status);
+            CREATE TABLE IF NOT EXISTS sca_host_settings (
+                machine_id INTEGER PRIMARY KEY REFERENCES machines(id) ON DELETE CASCADE,
+                exclude_overall INTEGER NOT NULL DEFAULT 0 CHECK(exclude_overall IN (0,1)),
+                updated_by TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL DEFAULT ''
+            );
             CREATE TABLE IF NOT EXISTS sca_catalog_profiles (
                 profile TEXT NOT NULL,
                 version INTEGER NOT NULL,
@@ -3709,6 +3715,7 @@ if not _SCA_CATALOG_BOOTSTRAPPED:
         import sca_catalog_store as _sca_catalog_store
         import security_sca as _security_sca_boot
         with db() as _sca_conn:
+            _security_sca_boot.ensure_sca_host_settings(_sca_conn)
             _sca_boot_settings = _security_sca_boot.load_sca_settings(_sca_conn, get_fernet())
             _sca_catalog_store.sync_builtin_profiles(
                 _sca_conn, auto_approve=bool(_sca_boot_settings.get("auto_approve_builtin")))

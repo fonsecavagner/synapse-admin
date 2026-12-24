@@ -256,7 +256,11 @@ def _render_general_tab(st, *, db_ctx, db_path, get_fernet, settings, audit_even
             c6, c7, c8, c9 = st.columns(4)
             os_linux = c6.checkbox("Avaliar máquinas Linux", value=bool(settings["os_enabled"]["linux"]), key="sca_cfg_linux")
             os_windows = c7.checkbox("Avaliar máquinas Windows", value=bool(settings["os_enabled"]["windows"]), key="sca_cfg_windows")
-            elevate = c8.checkbox("Falhas elevam o estado da máquina", value=bool(settings["elevate_overall"]), key="sca_cfg_elevate")
+            elevate = c8.checkbox(
+                "Falhas elevam o estado da máquina", value=bool(settings["elevate_overall"]), key="sca_cfg_elevate",
+                help="Vale para todas as máquinas. Cada host pode ser excluído individualmente no painel do agente "
+                     "('Não considerar resultados SCA na saúde do host').",
+            )
             notify = c9.checkbox("Notificar e abrir chamados", value=bool(settings["notify"]), key="sca_cfg_notify")
             c10, _c11 = st.columns([1, 3])
             stale = c10.number_input("Resultado desatualizado após (horas)", min_value=6, max_value=168, value=int(settings["stale_hours"]), step=6, key="sca_cfg_stale")
@@ -592,10 +596,32 @@ def render_sca_machine_body(
         "somente leitura (o agente não altera configurações) · "
         f"avaliada em {_short_stamp((last or {}).get('evaluated_at'))} (hora do servidor)."
     )
-    try:
-        guidance = sca.sca_rule_guidance(db_ctx)
-    except Exception:  # noqa: BLE001
-        guidance = {}
+    guidance: dict[str, dict[str, str]] = {}
+    host_excluded = False
+    if db_ctx is not None:
+        try:
+            with db_ctx() as _guide_conn:
+                guidance = sca.sca_rule_guidance(_guide_conn)
+                host_excluded = sca.host_excludes_sca_overall(_guide_conn, machine_id)
+        except Exception:  # noqa: BLE001 - sem banco: usa somente os perfis embutidos
+            guidance = {}
+            try:
+                with db_ctx() as _flag_conn:
+                    host_excluded = sca.host_excludes_sca_overall(_flag_conn, machine_id)
+            except Exception:  # noqa: BLE001
+                host_excluded = False
+    if not guidance:
+        try:
+            guidance = sca.sca_rule_guidance(None)
+        except Exception:  # noqa: BLE001
+            guidance = {}
+    if host_excluded:
+        st.info(
+            "Este host está configurado para **não considerar os resultados SCA na saúde do host**. "
+            "Os itens abaixo continuam sendo monitorados (com alertas, notificações e chamados), mas não elevam o "
+            "estado geral da máquina. Altere em Monitoração › Agentes, Chaves e SNMP › painel do agente › "
+            "**Habilitar ou desabilitar itens** › *Não considerar resultados SCA na saúde do host*."
+        )
     failures = [row for row in results if row.get("status") in ("WARN", "CRIT")]
     oks = [row for row in results if row.get("status") == "OK"]
     unknowns = [row for row in results if row.get("status") == "UNKNOWN"]
