@@ -22,6 +22,9 @@ TICKET_QUEUE_CATEGORIES = (
     "Cancelados",
 )
 
+# A fila de chamados abre sempre em "Em aberto" (sem Resolvido/Fechado/Cancelado/arquivados).
+DEFAULT_TICKET_QUEUE_CATEGORY = "Em aberto"
+
 
 def ticket_chart_style(palette: dict[str, str], dark_mode: bool) -> dict[str, Any]:
     """Return transparent Plotly layout colors with readable theme-aware labels."""
@@ -59,7 +62,7 @@ def ticket_queue_predicate(category: str, user_id: int | None = None) -> tuple[s
         "Excluídos": ("t.is_archived=1", []),
         "Cancelados": (f"{active} AND t.status='Cancelado'", []),
     }
-    return predicates.get(str(category or "Todos"), predicates["Todos"])
+    return predicates.get(str(category or DEFAULT_TICKET_QUEUE_CATEGORY), predicates[DEFAULT_TICKET_QUEUE_CATEGORY])
 
 
 def ticket_month_labels(now: datetime, count: int = 12) -> list[tuple[int, int]]:
