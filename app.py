@@ -5002,11 +5002,18 @@ def _render_main_page_content():
         with st.expander("Adicionar campo de chamado", expanded=not custom_fields):
             parent_labels = {"Campo raiz (sem dependência)": None}
             parent_labels.update({f"{row['name']} (#{row['id']})": int(row["id"]) for row in custom_fields})
+            if st.session_state.get("ticket_field_created_notice"):
+                st.success(st.session_state.pop("ticket_field_created_notice"))
+            _field_reset = st.session_state.pop("ticket_field_form_reset", False)
+            if _field_reset or "ticket_field_name_input" not in st.session_state:
+                st.session_state["ticket_field_name_input"] = ""
+            if _field_reset or "ticket_field_order_input" not in st.session_state:
+                st.session_state["ticket_field_order_input"] = int(len(custom_fields))
             with st.form("ticket_custom_field_create"):
-                field_name_input = st.text_input("Nome do campo", max_chars=100, placeholder="Ex.: Tipo de ocorrência")
+                field_name_input = st.text_input("Nome do campo", max_chars=100, placeholder="Ex.: Tipo de ocorrência", key="ticket_field_name_input")
                 parent_field_label = st.selectbox("Campo superior (opcional)", list(parent_labels))
                 field_required_input = st.checkbox("Obrigatório ao abrir chamado", value=False)
-                field_order_input = st.number_input("Ordem", min_value=0, max_value=10000, value=len(custom_fields), step=1)
+                field_order_input = st.number_input("Ordem", min_value=0, max_value=10000, step=1, key="ticket_field_order_input")
                 create_custom_field = st.form_submit_button("Criar campo")
             if create_custom_field:
                 try:
@@ -5014,7 +5021,9 @@ def _render_main_page_content():
                     with db() as conn:
                         conn.execute("INSERT INTO ticket_custom_fields(name,parent_field_id,sort_order,required) VALUES(%s,%s,%s,%s)", (clean_name, parent_labels[parent_field_label], int(field_order_input), bool(field_required_input)))
                     audit_event("CREATE_TICKET_CUSTOM_FIELD", "ticket_custom_field", details={"name": clean_name, "parent_field_id": parent_labels[parent_field_label]})
-                    st.success("Campo criado."); st.rerun(scope="fragment")
+                    st.session_state["ticket_field_form_reset"] = True
+                    st.session_state["ticket_field_created_notice"] = f"Campo “{clean_name}” criado. Cadastre agora as opções em Opções dos campos."
+                    st.rerun(scope="fragment")
                 except ValueError as exc:
                     st.error(str(exc))
         for existing_field in custom_fields:
@@ -5080,11 +5089,20 @@ def _render_main_page_content():
             parent_options = [row for row in custom_options if int(row["field_id"]) == int(selected_field["parent_field_id"])] if selected_field["parent_field_id"] else []
             parent_choice_labels = {"Opção raiz": None}
             parent_choice_labels.update({f"{row['label']} (#{row['id']})": int(row["id"]) for row in parent_options})
+            _option_form = f"ticket_custom_option_create_{selected_field['id']}"
+            _option_reset = st.session_state.pop("ticket_option_form_reset", False)
+            if _option_reset or st.session_state.get("ticket_option_form_owner") != _option_form:
+                st.session_state["ticket_option_form_owner"] = _option_form
+                for _key, _default in (("ticket_option_label_input", ""), ("ticket_option_value_input", ""), ("ticket_option_order_input", 0)):
+                    if _option_reset or _key not in st.session_state:
+                        st.session_state[_key] = _default
+            if st.session_state.get("ticket_option_created_notice"):
+                st.success(st.session_state.pop("ticket_option_created_notice"))
             with st.form(f"ticket_custom_option_create_{selected_field['id']}"):
-                option_label_input = st.text_input("Rótulo da opção", max_chars=200)
-                option_value_input = st.text_input("Valor gravado (opcional)", max_chars=500)
+                option_label_input = st.text_input("Rótulo da opção", max_chars=200, key="ticket_option_label_input")
+                option_value_input = st.text_input("Valor gravado (opcional)", max_chars=500, key="ticket_option_value_input")
                 parent_option_label = st.selectbox("Opção do campo superior", list(parent_choice_labels), disabled=selected_field["parent_field_id"] is None)
-                option_order_input = st.number_input("Ordem da opção", min_value=0, max_value=10000, value=0, step=1)
+                option_order_input = st.number_input("Ordem da opção", min_value=0, max_value=10000, step=1, key="ticket_option_order_input")
                 add_option = st.form_submit_button("Adicionar opção")
             if add_option:
                 try:
@@ -5095,7 +5113,9 @@ def _render_main_page_content():
                     with db() as conn:
                         conn.execute("INSERT INTO ticket_custom_field_options(field_id,label,value,parent_option_id,sort_order) VALUES(%s,%s,%s,%s,%s)", (int(selected_field["id"]), clean_label, option_value_input.strip(), parent_option_id, int(option_order_input)))
                     audit_event("CREATE_TICKET_CUSTOM_OPTION", "ticket_custom_field", selected_field["id"], {"label": clean_label, "parent_option_id": parent_option_id})
-                    st.success("Opção adicionada."); st.rerun(scope="fragment")
+                    st.session_state["ticket_option_form_reset"] = True
+                    st.session_state["ticket_option_created_notice"] = f"Opção “{clean_label}” adicionada a {selected_field['name']}."
+                    st.rerun(scope="fragment")
                 except Exception as exc:
                     st.error(str(exc) if isinstance(exc, ValueError) else "Não foi possível adicionar a opção. Verifique se já existe uma opção com este rótulo no mesmo ramo (mesma opção superior).")
             existing_options = [row for row in custom_options if int(row["field_id"]) == int(selected_field["id"])]
