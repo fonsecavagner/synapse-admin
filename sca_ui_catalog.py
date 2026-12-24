@@ -516,12 +516,25 @@ def render_vuln_machine_body(st, overview: dict[str, Any]) -> None:
     if not results:
         st.success("Nenhuma vulnerabilidade conhecida no inventário atual.")
         return
+    columns: dict[str, Any] = {}
+    try:
+        columns = {
+            "Recomendação da solução": st.column_config.TextColumn("Recomendação da solução", width=340, help="Como corrigir a vulnerabilidade"),
+            "Detalhe": st.column_config.TextColumn("Detalhe", width=240),
+        }
+    except Exception:  # noqa: BLE001
+        columns = {}
     st.dataframe([{
         "Estado": row.get("status"), "Aviso": row.get("vuln_id"), "Pacote": row.get("package"),
         "Versão": row.get("package_version"), "Severidade": row.get("severity"),
         "CVSS": float(row.get("cvss") or 0), "Corrigido em": row.get("fixed_version") or "—",
         "Detalhe": row.get("summary"),
-    } for row in results], width="stretch", hide_index=True)
+        "Recomendação da solução": (
+            f"Atualizar o pacote {row.get('package')} para {row.get('fixed_version')} ou versão superior."
+            if row.get("fixed_version")
+            else f"Sem versão corrigida publicada: aplicar a mitigação indicada pelo fornecedor do {row.get('package')} e restringir o uso/exposição."
+        ),
+    } for row in results], width="stretch", hide_index=True, column_config=columns)
 
 
 # --------------------------------------------------------------------------- painel da máquina (resumo)

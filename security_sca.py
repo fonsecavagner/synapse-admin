@@ -21,6 +21,7 @@ from typing import Any
 
 from sca_catalog import (
     CATEGORY_KEYS,
+    all_profiles,
     category_key,
     load_sca_profile,
     profile_label,
@@ -846,6 +847,75 @@ def _older_than(stamp: str, hours: int) -> str:
 
 
 # --------------------------------------------------------------------------- consultas (UI)
+
+_GUIDANCE_CACHE: dict[str, dict[str, str]] | None = None
+
+
+def _merge_guidance(found: dict[str, dict[str, str]], rules: Any) -> None:
+    for rule in rules or []:
+        if not isinstance(rule, dict):
+            continue
+        rid = valid_rule_id(rule.get("id"))
+        if not rid:
+            continue
+        found[rid] = {
+            "cis": _clean(rule.get("cis") or "", 40),
+            "title": _clean(rule.get("title") or rule.get("description") or "", 200),
+            "remediation": _clean(rule.get("remediation") or "", 500),
+        }
+
+
+def builtin_rule_guidance() -> dict[str, dict[str, str]]:
+    """rule_id → {cis, title, remediation} dos perfis embutidos (cache em memória)."""
+    global _GUIDANCE_CACHE
+    if _GUIDANCE_CACHE is not None:
+        return _GUIDANCE_CACHE
+    found: dict[str, dict[str, str]] = {}
+    try:
+        names = all_profiles()
+    except Exception:  # noqa: BLE001
+        names = []
+    for name in names:
+        try:
+            _merge_guidance(found, load_sca_profile(name).get("rules"))
+        except (ValueError, FileNotFoundError, json.JSONDecodeError):
+            continue
+    _GUIDANCE_CACHE = found
+    return found
+
+
+def sca_rule_guidance(conn: Any | None = None) -> dict[str, dict[str, str]]:
+    """Orientação por regra (CIS, título e remediação). Embutidos + perfis ativos do banco (se conn)."""
+    found = {rid: dict(meta) for rid, meta in builtin_rule_guidance().items()}
+    if conn is not None:
+        try:
+            rows = conn.execute(
+                "SELECT DISTINCT ON (profile) rules_json FROM app.sca_catalog_profiles "
+                "WHERE status='active' ORDER BY profile, version DESC"
+            ).fetchall()
+        except Exception:  # noqa: BLE001 - banco sem catálogo: mantém embutidos
+            rows = []
+        for row in rows:
+            try:
+                _merge_guidance(found, json.loads((row["rules_json"] if hasattr(row, "keys") else row[0]) or "[]"))
+            except (TypeError, ValueError):
+                continue
+    return found
+
+
+def rule_recommendation(guide: dict[str, dict[str, str]], rule_id: Any) -> str:
+    """Texto de 'Recomendação da solução' para uma regra (vazio quando desconhecida)."""
+    meta = guide.get(valid_rule_id(rule_id) or "")
+    if not meta:
+        return ""
+    fix = meta.get("remediation") or ""
+    ref = "CIS " + meta["cis"] if meta.get("cis") else ""
+    if fix:
+        return f"{fix} ({ref})" if ref else fix
+    if meta.get("title"):
+        return f"Corrigir a configuração: {meta['title']}." + (f" ({ref})" if ref else "")
+    return ""
+
 
 def sca_machine_overview(tconn: Any, machine_id: int) -> dict[str, Any]:
     ensure_sca_schema(tconn)

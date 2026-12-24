@@ -530,6 +530,24 @@ def sca_machine_summary(db_path: Any, machine_id: int) -> str:
     return format_sca_summary(overview)
 
 
+def _recommendation_columns(name: str, extra: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Larguras fixas para as tabelas SCA: a recomendação fica visível sem rolagem horizontal."""
+    try:
+        import streamlit as st
+        cfg: dict[str, Any] = {
+            name: st.column_config.TextColumn(name, width=360, help="Como corrigir o item (comandos do benchmark CIS)"),
+            "Detalhe": st.column_config.TextColumn("Detalhe", width=220),
+            "Motivo": st.column_config.TextColumn("Motivo", width=220),
+            "Item monitorado": st.column_config.TextColumn("Item monitorado", width=170),
+            "Item": st.column_config.TextColumn("Item", width=170),
+            "Valores observados": st.column_config.TextColumn("Valores observados", width=170),
+        }
+        cfg.update(extra or {})
+        return cfg
+    except Exception:  # noqa: BLE001
+        return {}
+
+
 def render_sca_machine_body(
     st,
     *,
@@ -574,6 +592,10 @@ def render_sca_machine_body(
         "somente leitura (o agente não altera configurações) · "
         f"avaliada em {_short_stamp((last or {}).get('evaluated_at'))} (hora do servidor)."
     )
+    try:
+        guidance = sca.sca_rule_guidance(db_ctx)
+    except Exception:  # noqa: BLE001
+        guidance = {}
     failures = [row for row in results if row.get("status") in ("WARN", "CRIT")]
     oks = [row for row in results if row.get("status") == "OK"]
     unknowns = [row for row in results if row.get("status") == "UNKNOWN"]
@@ -588,9 +610,11 @@ def render_sca_machine_body(
             table.append({
                 "Estado": row.get("status"), "Regra": row.get("rule_id"),
                 "Item monitorado": row.get("item_name"), "Severidade": row.get("severity"),
-                "Detalhe": row.get("summary"), "Valores observados": "; ".join(str(o) for o in obs)[:200],
+                "Detalhe": row.get("summary"),
+                "Recomendação da solução": sca.rule_recommendation(guidance, row.get("rule_id")) or "—",
+                "Valores observados": "; ".join(str(o) for o in obs)[:200],
             })
-        st.dataframe(table, width="stretch", hide_index=True)
+        st.dataframe(table, width="stretch", hide_index=True, column_config=_recommendation_columns("Recomendação da solução"))
         if can_edit:
             options = {str(row.get("rule_id")): f"{row.get('status')} · {row.get('item_name')}" for row in failures}
             col_sel, col_btn, col_exc = st.columns([3, 1.4, 1.4], vertical_alignment="bottom")
@@ -625,7 +649,11 @@ def render_sca_machine_body(
     if unknowns:
         with st.expander(f"Itens não avaliados ({len(unknowns)})", expanded=False):
             st.caption("Itens não avaliados não são tratados como falha. Ex.: permissão insuficiente para ler um arquivo, ferramenta ausente ou Include/Match não resolvido no sshd.")
-            st.dataframe([{"Regra": r.get("rule_id"), "Item": r.get("item_name"), "Motivo": r.get("summary")} for r in unknowns], width="stretch", hide_index=True)
+            st.dataframe([
+                {"Regra": r.get("rule_id"), "Item": r.get("item_name"), "Motivo": r.get("summary"),
+                 "Recomendação da solução": sca.rule_recommendation(guidance, r.get("rule_id")) or "—"}
+                for r in unknowns
+            ], width="stretch", hide_index=True, column_config=_recommendation_columns("Recomendação da solução"))
     if oks:
         with st.expander(f"Itens em conformidade ({len(oks)})", expanded=False):
             st.dataframe([{"Regra": r.get("rule_id"), "Item": r.get("item_name"), "Detalhe": r.get("summary")} for r in oks], width="stretch", hide_index=True)
