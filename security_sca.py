@@ -617,14 +617,14 @@ def _prune_sca_states(tconn: Any, machine_id: int, keep: list[str]) -> None:
     if keep:
         placeholders = ",".join("%s" for _ in keep)
         tconn.execute(
-            f"DELETE FROM monitoring_service_latest WHERE machine_id=%s AND service_name LIKE 'SCA:%%' "
+            f"DELETE FROM monitoring_service_latest WHERE machine_id=%s AND service_name LIKE %s "
             f"AND service_name NOT IN ({placeholders})",
-            [int(machine_id), *keep],
+            [int(machine_id), "SCA%", *keep],
         )
     else:
         tconn.execute(
-            "DELETE FROM monitoring_service_latest WHERE machine_id=%s AND service_name LIKE 'SCA:%%'",
-            (int(machine_id),),
+            "DELETE FROM monitoring_service_latest WHERE machine_id=%s AND service_name LIKE %s",
+            (int(machine_id), "SCA%"),
         )
 
 
@@ -662,7 +662,7 @@ def process_sca_run(
 ) -> dict[str, Any]:
     """Valida o resultado do agente e devolve estados ``SCA: ...``, alertas e eventos."""
     result: dict[str, Any] = {
-        "states": {}, "alerts": [], "overall": "OK", "security_events": [],
+        "states": {}, "alerts": [], "overall": "OK", "security_events": [], "messages": {},
         "score": None, "pass": 0, "fail": 0, "unknown": 0, "error": "", "enabled": False,
     }
     cfg = normalize_sca_settings(settings)
@@ -677,6 +677,21 @@ def process_sca_run(
     result["enabled"] = True
     result["error"] = run["error"]
     if not run["results"]:
+        return result
+    evaluated_at = run["evaluated_at"] or received_at
+    already_processed = tconn.execute(
+        "SELECT 1 FROM sca_runs WHERE machine_id=%s AND evaluated_at=%s AND policy_hash=%s LIMIT 1",
+        (int(machine_id), evaluated_at, run["policy_hash"]),
+    ).fetchone() if run["evaluated_at"] else None
+    if already_processed:
+        # O agente reenvia o último resultado em toda telemetria. Repetir a avaliação
+        # geraria eventos/transições falsas a cada ciclo; apenas devolve os itens atuais.
+        rows = tconn.execute(
+            "SELECT item_name, status FROM sca_rule_results WHERE machine_id=%s", (int(machine_id),)
+        ).fetchall()
+        states = {str(row["item_name"]): str(row["status"]) for row in rows}
+        result["states"] = states
+        result["overall"] = worst_status(*states.values()) if states else "OK"
         return result
     result["overall"] = "OK"
     rules = _run_rules(tconn, run["profiles"])
@@ -741,11 +756,13 @@ def process_sca_run(
             unknown_n += 1
         else:
             fail_n += 1
+            message = f"{rule['title']}: {summary or 'fora do perfil avaliado'} (remediação: {rule['remediation'][:160]})"
             alerts.append({
                 "level": status,
                 "code": f"sca_{status.lower()}:{item['id']}",
-                "message": f"{rule['title']}: {summary or 'fora do perfil avaliado'} (remediação: {rule['remediation'][:160]})",
+                "message": message,
             })
+            result["messages"][item_name] = message
         states[item_name] = status
         prev = previous_rows.get(item["id"])
         prev_status = str(prev["raw_status"] or "") if prev else ""
@@ -764,7 +781,9 @@ def process_sca_run(
             continue
         failing_now = raw_status in ("WARN", "CRIT") and not covered and not ack_matched
         was_failing = prev_status in ("WARN", "CRIT") and prev is not None and not (prev["acknowledged_by"] and status == "OK" and ack_matched)
-        if failing_now and (not was_failing or prev_status != raw_status or str(prev["summary"] or "") != item["summary"]):
+        # Só mudanças de estado geram evento/notificação: alterações apenas no resumo
+        # (contagens, listas reordenadas) atualizam o resultado sem gerar mensagem.
+        if failing_now and (not was_failing or prev_status != raw_status):
             fingerprint = hashlib.sha256(
                 f"sca|{item['id']}|{raw_status}|{item['summary']}".encode("utf-8")
             ).hexdigest()
@@ -783,6 +802,7 @@ def process_sca_run(
             events.append({
                 "id": int(cur.fetchone()["id"]), "status": status,
                 "summary": f"SCA {rule['cis'] or rule['id']} — {rule['title']}", "fingerprint": fingerprint,
+                "item_name": item_name,
             })
     total = pass_n + fail_n
     result["states"] = states

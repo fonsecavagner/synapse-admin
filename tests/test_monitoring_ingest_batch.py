@@ -58,9 +58,11 @@ def test_newest_sample_prunes_services_missing_from_current_payload():
     sql, params = conn.calls[0]
     assert sql == (
         "DELETE FROM monitoring_service_latest WHERE machine_id=%s "
-        "AND service_name NOT IN (%s,%s)"
+        "AND service_name NOT IN (%s,%s) "
+        "AND service_name NOT LIKE %s AND service_name NOT LIKE %s"
     )
-    assert params == [42, "CPU", "Memória"]
+    # Itens SCA/VULN vêm das avaliações de segurança e não são podados pela telemetria.
+    assert params == [42, "CPU", "Memória", "SCA%", "VULN%"]
 
 
 def test_newest_sample_with_no_services_clears_machine_state():
@@ -69,5 +71,9 @@ def test_newest_sample_with_no_services_clears_machine_state():
     _prune_monitoring_service_statuses(conn, 42, {}, current_is_newer=True)
 
     assert conn.calls == [
-        ("DELETE FROM monitoring_service_latest WHERE machine_id=%s", (42,))
+        (
+            "DELETE FROM monitoring_service_latest WHERE machine_id=%s "
+            "AND service_name NOT LIKE %s AND service_name NOT LIKE %s",
+            (42, "SCA%", "VULN%"),
+        )
     ]

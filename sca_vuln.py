@@ -381,16 +381,16 @@ def _prune_states(tconn: Any, machine_id: int, keep: list[str]) -> None:
     if keep:
         placeholders = ",".join("%s" for _ in keep)
         tconn.execute(
-            f"DELETE FROM monitoring_service_latest WHERE machine_id=%s AND service_name LIKE 'VULN%%' "
+            f"DELETE FROM monitoring_service_latest WHERE machine_id=%s AND service_name LIKE %s "
             f"AND service_name NOT IN ({placeholders})",
-            [int(machine_id), *keep],
+            [int(machine_id), "VULN%", *keep],
         )
         tconn.execute(
             f"DELETE FROM vuln_results WHERE machine_id=%s AND item_name NOT IN ({placeholders})",
             [int(machine_id), *keep],
         )
     else:
-        tconn.execute("DELETE FROM monitoring_service_latest WHERE machine_id=%s AND service_name LIKE 'VULN%%'", (int(machine_id),))
+        tconn.execute("DELETE FROM monitoring_service_latest WHERE machine_id=%s AND service_name LIKE %s", (int(machine_id), "VULN%"))
         tconn.execute("DELETE FROM vuln_results WHERE machine_id=%s", (int(machine_id),))
 
 
@@ -412,7 +412,7 @@ def process_vuln_inventory(
 ) -> dict[str, Any]:
     """Valida o inventário, consulta o OSV e devolve estados ``VULN ...``, alertas e eventos."""
     result: dict[str, Any] = {
-        "states": {}, "alerts": [], "security_events": [], "overall": "OK", "enabled": False,
+        "states": {}, "alerts": [], "security_events": [], "messages": {}, "overall": "OK", "enabled": False,
         "crit": 0, "high": 0, "medium": 0, "low": 0, "vulns": 0, "packages": 0, "error": "",
     }
     ensure_vuln_schema(tconn)
@@ -441,6 +441,17 @@ def process_vuln_inventory(
         return result
     querier = querier or osv_query_batch
     getter = getter or osv_get_vuln
+    collected_at = str(inventory["collected_at"] or "")
+    if collected_at and tconn.execute(
+        "SELECT 1 FROM vuln_runs WHERE machine_id=%s AND collected_at=%s LIMIT 1",
+        (int(machine_id), collected_at),
+    ).fetchone():
+        # O agente reenvia o último inventário em toda telemetria. Já consultado no OSV:
+        # repetir geraria eventos falsos e consultas externas a cada ciclo.
+        states = vuln_previous_states(tconn, machine_id, now=received_at)
+        result["states"] = states
+        result["overall"] = states.get(SUMMARY_ITEM, "OK")
+        return result
     found, query_error = _lookup_findings(conn, ecosystem, inventory["packages"], received_at, querier)
     result["error"] = query_error
     hits: list[dict[str, Any]] = []
@@ -488,7 +499,8 @@ def process_vuln_inventory(
             )
         if not notify:
             continue
-        changed = prev is None or prev.get("summary") != summary or prev.get("status") != status
+        # Somente transição de estado gera evento/notificação; mudança de texto não.
+        changed = prev is None or str(prev.get("status") or "") != status
         if changed:
             fingerprint = hashlib.sha256(f"vuln|{machine_id}|{hit['id']}|{hit['package']}".encode("utf-8")).hexdigest()
             cur = tconn.execute(
@@ -504,8 +516,10 @@ def process_vuln_inventory(
             result["security_events"].append({
                 "id": int(row["id"]), "status": status, "summary": f"VULN {label} — {hit['package']}",
                 "fingerprint": fingerprint,
+                "item_name": item_name,
             })
             result["alerts"].append({"level": status, "code": f"sca_vuln_{status.lower()}:{label}", "message": summary})
+        result["messages"][item_name] = summary
     crit_or_high = counts["critical"] + counts["high"]
     overall = "CRIT" if crit_or_high else ("WARN" if (counts["medium"] + counts["low"]) else "OK")
     summary_status = overall
@@ -544,7 +558,7 @@ def process_vuln_inventory(
 # --------------------------------------------------------------------------- consultas (UI)
 
 
-def vuln_previous_states(tconn: Any, machine_id: int) -> dict[str, str]:
+def vuln_previous_states(tconn: Any, machine_id: int, *, now: str = "") -> dict[str, str]:
     ensure_vuln_schema(tconn)
     rows = tconn.execute(
         "SELECT item_name, status FROM vuln_results WHERE machine_id=%s ORDER BY status DESC, item_name",
@@ -553,6 +567,13 @@ def vuln_previous_states(tconn: Any, machine_id: int) -> dict[str, str]:
     states = {str(row["item_name"]): str(row["status"]) for row in rows}
     if states:
         states[SUMMARY_ITEM] = "CRIT" if any(s == "CRIT" for s in states.values()) else "WARN"
+    if now and states:
+        for name, status in states.items():
+            tconn.execute(
+                "INSERT INTO monitoring_service_latest(machine_id,service_name,status,updated_at) VALUES(%s,%s,%s,%s) "
+                "ON CONFLICT(machine_id,service_name) DO UPDATE SET status=excluded.status, updated_at=excluded.updated_at",
+                (int(machine_id), name, status, now),
+            )
     return states
 
 

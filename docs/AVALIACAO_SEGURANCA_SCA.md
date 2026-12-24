@@ -183,6 +183,23 @@ Cada item SCA e cada CVE é um item monitorado comum. Por isso, tudo o que já f
 * regras com "Pode abrir/fechar chamados" abrem o chamado na transição para WARN/CRIT e o fecham quando o item volta a OK;
 * cada transição para falha grava um evento em **Segurança** (Detalhes da Máquina); o mesmo CVE não gera evento repetido enquanto continuar.
 
+### Volume de notificações (agrupamento e reenvio)
+
+O agente reenvia o último resultado do SCA e do inventário de CVE em **toda** telemetria (a cada 60 s), para que o servidor sempre tenha o estado atual mesmo após uma reconexão. O servidor trata isso de forma idempotente:
+
+1. **Cada avaliação é processada uma única vez.** A execução é identificada por `evaluated_at` + `policy_hash` (SCA) ou `collected_at` (inventário). Reenvios apenas devolvem os itens já calculados: não gravam nova execução, não consultam a OSV de novo e não geram transição.
+2. **Os itens `SCA …` e `VULN …` não são removidos pela telemetria comum.** A poda de serviços que sumiram do payload do agente ignora esses itens; eles só são removidos pelas próprias avaliações (regra desligada ou fora do perfil). Sem isso, cada ciclo via o item "sumir" e "voltar", disparando uma notificação por item a cada minuto.
+3. **Notificação só em mudança de estado.** Só transições reais (OK → WARN/CRIT, WARN ↔ CRIT, WARN/CRIT → OK) notificam. Mudanças apenas no texto do resultado (contagens, listas reordenadas, versão corrigida) atualizam a tela sem gerar evento nem mensagem.
+4. **Uma mensagem por item, com a regra daquele item.** O evento de segurança de um item SCA/CVE é entregue como a transição daquele item monitorado — nunca como uma mensagem extra "Evento #N" — e passa pelas mesmas regras: escopo por item, cliente, host, tag ou expressão regular, agrupamento **imediato**, **por quantidade**, **por janela de tempo** ou **quantidade + tempo**, supressão por janela de manutenção, cooldown e "Pode abrir/fechar chamados".
+
+Para máquinas com muitos desvios, crie uma regra por item monitorado (ex.: escopo *item*, item `service|SCA …`) com agrupamento por janela (ex.: 10 minutos) para receber apenas a última mensagem de cada item quando o estado não mudar nesse período.
+
+**Mensagens antigas enviadas em excesso.** Um bot do Telegram não consegue ler o histórico do chat; ele só apaga as **próprias** mensagens enviadas nas últimas 48 horas. Para limpar:
+
+1. atualize o servidor e aguarde um ciclo de telemetria de cada agente;
+2. em **Monitoração › Notificações › Fila de notificações** (administrador), use **Limpar todas as notificações pendentes (apenas administrador)** para descartar o que ficou acumulado na fila agrupada; **Limpar notificações repetidas** mantém só a mais recente de cada tipo;
+3. no Telegram, no desktop ou no Telegram Web, selecione as mensagens antigas do bot e use **Excluir** (disponível para as mensagens com menos de 48 h); ou desative temporariamente o bot, limpe e reative.
+
 ## Onde ver os resultados
 
 | Tela | Conteúdo |
