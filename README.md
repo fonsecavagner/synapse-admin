@@ -112,6 +112,7 @@ Instalação do agente, plataformas e resolução de problemas: [INSTALACAO_AGEN
 - [Instalação dos agentes](docs/INSTALACAO_AGENTES.md) (comandos e flags: seção "Comandos do agente" do manual)
 - [Agente offline no painel: diagnóstico](docs/AGENTE_OFFLINE_E_DIAGNOSTICO.md)
 - [Política pendente no agente](docs/CHECK_POLICY_PENDING.md)
+- [Regras de classificação automática de chamados por e-mail](docs/REGRAS_CLASSIFICACAO_CHAMADOS.md)
 - [Segurança do servidor contra ataques web, DDoS, invasão, roubo de dados e fileless, com teste de carga e hardware](docs/SEGURANCA_SERVIDOR_ANTIATAQUES.md)
 - [Segurança e triagem de scripts](docs/SEGURANCA_TRIAGEM_SCRIPTS.md)
 
