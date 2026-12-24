@@ -403,12 +403,90 @@ def _has_external_alert_transition(result: dict) -> bool:
     )
 
 
+def _external_alert_plan(result: dict[str, Any]) -> list[dict[str, Any]]:
+    """Traduz as transições de UM ciclo de telemetria em entregas de notificação.
+
+    Eventos de segurança originados das avaliações SCA/VULN carregam ``item_name``
+    (ex.: ``SCA [perfil]: ...`` ou ``VULN ...``) e são entregues como a transição daquele
+    item monitorado, seguindo as mesmas regras de notificação e agrupamento dos
+    demais itens. Quando o item já tem transição neste ciclo, o evento não gera
+    uma segunda mensagem. Somente eventos sem item (Logs de Segurança do SO)
+    mantêm o formato próprio por evento.
+    """
+    plan: list[dict[str, Any]] = []
+    if result.get("previous_status") != result.get("overall_status"):
+        plan.append({
+            "kind": "machine", "target_kind": "machine", "target_name": "",
+            "previous_status": str(result.get("previous_status") or ""),
+            "new_status": str(result.get("overall_status") or ""),
+            "alerts": result.get("alerts") or [], "summary": result.get("summary") or {},
+        })
+    for st_change in result.get("snmp_transitions") or []:
+        s_alerts = (
+            [{"severity": st_change["new_status"], "message": st_change["error"] or f"Status SNMP alterado para {st_change['new_status']}."}]
+            if st_change["new_status"] != "OK"
+            else []
+        )
+        plan.append({
+            "kind": "snmp", "target_kind": "snmp",
+            "target_name": f"{st_change['target_name']} ({st_change['target_host']})",
+            "previous_status": str(st_change.get("previous_status") or ""),
+            "new_status": str(st_change["new_status"]), "alerts": s_alerts,
+            "snmp_target_name": str(st_change.get("target_name") or ""),
+            "notification_host_id": int(st_change.get("target_machine_id") or result["machine_id"]),
+        })
+    transitioned_items: set[str] = set()
+    for svc_change in result.get("service_transitions") or []:
+        status = str(svc_change.get("new_status") or "UNKNOWN")
+        service_name = str(svc_change.get("service_name") or "")
+        transitioned_items.add(service_name)
+        svc_alerts = ([{
+            "severity": status,
+            "level": status,
+            "message": str(svc_change.get("message") or f"Estado do serviço alterado para {status}."),
+            "code": f"service_transition:{service_name}",
+        }] if status != "OK" else [])
+        plan.append({
+            "kind": "service", "target_kind": "service", "target_name": service_name or "Serviço",
+            "service_name": service_name, "previous_status": str(svc_change.get("previous_status") or ""),
+            "new_status": status, "alerts": svc_alerts,
+        })
+    for sec_event in result.get("security_events") or []:
+        sec_status = str(sec_event.get("status") or "WARN").upper()
+        if sec_status not in ("WARN", "CRIT"):
+            continue
+        event_id = int(sec_event.get("id") or 0)
+        item_name = str(sec_event.get("item_name") or "")
+        if item_name:
+            if item_name in transitioned_items:
+                continue  # já entregue como transição do item (mesmas regras/agrupamento)
+            plan.append({
+                "kind": "service", "target_kind": "service", "target_name": item_name,
+                "service_name": item_name, "previous_status": "",
+                "new_status": sec_status, "alerts": [{
+                    "code": f"security_event:{event_id}",
+                    "severity": sec_status,
+                    "message": str(sec_event.get("summary") or "Novo evento de segurança reportado."),
+                }],
+            })
+            continue
+        plan.append({
+            "kind": "security", "target_kind": "security",
+            "target_name": f"· Logs de Segurança · Evento #{event_id}",
+            "previous_status": "OK", "new_status": sec_status, "alerts": [{
+                "code": f"security_event:{event_id}",
+                "severity": sec_status,
+                "message": str(sec_event.get("summary") or "Novo evento de segurança reportado."),
+            }],
+        })
+    return plan
+
+
 def _dispatch_external_alerts_async(database_path: str, fernet: Fernet, result: dict) -> None:
-    has_machine_change = result.get("previous_status") != result.get("overall_status")
-    snmp_changes = result.get("snmp_transitions") or []
-    service_changes = result.get("service_transitions") or []
-    security_events = result.get("security_events") or []
     if not _has_external_alert_transition(result):
+        return
+    plan = _external_alert_plan(result)
+    if not plan:
         return
     if not _alert_worker_slots.acquire(blocking=False):
         logging.getLogger("synapse_agent_api").warning(
@@ -479,73 +557,19 @@ def _dispatch_external_alerts_async(database_path: str, fernet: Fernet, result: 
                             pass
                     return outcome
 
-                if has_machine_change:
+                for entry in plan:
+                    delivery = dict(entry)
+                    kind = str(delivery.pop("kind"))
+                    if kind == "machine":
+                        delivery["target_name"] = str(row["machine_name"])
+                    elif kind == "security":
+                        # target_name do plano já começa com "· Logs de Segurança ..."
+                        delivery["target_name"] = f"{row['machine_name']} {delivery['target_name']}"
                     dispatch_and_link(
                         machine_id=int(result["machine_id"]),
                         client_id=int(result["client_id"]),
                         client_label=str(row["client_label"]),
-                        target_name=str(row["machine_name"]),
-                        previous_status=str(result.get("previous_status") or ""),
-                        new_status=str(result["overall_status"]),
-                        alerts=result.get("alerts") or [],
-                        summary=result.get("summary") or {},
-                        target_kind="machine",
-                    )
-                for st_change in snmp_changes:
-                    s_alerts = (
-                        [{"severity": st_change["new_status"], "message": st_change["error"] or f"Status SNMP alterado para {st_change['new_status']}."}]
-                        if st_change["new_status"] != "OK"
-                        else []
-                    )
-                    dispatch_and_link(
-                        machine_id=int(result["machine_id"]),
-                        client_id=int(result["client_id"]),
-                        client_label=str(row["client_label"]),
-                        target_name=f"{st_change['target_name']} ({st_change['target_host']})",
-                        previous_status=str(st_change.get("previous_status") or ""),
-                        new_status=str(st_change["new_status"]),
-                        alerts=s_alerts,
-                        target_kind="snmp",
-                        snmp_target_name=str(st_change.get("target_name") or ""),
-                        notification_host_id=int(st_change.get("target_machine_id") or result["machine_id"]),
-                    )
-                for svc_change in service_changes:
-                    status = str(svc_change.get("new_status") or "UNKNOWN")
-                    svc_alerts = ([{
-                        "severity": status,
-                        "level": status,
-                        "message": str(svc_change.get("message") or f"Estado do serviço alterado para {status}."),
-                        "code": f"service_transition:{svc_change.get('service_name', '')}",
-                    }] if status != "OK" else [])
-                    dispatch_and_link(
-                        machine_id=int(result["machine_id"]),
-                        client_id=int(result["client_id"]),
-                        client_label=str(row["client_label"]),
-                        target_name=str(svc_change.get("service_name") or "Serviço"),
-                        previous_status=str(svc_change.get("previous_status") or ""),
-                        new_status=status,
-                        alerts=svc_alerts,
-                        target_kind="service",
-                        service_name=str(svc_change.get("service_name") or ""),
-                    )
-                for sec_event in security_events:
-                    sec_status = str(sec_event.get("status") or "WARN").upper()
-                    if sec_status not in ("WARN", "CRIT"):
-                        continue
-                    event_id = int(sec_event.get("id") or 0)
-                    dispatch_and_link(
-                        machine_id=int(result["machine_id"]),
-                        client_id=int(result["client_id"]),
-                        client_label=str(row["client_label"]),
-                        target_name=f"{row['machine_name']} · Logs de Segurança · Evento #{event_id}",
-                        previous_status="OK",
-                        new_status=sec_status,
-                        alerts=[{
-                            "code": f"security_event:{event_id}",
-                            "severity": sec_status,
-                            "message": str(sec_event.get("summary") or "Novo evento de segurança reportado."),
-                        }],
-                        target_kind="security",
+                        **delivery,
                     )
                 flush_pending_monitoring_notifications(conn, tconn, fernet)
                 tconn.commit()

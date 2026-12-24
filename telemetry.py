@@ -250,20 +250,42 @@ def _load_monitoring_service_statuses(conn: Any, machine_id: int) -> dict[str, s
     return {str(row["service_name"]): str(row["status"]) for row in rows}
 
 
+# Itens geridos pelas avaliações de segurança (SCA CIS e inventário de CVE).
+# A poda por telemetria os ignora; a remoção é feita só pelos próprios módulos.
+_SECURITY_SCAN_SERVICE_FILTER = "service_name NOT LIKE %s AND service_name NOT LIKE %s"
+_SECURITY_SCAN_SERVICE_ARGS = ("SCA%", "VULN%")
+
+
+def _is_security_scan_service(service_name: Any) -> bool:
+    name = str(service_name or "")
+    return name.startswith("SCA") or name.startswith("VULN")
+
+
 def _prune_monitoring_service_statuses(
     conn: Any, machine_id: int, service_states: dict[str, str], *, current_is_newer: bool
 ) -> None:
-    """Remove missing services only when this sample is the newest for its host."""
+    """Remove missing services only when this sample is the newest for its host.
+
+    Os itens ``SCA: ...`` / ``SCA [perfil]: ...`` e ``VULN ...`` são mantidos: eles vêm de avaliações que
+    rodam uma vez ao dia (ou a cada janela configurada) e são repostos depois desta
+    poda. Apagá-los aqui fazia cada ciclo gerar uma "transição" vazia → WARN/CRIT
+    e uma notificação repetida por item a cada telemetria.
+    """
     if not current_is_newer:
         return
+    keep_security_scan = " AND " + _SECURITY_SCAN_SERVICE_FILTER
     if not service_states:
-        conn.execute("DELETE FROM monitoring_service_latest WHERE machine_id=%s", (machine_id,))
+        conn.execute(
+            f"DELETE FROM monitoring_service_latest WHERE machine_id=%s{keep_security_scan}",
+            (machine_id, *_SECURITY_SCAN_SERVICE_ARGS),
+        )
         return
     names = list(service_states)
     placeholders = ",".join("%s" for _ in names)
     conn.execute(
-        f"DELETE FROM monitoring_service_latest WHERE machine_id=%s AND service_name NOT IN ({placeholders})",
-        [machine_id, *names],
+        f"DELETE FROM monitoring_service_latest WHERE machine_id=%s AND service_name NOT IN ({placeholders})"
+        f"{keep_security_scan}",
+        [machine_id, *names, *_SECURITY_SCAN_SERVICE_ARGS],
     )
 
 
@@ -3467,7 +3489,7 @@ def ingest_encrypted_telemetry(
                 alerts.extend(sca_result["alerts"])
                 if sca_settings.get("elevate_overall"):
                     overall_status = _sca.worst_status(overall_status, str(sca_result.get("overall") or "OK"))
-        elif current_is_newer:
+        elif current_is_newer and sca_settings.get("enabled"):
             # Sem resultado SCA nesta telemetria: mantém os itens SCA já avaliados.
             restored, stale_warning = _sca.sca_previous_states(
                 telemetry_conn, machine_id, received_at, stale_hours=int(sca_settings["stale_hours"])
@@ -3478,6 +3500,10 @@ def ingest_encrypted_telemetry(
                 alerts.append({"level": "WARN", "code": "sca_stale", "message": stale_warning})
                 if sca_settings.get("elevate_overall"):
                     overall_status = _sca.worst_status(overall_status, "WARN")
+        elif current_is_newer:
+            # SCA desligado: remove os itens SCA desta máquina também sem payload.
+            _sca._prune_sca_states(telemetry_conn, machine_id, [])
+            telemetry_conn.execute("DELETE FROM sca_rule_results WHERE machine_id=%s", (int(machine_id),))
     except Exception:  # noqa: BLE001 - SCA nunca deve impedir a ingestão de telemetria
         logging.getLogger("synapse_sca").exception("sca_processing_failed")
     vuln_result: dict[str, Any] = {"states": {}, "alerts": [], "security_events": [], "overall": "OK"}
@@ -3498,7 +3524,7 @@ def ingest_encrypted_telemetry(
                 if sca_settings.get("elevate_overall"):
                     overall_status = _sca_mod.worst_status(overall_status, str(vuln_result.get("overall") or "OK"))
         elif current_is_newer and sca_settings.get("vuln_enabled"):
-            restored = _vuln.vuln_previous_states(telemetry_conn, machine_id)
+            restored = _vuln.vuln_previous_states(telemetry_conn, machine_id, now=received_at)
             service_states.update(restored)
         elif current_is_newer:
             _vuln.prune_machine(telemetry_conn, machine_id)
@@ -3508,6 +3534,12 @@ def ingest_encrypted_telemetry(
         _load_monitoring_service_statuses(telemetry_conn, machine_id)
         if service_states and current_is_newer else {}
     )
+    # Mensagem explicativa por item SCA/VULN (códigos de alerta não carregam o nome do item).
+    item_messages: dict[str, str] = {}
+    for scan_result in (sca_result, vuln_result):
+        for item_name, message in (scan_result.get("messages") or {}).items():
+            if message:
+                item_messages[str(item_name)] = str(message)
     for service_name, service_status in (service_states.items() if current_is_newer else []):
         old_status = previous_service_statuses.get(service_name, "")
         if old_status != service_status:
@@ -3515,7 +3547,7 @@ def ingest_encrypted_telemetry(
                 (str(item.get("message") or "") for item in alerts
                  if str(item.get("code", "")).casefold() in {f"svc_down:{service_name}".casefold(), f"svc_missing:{service_name}".casefold()}),
                 "",
-            )
+            ) or item_messages.get(service_name, "")
             telemetry_conn.execute(
                 "INSERT INTO monitoring_service_events(machine_id,client_id,service_name,previous_status,new_status,summary,created_at) VALUES(%s,%s,%s,%s,%s,%s,%s)",
                 (machine_id, client_id, service_name[:200], old_status, service_status, note[:500], received_at),
