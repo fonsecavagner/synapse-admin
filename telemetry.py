@@ -3227,7 +3227,7 @@ def _process_vuln_payload(
             (int(machine_id),),
         ).fetchone()
         if last and str(last["collected_at"] or "") == collected_at:
-            states = _vuln.vuln_previous_states(telemetry_conn, machine_id)
+            states = _vuln.vuln_previous_states(telemetry_conn, machine_id, now=received_at)
             overall = "CRIT" if any(v == "CRIT" for v in states.values()) else ("WARN" if states else "OK")
             return {"states": states, "alerts": [], "security_events": [], "overall": overall}
     return _vuln.process_vuln_inventory(
