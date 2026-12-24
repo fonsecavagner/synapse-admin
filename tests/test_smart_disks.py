@@ -221,7 +221,7 @@ def test_ingest_adds_smart_items_and_escalates_overall():
     src = inspect.getsource(telemetry.ingest_encrypted_telemetry)
     assert "derive_smart_disk_states(" in src
     assert "service_states.update(smart_states)" in src
-    assert '"code": "smart_disk"' in src
+    assert '"smart_disk", "Disco com problema SMART: "' in src
     assert '"smart_devices": monitoring_rules.get("smart_devices", [])' in src
 
 

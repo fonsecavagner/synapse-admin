@@ -36,6 +36,14 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from agent_release import find_agent_release_asset, load_agent_release
 from monitoring_check_templates import normalize_rest_api_checks
+from telemetry_alerts import (
+    build_health_alert,
+    describe_state_changes,
+    format_bytes_short as _format_bytes_short,
+    state_changes_summary,
+    _plugin_broken_metrics,
+    _service_fix_hint,
+)
 
 
 DEFAULT_THRESHOLDS = {
@@ -853,6 +861,7 @@ def ensure_telemetry_schema(tconn: Any) -> None:
             previous_status TEXT NOT NULL DEFAULT '',
             new_status TEXT NOT NULL,
             summary TEXT NOT NULL DEFAULT '',
+            changes_json TEXT NOT NULL DEFAULT '[]',
             created_at TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_telemetry_events_machine_time
@@ -2973,9 +2982,22 @@ def evaluate_telemetry_health(
     rules = normalize_monitoring_rules(monitoring_rules)
     enabled_metrics = rules["metrics"]
 
-    def raise_level(level: str, code: str, message: str):
+    agent_os = str(payload.get("os") or "").strip().lower()
+
+    def raise_level(
+        level: str,
+        code: str,
+        message: str,
+        *,
+        category: str = "Geral",
+        item: str = "",
+        detail: str = "",
+        suggestion: str = "",
+    ):
         nonlocal overall
-        alerts.append({"level": level, "code": code, "message": message})
+        alerts.append(build_health_alert(
+            level, code, message, category=category, item=item, detail=detail, suggestion=suggestion
+        ))
         if severity_rank[level] > severity_rank[overall]:
             overall = level
 
@@ -3023,15 +3045,23 @@ def evaluate_telemetry_health(
 
     if enabled_metrics.get("cpu", True):
         if cpu_pct >= thresholds["cpu_crit"]:
-            raise_level("CRIT", "cpu_high", f"CPU crítica em {cpu_pct:.1f}% (>= {thresholds['cpu_crit']:.0f}%).")
+            raise_level("CRIT", "cpu_high", f"CPU crítica em {cpu_pct:.1f}% (>= {thresholds['cpu_crit']:.0f}%).",
+                        category="CPU", item="CPU (uso total)", detail=f"{cpu_pct:.1f}% ≥ limite crítico {thresholds['cpu_crit']:.0f}%",
+                        suggestion="Identificar o processo com maior consumo de CPU (aba Processos) e avaliar se a carga é esperada; se for legítima, ajustar o limite em Limites de monitoração.")
         elif cpu_pct >= thresholds["cpu_warn"]:
-            raise_level("WARN", "cpu_warn", f"CPU elevada em {cpu_pct:.1f}% (>= {thresholds['cpu_warn']:.0f}%).")
+            raise_level("WARN", "cpu_warn", f"CPU elevada em {cpu_pct:.1f}% (>= {thresholds['cpu_warn']:.0f}%).",
+                        category="CPU", item="CPU (uso total)", detail=f"{cpu_pct:.1f}% ≥ limite de alerta {thresholds['cpu_warn']:.0f}%",
+                        suggestion="Verificar os processos com maior consumo de CPU (aba Processos) e acompanhar se o uso continua crescente.")
 
     if enabled_metrics.get("ram", True):
         if ram_pct >= thresholds["ram_crit"]:
-            raise_level("CRIT", "ram_high", f"Memória RAM crítica em {ram_pct:.1f}% (>= {thresholds['ram_crit']:.0f}%).")
+            raise_level("CRIT", "ram_high", f"Memória RAM crítica em {ram_pct:.1f}% (>= {thresholds['ram_crit']:.0f}%).",
+                        category="Memória", item="Memória RAM", detail=f"{ram_pct:.1f}% ({_format_bytes_short(ram_used)} de {_format_bytes_short(ram_total)}) ≥ limite crítico {thresholds['ram_crit']:.0f}%",
+                        suggestion="Verificar os processos com maior memória (aba Processos), avaliar reinício do serviço que consome mais ou ampliação de memória.")
         elif ram_pct >= thresholds["ram_warn"]:
-            raise_level("WARN", "ram_warn", f"Memória RAM elevada em {ram_pct:.1f}% (>= {thresholds['ram_warn']:.0f}%).")
+            raise_level("WARN", "ram_warn", f"Memória RAM elevada em {ram_pct:.1f}% (>= {thresholds['ram_warn']:.0f}%).",
+                        category="Memória", item="Memória RAM", detail=f"{ram_pct:.1f}% ({_format_bytes_short(ram_used)} de {_format_bytes_short(ram_total)}) ≥ limite de alerta {thresholds['ram_warn']:.0f}%",
+                        suggestion="Acompanhar o consumo de memória por processo (aba Processos) e planejar mais memória ou reinício do serviço mais pesado.")
 
     if enabled_metrics.get("disks", True):
         for disk in disks:
@@ -3047,16 +3077,27 @@ def evaluate_telemetry_health(
             d_sev = drule["severity"] if drule else "CRIT"
             if d_sev == "INFO":
                 continue
+            d_device = str(disk.get("device") or "").strip()
+            d_label = f"{mount}" + (f" ({d_device})" if d_device and d_device != mount else "")
             if dpct >= d_crit:
-                raise_level("WARN" if d_sev == "WARN" else "CRIT", f"disk_high:{mount}", f"Disco {mount} crítico em {dpct:.1f}% (>= {d_crit:.0f}%).")
+                raise_level("WARN" if d_sev == "WARN" else "CRIT", f"disk_high:{mount}", f"Disco {mount} crítico em {dpct:.1f}% (>= {d_crit:.0f}%).",
+                            category="Disco", item=f"Partição {d_label}", detail=f"{dpct:.1f}% usado ≥ limite crítico {d_crit:.0f}%",
+                            suggestion=f"Liberar espaço em {mount}: limpar logs antigos, temporários e lixeira, ou verificar rotatividade de logs; avaliar ampliação do volume.")
             elif dpct >= d_warn:
-                raise_level("WARN", f"disk_warn:{mount}", f"Disco {mount} elevado em {dpct:.1f}% (>= {d_warn:.0f}%).")
+                raise_level("WARN", f"disk_warn:{mount}", f"Disco {mount} elevado em {dpct:.1f}% (>= {d_warn:.0f}%).",
+                            category="Disco", item=f"Partição {d_label}", detail=f"{dpct:.1f}% usado ≥ limite de alerta {d_warn:.0f}%",
+                            suggestion=f"Verificar o crescimento do uso de {mount} e programar a limpeza antes de atingir o limite crítico.")
 
     if enabled_metrics.get("tcp", True):
+        tcp_detail = f"ESTABLISHED {tcp_est} · LISTEN {tcp_listen} · TIME_WAIT {tcp_tw} · CLOSE_WAIT {tcp_cw}"
         if tcp_total >= thresholds["tcp_crit"]:
-            raise_level("CRIT", "tcp_high", f"Conexões TCP críticas: {tcp_total} (>= {int(thresholds['tcp_crit'])}).")
+            raise_level("CRIT", "tcp_high", f"Conexões TCP críticas: {tcp_total} (>= {int(thresholds['tcp_crit'])}).",
+                        category="Rede", item=f"Conexões TCP ({tcp_total})", detail=f"{tcp_detail} ≥ limite crítico {int(thresholds['tcp_crit'])}",
+                        suggestion="Verificar na aba Conexões TCP o estado predominante (CLOSE_WAIT/TIME_WAIT) e os processos/endereços de origem.")
         elif tcp_total >= thresholds["tcp_warn"]:
-            raise_level("WARN", "tcp_warn", f"Conexões TCP elevadas: {tcp_total} (>= {int(thresholds['tcp_warn'])}).")
+            raise_level("WARN", "tcp_warn", f"Conexões TCP elevadas: {tcp_total} (>= {int(thresholds['tcp_warn'])}).",
+                        category="Rede", item=f"Conexões TCP ({tcp_total})", detail=f"{tcp_detail} ≥ limite de alerta {int(thresholds['tcp_warn'])}",
+                        suggestion="Acompanhar na aba Conexões TCP os processos que acumulam conexões.")
 
     service_lookup = {}
     failed_services = 0
@@ -3088,11 +3129,15 @@ def evaluate_telemetry_health(
             if not found:
                 if sev != "INFO":
                     failed_services += 1
-                    raise_level(sev, f"svc_missing:{req_svc}", f"Serviço monitorado '{req_svc}' não encontrado.")
+                    raise_level(sev, f"svc_missing:{req_svc}", f"Serviço monitorado '{req_svc}' não encontrado.",
+                                category="Serviço", item=f"Serviço '{req_svc}'", detail="não foi encontrado na lista de serviços do agente",
+                                suggestion=_service_fix_hint(req_svc, agent_os, missing=True))
             elif found[1] not in ("running", "active", "ok"):
                 if sev != "INFO":
                     failed_services += 1
-                    raise_level(sev, f"svc_down:{found[0]}", f"Serviço monitorado '{found[0]}' está {found[1] or 'inativo'}.")
+                    raise_level(sev, f"svc_down:{found[0]}", f"Serviço monitorado '{found[0]}' está {found[1] or 'inativo'}.",
+                                category="Serviço", item=f"Serviço '{found[0]}'", detail=f"estado informado: {found[1] or 'inativo'}",
+                                suggestion=_service_fix_hint(found[0], agent_os))
 
     running_names = set()
     for group_key in ("top_cpu", "top_memory", "matched"):
@@ -3115,7 +3160,9 @@ def evaluate_telemetry_health(
     if enabled_metrics.get("processes", True):
         for key, (req_proc, sev) in effective_proc_checks.items():
             if key not in running_names and sev != "INFO":
-                raise_level(sev, f"proc_down:{req_proc}", f"Processo obrigatório '{req_proc}' não está em execução.")
+                raise_level(sev, f"proc_down:{req_proc}", f"Processo obrigatório '{req_proc}' não está em execução.",
+                            category="Processo", item=f"Processo '{req_proc}'", detail="processo não está em execução",
+                            suggestion=f"Verificar se o programa '{req_proc}' foi encerrado por erro, iniciar o serviço responsável por ele e conferir os logs do sistema.")
 
     for pl in payload.get("local_plugins") or []:
         if not isinstance(pl, dict):
@@ -3125,10 +3172,14 @@ def evaluate_telemetry_health(
             continue
         pl_status = str(pl.get("status", "OK") or "OK").upper()
         pl_summary = str(pl.get("summary", "") or "").strip()[:240]
-        if pl_status == "CRIT":
-            raise_level("CRIT", f"plugin_crit:{pl_name}", f"Plugin '{pl_name}': {pl_summary or 'estado crítico'}.")
-        elif pl_status == "WARN":
-            raise_level("WARN", f"plugin_warn:{pl_name}", f"Plugin '{pl_name}': {pl_summary or 'alerta'}.")
+        if pl_status in ("CRIT", "WARN"):
+            broken_metrics = _plugin_broken_metrics(pl, pl_status)
+            detail_parts = [pl_summary or ("estado crítico" if pl_status == "CRIT" else "alerta")]
+            if broken_metrics:
+                detail_parts.append("métricas fora do limite: " + ", ".join(broken_metrics))
+            raise_level(pl_status, f"plugin_{pl_status.lower()}:{pl_name}", f"Plugin '{pl_name}': {pl_summary or ('estado crítico' if pl_status == 'CRIT' else 'alerta')}.",
+                        category="Plugin", item=pl_name, detail=" · ".join(detail_parts)[:400],
+                        suggestion=f"Seguir a instrução indicada pelo check '{pl_name}'; os resultados completos deste plugin estão na máquina, em Resultados por plugin.")
 
     summary = {
         "cpu_percent": round(cpu_pct, 2),
@@ -3678,13 +3729,20 @@ def ingest_encrypted_telemetry(
         smart_states, smart_messages, smart_overall, smart_kept = derive_smart_disk_states(
             payload.get("smart"), monitoring_rules)
         payload["smart"] = smart_kept
+        item_messages_pre: dict[str, str] = dict(smart_messages)
         if smart_states:
             service_states.update(smart_states)
             if _SMART_STATE_RANK.get(smart_overall, 0) > _SMART_STATE_RANK.get(overall_status, 0):
                 overall_status = smart_overall
-                alerts.append({"level": smart_overall, "code": "smart_disk",
-                               "message": "Disco com problema SMART: " + ", ".join(
-                                   name for name, state in smart_states.items() if state == smart_overall)})
+                smart_names = ", ".join(name for name, state in smart_states.items() if state == smart_overall)
+                alerts.append(build_health_alert(
+                    smart_overall, "smart_disk", "Disco com problema SMART: " + smart_names,
+                    category="Disco (SMART)", item="Disco(s): " + smart_names,
+                    detail=" · ".join(item_messages_pre.get(name, "") for name in smart_states
+                                      if smart_states.get(name) == smart_overall and item_messages_pre.get(name))[:300]
+                    or "atributo SMART fora do aceitável",
+                    suggestion="Fazer backup imediato dos dados e planejar a substituição do disco.",
+                ))
 
     collected_at = str(payload.get("collected_at", "") or "").strip()
     if not parse_iso_utc(collected_at):
@@ -3745,7 +3803,9 @@ def ingest_encrypted_telemetry(
             if restored:
                 service_states.update(restored)
             if stale_warning and sca_settings.get("enabled") and sca_settings.get("notify"):
-                alerts.append({"level": "WARN", "code": "sca_stale", "message": stale_warning})
+                alerts.append(build_health_alert("WARN", "sca_stale", stale_warning, category="SCA",
+                                                 item="Varredura SCA sem coleta recente", detail=stale_warning,
+                                                 suggestion="Verificar o agendamento e a janela de horas da varredura SCA na configuração do agente."))
                 if sca_settings.get("elevate_overall") and sca_counts_for_host:
                     overall_status = _sca.worst_status(overall_status, "WARN")
         elif current_is_newer:
@@ -3831,7 +3891,7 @@ def ingest_encrypted_telemetry(
          counts["UNKNOWN"], sum(counts.values())),
     )
     prev_row = telemetry_conn.execute(
-        "SELECT overall_status, payload_json FROM telemetry_latest WHERE machine_id=%s",
+        "SELECT overall_status, payload_json, alerts_json FROM telemetry_latest WHERE machine_id=%s",
         (machine_id,),
     ).fetchone()
     previous_status = str(prev_row["overall_status"]) if prev_row else ""
@@ -3902,10 +3962,18 @@ def ingest_encrypted_telemetry(
                     "summary": sec_summary, "fingerprint": fingerprint,
                 })
     if current_is_newer and previous_status != overall_status:
-        event_summary = "; ".join(item["message"] for item in alerts[:3]) or "Todos os indicadores dentro dos limites."
+        try:
+            previous_alerts = json.loads((prev_row or {}).get("alerts_json") or "[]")
+        except (TypeError, ValueError, AttributeError):
+            previous_alerts = []
+        state_changes = describe_state_changes(previous_alerts, alerts)
+        event_summary = (state_changes_summary(state_changes)
+                         or "Todos os indicadores dentro dos limites.")[:2000]
         telemetry_conn.execute(
-            "INSERT INTO telemetry_events(machine_id, client_id, previous_status, new_status, summary, created_at) VALUES(%s,%s,%s,%s,%s,%s)",
-            (machine_id, client_id, previous_status, overall_status, event_summary[:500], received_at),
+            "INSERT INTO telemetry_events(machine_id, client_id, previous_status, new_status, summary, changes_json, created_at) "
+            "VALUES(%s,%s,%s,%s,%s,%s,%s)",
+            (machine_id, client_id, previous_status, overall_status, event_summary,
+             json.dumps(state_changes, ensure_ascii=False, separators=(",", ":")), received_at),
         )
 
     alerts_json = json.dumps(alerts, separators=(",", ":"))
@@ -4323,12 +4391,21 @@ def recompute_latest_overall_status(telemetry_conn: Any, reg: dict[str, Any], *,
             "UPDATE telemetry_latest SET overall_status=%s, alerts_json=%s WHERE machine_id=%s",
             (overall, json.dumps(alerts, separators=(",", ":")), machine_id),
         )
+        recalculated = [
+            build_health_alert("WARN" if a.get("level") not in ("CRIT", "WARN") else str(a.get("level")).upper(),
+                               "sca_excluded:" + str(a.get("code") or ""),
+                               "Resultado SCA excluído da saúde: " + str(a.get("item") or a.get("code") or ""),
+                               category="SCA", item=str(a.get("item") or a.get("code") or "Item SCA"),
+                               detail=str(a.get("detail") or a.get("message") or "")[:300],
+                               suggestion="Configuração alterada pelo administrador: o SCA deixou de contar na saúde deste host.")
+            for a in alerts if isinstance(a, dict) and str(a.get("level") or "").upper() in ("WARN", "CRIT")
+        ]
         telemetry_conn.execute(
-            "INSERT INTO telemetry_events(machine_id, client_id, previous_status, new_status, summary, created_at) VALUES(%s,%s,%s,%s,%s,%s)",
+            "INSERT INTO telemetry_events(machine_id, client_id, previous_status, new_status, summary, changes_json, created_at) VALUES(%s,%s,%s,%s,%s,%s,%s)",
             (machine_id, int(reg.get("client_id") or 0), previous, overall,
              ("Resultados SCA deixaram de contar na saúde deste host. "
-              + ("; ".join(str(a.get("message") or "") for a in alerts[:3]) or "Todos os indicadores dentro dos limites."))[:500],
-             stamp),
+              + (state_changes_summary(recalculated) or "Todos os indicadores dentro dos limites."))[:2000],
+             json.dumps(recalculated, ensure_ascii=False, separators=(",", ":")), stamp),
         )
     except Exception:  # noqa: BLE001
         logging.getLogger("synapse_telemetry").exception("recompute_overall_write_failed")
