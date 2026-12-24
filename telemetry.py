@@ -1402,6 +1402,230 @@ def sanitize_snmp_targets_for_agent(targets: list[dict[str, Any]]) -> list[dict[
     return sanitized
 
 
+MAX_SMART_DEVICES = 64
+_SMART_DEVICE_RE = re.compile(r"^\{?[A-Za-z0-9][A-Za-z0-9._:#-]{0,127}\}?$")
+SMART_DEFAULT_TEMP_WARN = 50.0
+SMART_DEFAULT_TEMP_CRIT = 60.0
+SMART_WEAR_WARN = 90.0
+SMART_WEAR_CRIT = 95.0
+_SMART_STATE_RANK = {"OK": 0, "UNKNOWN": 0, "WARN": 1, "CRIT": 2}
+
+
+def valid_smart_device_id(value: Any) -> str:
+    """Identificador de disco aceito (sda, nvme0n1, UniqueId do Windows); nunca caminhos."""
+    text = " ".join(str(value or "").split())
+    return text if _SMART_DEVICE_RE.match(text) else ""
+
+
+def normalize_smart_device_ids(raw: Any, limit: int = MAX_SMART_DEVICES) -> list[str]:
+    if not isinstance(raw, list):
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in raw[: limit * 2]:
+        dev = valid_smart_device_id(item)
+        key = dev.casefold()
+        if dev and key not in seen:
+            seen.add(key)
+            out.append(dev)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def smart_temperature_thresholds(raw_warn: Any, raw_crit: Any) -> tuple[float, float]:
+    """Temperatura °C: WARN padrão 50 (30–85), CRIT padrão 60 (sempre acima do WARN, até 95)."""
+    try:
+        warn = float(raw_warn)
+    except (TypeError, ValueError):
+        warn = SMART_DEFAULT_TEMP_WARN
+    if not math.isfinite(warn):
+        warn = SMART_DEFAULT_TEMP_WARN
+    warn = max(30.0, min(85.0, warn))
+    try:
+        crit = float(raw_crit)
+    except (TypeError, ValueError):
+        crit = SMART_DEFAULT_TEMP_CRIT
+    if not math.isfinite(crit):
+        crit = SMART_DEFAULT_TEMP_CRIT
+    crit = max(31.0, min(95.0, crit))
+    if crit <= warn:
+        crit = min(95.0, warn + 5.0)
+    return warn, crit
+
+
+def _smart_number(value: Any, low: float = -1e9, high: float = 1e12) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(num) or num < low or num > high:
+        return None
+    return num
+
+
+def _smart_label(device_id: str) -> str:
+    if len(device_id) <= 24:
+        return device_id
+    return device_id[:16] + "…" + device_id[-6:]
+
+
+def smart_item_name(device_id: Any) -> str:
+    """Nome do item monitorado de um disco SMART (ex.: "SMART [sda]")."""
+    dev = valid_smart_device_id(device_id) or str(device_id or "")[:40]
+    return f"SMART [{_smart_label(dev)}]"[:200]
+
+
+def sanitize_smart_results(raw: Any) -> list[dict[str, Any]]:
+    """Valida e limita os resultados SMART enviados pelo agente (payload nunca é confiável)."""
+    if not isinstance(raw, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for item in raw[: MAX_SMART_DEVICES * 2]:
+        if not isinstance(item, dict):
+            continue
+        dev = valid_smart_device_id(item.get("id"))
+        if not dev:
+            continue
+        health = str(item.get("health") or "UNKNOWN").upper()
+        if health not in ("PASSED", "FAILED", "UNKNOWN"):
+            health = "UNKNOWN"
+        try:
+            exit_status = max(0, min(65535, int(item.get("exit_status") or 0)))
+        except (TypeError, ValueError):
+            exit_status = 0
+        out.append({
+            "id": dev,
+            "name": " ".join(str(item.get("name") or dev).split())[:120],
+            "model": " ".join(str(item.get("model") or "").split())[:120],
+            "serial": " ".join(str(item.get("serial") or "").split())[:120],
+            "health": health,
+            "exit_status": exit_status,
+            "temperature_c": _smart_number(item.get("temperature_c"), -50, 200),
+            "reallocated_sectors": _smart_number(item.get("reallocated_sectors"), 0, 1e12),
+            "pending_sectors": _smart_number(item.get("pending_sectors"), 0, 1e12),
+            "uncorrectable_sectors": _smart_number(item.get("uncorrectable_sectors"), 0, 1e12),
+            "wear_percent": _smart_number(item.get("wear_percent"), 0, 100),
+            "power_on_hours": _smart_number(item.get("power_on_hours"), 0, 1e8),
+            "critical_warning": _smart_number(item.get("critical_warning"), 0, 65535),
+            "available": bool(item.get("available", True)),
+            "message": " ".join(str(item.get("message") or "").split())[:300],
+            "checked_at": str(item.get("checked_at") or "")[:40],
+        })
+        if len(out) >= MAX_SMART_DEVICES:
+            break
+    return out
+
+
+def sanitize_block_devices(raw: Any) -> list[dict[str, Any]]:
+    """Lista de discos físicos reportada pelo agente (somente para a tela de seleção do SMART)."""
+    if not isinstance(raw, list):
+        return []
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in raw[: MAX_SMART_DEVICES * 2]:
+        if not isinstance(item, dict):
+            continue
+        dev = valid_smart_device_id(item.get("id"))
+        if not dev or dev.casefold() in seen:
+            continue
+        seen.add(dev.casefold())
+        size = _smart_number(item.get("size_bytes"), 0, 1e18)
+        dev_type = str(item.get("type") or "").lower()
+        out.append({
+            "id": dev,
+            "name": " ".join(str(item.get("name") or dev).split())[:120],
+            "model": " ".join(str(item.get("model") or "").split())[:120],
+            "serial": " ".join(str(item.get("serial") or "").split())[:120],
+            "size_bytes": int(size or 0),
+            "rotational": bool(item.get("rotational")),
+            "removable": bool(item.get("removable")),
+            "type": dev_type if dev_type in ("hdd", "ssd", "nvme", "raid", "mmc") else "unknown",
+            "smart_supported": bool(item.get("smart_supported", True)),
+        })
+        if len(out) >= MAX_SMART_DEVICES:
+            break
+    return out
+
+
+def derive_smart_disk_states(
+    raw: Any, monitoring_rules: dict[str, Any] | None
+) -> tuple[dict[str, str], dict[str, str], str, list[dict[str, Any]]]:
+    """Itens "SMART [disco]" a partir da telemetria do agente.
+
+    Retorna (estados, mensagens por item, pior estado, resultados saneados). Discos que não estão
+    na seleção do administrador ("smart_devices") são ignorados.
+    """
+    results = sanitize_smart_results(raw)
+    rules = monitoring_rules or {}
+    selected = {dev.casefold() for dev in (rules.get("smart_devices") or [])}
+    if not selected:
+        # Nenhum disco escolhido pelo administrador: o agente não coleta e nada é monitorado.
+        return {}, {}, "OK", []
+    warn_c, crit_c = smart_temperature_thresholds(rules.get("smart_temp_warn"), rules.get("smart_temp_crit"))
+    states: dict[str, str] = {}
+    messages: dict[str, str] = {}
+    kept: list[dict[str, Any]] = []
+    worst = "OK"
+    for res in results:
+        if selected and res["id"].casefold() not in selected:
+            continue
+        item = smart_item_name(res["id"])
+        reasons: list[str] = []
+        level = "OK"
+        if res["health"] == "FAILED":
+            level = "CRIT"
+            reasons.append("disco reportou falha na autoavaliação SMART")
+        if res["critical_warning"]:
+            level = "CRIT"
+            reasons.append(f"aviso crítico NVMe ({int(res['critical_warning'])})")
+        temp = res["temperature_c"]
+        if temp is not None and temp >= crit_c:
+            level = "CRIT"
+            reasons.append(f"temperatura {temp:.0f} °C (limite {crit_c:.0f} °C)")
+        elif temp is not None and temp >= warn_c and level != "CRIT":
+            level = "WARN"
+            reasons.append(f"temperatura {temp:.0f} °C (limite {warn_c:.0f} °C)")
+        pending = res["pending_sectors"] or 0
+        if pending > 0 and level != "CRIT":
+            level = "WARN"
+            reasons.append(f"{int(pending)} setor(es) pendente(s)")
+        uncorr = res["uncorrectable_sectors"] or 0
+        if uncorr > 0 and level != "CRIT":
+            level = "WARN"
+            reasons.append(f"{int(uncorr)} setor(es) não corrigível(is)")
+        realloc = res["reallocated_sectors"] or 0
+        if realloc > 0 and level != "CRIT":
+            level = "WARN"
+            reasons.append(f"{int(realloc)} setor(es) realocado(s)")
+        wear = res["wear_percent"]
+        if wear is not None and wear >= SMART_WEAR_CRIT:
+            level = "CRIT"
+            reasons.append(f"desgaste {wear:.0f}%")
+        elif wear is not None and wear >= SMART_WEAR_WARN and level != "CRIT":
+            level = "WARN"
+            reasons.append(f"desgaste {wear:.0f}%")
+        if level == "OK" and (not res["available"] or res["health"] == "UNKNOWN"):
+            level = "UNKNOWN"
+            reasons.append(res["message"] or "SMART não pôde ser lido neste ciclo")
+        detail = [res["model"] or res["name"]]
+        if temp is not None:
+            detail.append(f"{temp:.0f} °C")
+        if res["power_on_hours"]:
+            detail.append(f"{int(res['power_on_hours'])} h ligado")
+        if wear is not None:
+            detail.append(f"desgaste {wear:.0f}%")
+        summary = (" · ".join(reasons) + " · " if reasons else "SMART PASSED · ") + " · ".join(detail)
+        states[item] = level
+        messages[item] = summary[:300]
+        kept.append(res)
+        if _SMART_STATE_RANK[level] > _SMART_STATE_RANK[worst]:
+            worst = level
+    return states, messages, worst, kept
+
+
 def normalize_monitoring_rules(raw: dict[str, Any] | str | None) -> dict[str, Any]:
     data: dict[str, Any] = {}
     if isinstance(raw, str):
@@ -1538,11 +1762,18 @@ def normalize_monitoring_rules(raw: dict[str, Any] | str | None) -> dict[str, An
                 disabled_plugin_names.append(name)
                 seen_disabled_plugins.add(key)
 
+    smart_devices = normalize_smart_device_ids(data.get("smart_devices"))
+    smart_temp_warn, smart_temp_crit = smart_temperature_thresholds(
+        data.get("smart_temp_warn"), data.get("smart_temp_crit"))
+
     return {
         "metrics": metrics,
         "service_rules": service_rules,
         "disk_rules": disk_rules,
         "process_rules": process_rules,
+        "smart_devices": smart_devices,
+        "smart_temp_warn": smart_temp_warn,
+        "smart_temp_crit": smart_temp_crit,
         "critical_disk_mount": critical_disk_mount,
         "traffic_light_item": traffic_light_item,
         "traffic_light_items": traffic_light_items,
@@ -3440,6 +3671,20 @@ def ingest_encrypted_telemetry(
         payload, thresholds, monitored_services, monitored_processes, monitoring_rules=monitoring_rules
     )
     service_states = derive_monitored_service_states(payload, monitored_services, monitoring_rules, alerts)
+    smart_messages: dict[str, str] = {}
+    if isinstance(payload.get("block_devices"), list):
+        payload["block_devices"] = sanitize_block_devices(payload.get("block_devices"))
+    if isinstance(payload.get("smart"), list):
+        smart_states, smart_messages, smart_overall, smart_kept = derive_smart_disk_states(
+            payload.get("smart"), monitoring_rules)
+        payload["smart"] = smart_kept
+        if smart_states:
+            service_states.update(smart_states)
+            if _SMART_STATE_RANK.get(smart_overall, 0) > _SMART_STATE_RANK.get(overall_status, 0):
+                overall_status = smart_overall
+                alerts.append({"level": smart_overall, "code": "smart_disk",
+                               "message": "Disco com problema SMART: " + ", ".join(
+                                   name for name, state in smart_states.items() if state == smart_overall)})
 
     collected_at = str(payload.get("collected_at", "") or "").strip()
     if not parse_iso_utc(collected_at):
@@ -3538,7 +3783,7 @@ def ingest_encrypted_telemetry(
         if service_states and current_is_newer else {}
     )
     # Mensagem explicativa por item SCA/VULN (códigos de alerta não carregam o nome do item).
-    item_messages: dict[str, str] = {}
+    item_messages: dict[str, str] = dict(smart_messages)
     for scan_result in (sca_result, vuln_result):
         for item_name, message in (scan_result.get("messages") or {}).items():
             if message:
@@ -3970,6 +4215,7 @@ def ingest_encrypted_telemetry(
             "interval_seconds": int(reg["interval_seconds"] or DEFAULT_INTERVAL_SECONDS),
             "monitored_services": monitored_services,
             "monitored_processes": monitored_processes,
+            "smart_devices": monitoring_rules.get("smart_devices", []),
             "snmp_enabled": bool(reg["snmp_enabled"]),
             "snmp_targets": snmp_targets,
             "remote_plugins": remote_plugins,

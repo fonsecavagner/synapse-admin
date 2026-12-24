@@ -102,6 +102,7 @@ type ServerPolicy struct {
 		IntervalSeconds     int                       `json:"interval_seconds"`
 		MonitoredServices   []string                  `json:"monitored_services"`
 		MonitoredProcesses  []string                  `json:"monitored_processes"`
+		SmartDevices        []string                  `json:"smart_devices"`
 		SNMPEnabled         bool                      `json:"snmp_enabled"`
 		SNMPTargets         []config.SNMPTarget       `json:"snmp_targets"`
 		RemotePlugins       []config.RemotePluginSpec `json:"remote_plugins"`

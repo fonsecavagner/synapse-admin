@@ -2,7 +2,7 @@
 
 O **Synapse Agent** é o agente oficial multiplataforma do Synapse Admin, escrito em **Go** e compilado como um **binário estático único (`CGO_ENABLED=0`)**. Ele opera em modo **push**: o agente sempre inicia a conexão de saída para a API do servidor Synapse Admin (porta padrão `8766`), usando criptografia assimétrica individual por máquina (`X25519 + Ed25519 + HKDF-SHA256 + AES-256-GCM`) e autenticação mútua.
 
-> **Versão 1.4.2.** A partir desta versão o serviço do agente é instalado blindado: no **Linux**, a unidade systemd `SynapseAgent.service` roda com capacidades mínimas, `ProtectSystem=strict`, `NoNewPrivileges` e escrita só nos diretórios do agente; no **Windows**, o serviço recebe DACL restrita (somente SYSTEM/Administradores), início automático atrasado, recuperação por falha e pastas com permissões protegidas. Veja a seção **Blindagem do serviço do agente** abaixo. > **Versão 1.4.1.** Esta versão traz o SCA com múltiplos perfis (CIS, SSG, STIG e HardeningKitty selecionados pelo servidor conforme o sistema operacional e a categoria da máquina), política SCA com hash (`unchanged` evita reenvio de regras), inventário somente leitura de pacotes (`dpkg`, `rpm`, `apk`) para detecção de vulnerabilidades conhecidas (CVE) os comandos `synapse-agent sca results|rules|run` e a **janela horária** da coleta (ex.: só entre 01:00 e 05:00, no horário local do host). As máquinas devem ser atualizadas por **Solicitar atualização segura** ou **Atualizar todos os agentes** para receber as novas verificações.
+> **Versão 1.5.0.** Discos monitorados via SMART escolhidos pelo administrador: no painel do agente (**Monitoração › Agentes, Chaves e SNMP** › **Agentes configurados** › escolher cliente e agente) há o menu **Discos monitorados via SMART (saúde, temperatura e setores)**. O servidor envia a seleção (`smart_devices`) na política e o agente 1.5.0 coleta **somente os discos marcados**. Cada disco marcado vira o item `SMART [disco]` na monitoração (saúde, temperatura, setores pendentes/realocados/não corrigíveis e desgaste); desmarcar remove o item. Ver a seção **6.3 Discos monitorados via SMART** abaixo. > **Versão 1.4.2.** A partir desta versão o serviço do agente é instalado blindado: no **Linux**, a unidade systemd `SynapseAgent.service` roda com capacidades mínimas, `ProtectSystem=strict`, `NoNewPrivileges` e escrita só nos diretórios do agente; no **Windows**, o serviço recebe DACL restrita (somente SYSTEM/Administradores), início automático atrasado, recuperação por falha e pastas com permissões protegidas. Veja a seção **Blindagem do serviço do agente** abaixo. > **Versão 1.4.1.** Esta versão traz o SCA com múltiplos perfis (CIS, SSG, STIG e HardeningKitty selecionados pelo servidor conforme o sistema operacional e a categoria da máquina), política SCA com hash (`unchanged` evita reenvio de regras), inventário somente leitura de pacotes (`dpkg`, `rpm`, `apk`) para detecção de vulnerabilidades conhecidas (CVE) os comandos `synapse-agent sca results|rules|run` e a **janela horária** da coleta (ex.: só entre 01:00 e 05:00, no horário local do host). As máquinas devem ser atualizadas por **Solicitar atualização segura** ou **Atualizar todos os agentes** para receber as novas verificações.
 
 ---
 
@@ -38,7 +38,7 @@ Quase todos os checks usam interpretadores que **já acompanham o próprio siste
 ### 1.3 Utilitários opcionais de hardware
 
 Checks específicos de hardware só emitem resultados quando a ferramenta de diagnóstico está instalada na máquina. Se não existir, o check sai silenciosamente sem gerar alerta:
-- `smartmontools` (`smartctl`): saúde S.M.A.R.T. de discos em Linux/BSD.
+- `smartmontools` (`smartctl`): **necessário para o SMART por disco (agente 1.5.0)** em Linux/BSD (`apt install smartmontools`, `dnf install smartmontools`, `apk add smartmontools`, `pkg install smartmontools`). Sem ele, os discos marcados aparecem como `SMART [disco]` em **UNKNOWN** com a mensagem "smartctl não instalado". No Windows o agente 1.5.0 usa o cmdlet nativo `Get-PhysicalDisk`/`Get-StorageReliabilityCounter` (sem instalar nada).
 - `ipmitool`: sensores IPMI em servidores físicos Linux.
 - `storcli` / `megacli` / `omreport`: controladoras RAID de hardware e Dell OpenManage.
 - `nvidia-smi`: saúde e temperatura de GPUs NVIDIA.
@@ -415,6 +415,36 @@ sudo /usr/local/bin/synapse-agent plugins mode --allow-remote=false
 Plugins Synapse e scripts personalizados são código executável com os privilégios do serviço do agente. Use uma conta de serviço dedicada com privilégios mínimos, restrinja arquivos/segredos acessíveis, revise e homologue o código em host descartável e atribua somente aos hosts necessários. A triagem estática não garante detecção de todo código nocivo; sem sandbox, uma falha pode afetar o host.
 
 ---
+
+### 6.3 Discos monitorados via SMART (agente 1.5.0)
+
+1. Atualize o agente para **1.5.0** (**Solicitar atualização segura** ou **Atualizar todos os agentes**). No Linux/BSD instale `smartmontools`.
+2. Abra **Monitoração › Agentes, Chaves e SNMP** › **Agentes configurados** › selecione cliente e agente. O menu **Discos monitorados via SMART (saúde, temperatura e setores)** lista os discos físicos detectados pelo agente (nome, modelo, tamanho, tipo HDD/SSD/NVMe e último estado).
+3. Marque os discos que devem ser monitorados e desmarque os que não devem. Ajuste os limites de temperatura **WARN** (30–85 °C, padrão 50 °C) e **CRIT** (31–95 °C, padrão 60 °C; sempre acima do WARN, no mínimo +5 °C). Clique em **Salvar política e regras de monitoramento**.
+4. No próximo ciclo (1 a 5 min) o agente passa a avaliar apenas os discos marcados. A tela mostra o último estado de cada disco.
+
+O que é avaliado em cada disco marcado (somente leitura, sem comandos de escrita no disco):
+
+| Situação | Estado do item `SMART [disco]` |
+|---|---|
+| `PASSED` sem alertas | OK |
+| Autoavaliação SMART `FAILED` (health failed) | CRIT |
+| Aviso crítico NVMe (`critical_warning` ≠ 0) | CRIT |
+| Temperatura ≥ CRIT | CRIT |
+| Desgaste (wear/remaining life) ≥ 95% | CRIT |
+| Temperatura ≥ WARN, setores pendentes, não corrigíveis ou realocados > 0, desgaste ≥ 90% | WARN |
+| Disco sem SMART (virtio/virtual), `smartctl` ausente ou leitura indisponível no ciclo | UNKNOWN (com o motivo) |
+
+Os itens `SMART [disco]` entram em `monitoring_service_latest` e participam das estatísticas de serviços, dos dashboards, das regras de notificação (agrupamento e deduplicação) e da integração com chamados como qualquer outro item monitorado, inclusive na transição OK → WARN/CRIT. Discos **não marcados** não são lidos e não contam para a saúde do host. Ao desmarcar um disco, o item `SMART [disco]` deixa de ser atualizado e é removido no próximo ciclo da telemetria.
+
+Detalhes técnicos:
+
+- **Linux:** lê `/sys/block` (somente discos físicos: `sd*`, `nvme*`, `vd*`, `xvd*`, `hd*`, `mmcblk*`; ignora partições, `loop*`, `dm-*`, `md*`, `zram*`). Executa `smartctl --json --health --attributes --nocheck=standby /dev/<disco>` com timeout de 20 s; se a versão antiga do `smartctl` não aceitar JSON, lê a saída de texto.
+- **Windows:** `Get-PhysicalDisk` para listar e `Get-StorageReliabilityCounter` (temperature, wear, read/write errors) para os discos marcados; o identificador é o `UniqueId` do disco.
+- **FreeBSD/OpenBSD/macOS:** o menu funciona, mas os discos aparecem como UNKNOWN (SMART por disco ainda não implementado nessas plataformas).
+- **NVMe no Linux:** o `smartctl` precisa de `CAP_SYS_ADMIN` para ler NVMe. A unidade blindada já permite SATA/SCSI (`CAP_SYS_RAWIO`); para NVMe, crie o drop-in `sudo systemctl edit SynapseAgent.service` com `CapabilityBoundingSet=... CAP_SYS_ADMIN` (mantendo as demais capacidades listadas em `systemctl cat SynapseAgent.service`).
+- **Limites do servidor:** até 64 discos por host; identificadores validados (`sda`, `nvme0n1` ou `UniqueId`; caminhos como `/dev/sda` são rejeitados); resultados são sanitizados antes de gravar.
+- **Testar no cliente:** `sudo smartctl -H -A /dev/sda` (Linux) ou `Get-PhysicalDisk | Get-StorageReliabilityCounter` (Windows, PowerShell como Administrador).
 
 ## 7. Operação, revogação e solução de problemas
 

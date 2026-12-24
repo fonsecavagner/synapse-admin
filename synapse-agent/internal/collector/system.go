@@ -36,6 +36,11 @@ type Collector struct {
 	lastSNMPAt        time.Time
 	cachedSNMP        []SNMPResult
 	cachedSNMPTargets []config.SNMPTarget
+	lastBlockAt       time.Time
+	cachedBlock       []BlockDeviceInfo
+	lastSmartAt       time.Time
+	cachedSmart       []SmartDiskResult
+	cachedSmartKey    string
 }
 
 // New creates a new stateful multi-platform system collector.
@@ -106,6 +111,9 @@ func (c *Collector) Collect(
 		p.SNMPResults = cached
 	}
 
+	p.BlockDevices = c.blockDevices(ctx, now)
+	p.SmartDisks = c.smartDisks(ctx, cfg.SmartDevices, now)
+
 	allPlugins := make([]PluginResult, 0)
 	allPlugins = append(allPlugins, CollectSynapseBuiltinChecks(ctx)...)
 	if strings.TrimSpace(cfg.PluginsDir) != "" {
@@ -131,6 +139,51 @@ func (c *Collector) Collect(
 	}
 
 	return p
+}
+
+// blockDevices lista os discos físicos (cache de 10 minutos; leitura barata no Linux).
+func (c *Collector) blockDevices(ctx context.Context, now time.Time) []BlockDeviceInfo {
+	c.mu.Lock()
+	if !c.lastBlockAt.IsZero() && now.Sub(c.lastBlockAt) < 10*time.Minute && len(c.cachedBlock) > 0 {
+		cached := append([]BlockDeviceInfo(nil), c.cachedBlock...)
+		c.mu.Unlock()
+		return cached
+	}
+	c.mu.Unlock()
+	list := ListBlockDevices(ctx)
+	c.mu.Lock()
+	c.cachedBlock = append([]BlockDeviceInfo(nil), list...)
+	c.lastBlockAt = now
+	c.mu.Unlock()
+	return list
+}
+
+// smartDisks coleta somente os discos escolhidos pelo administrador. Para não girar
+// discos em repouso a cada ciclo, o resultado é reaproveitado por 5 minutos ou até
+// a seleção mudar. smartctl roda sempre em modo somente leitura.
+func (c *Collector) smartDisks(ctx context.Context, requested []string, now time.Time) []SmartDiskResult {
+	ids := NormalizeSmartDeviceIDs(requested)
+	if len(ids) == 0 {
+		c.mu.Lock()
+		c.cachedSmart, c.cachedSmartKey, c.lastSmartAt = nil, "", time.Time{}
+		c.mu.Unlock()
+		return nil
+	}
+	key := strings.Join(ids, ",")
+	c.mu.Lock()
+	if c.cachedSmartKey == key && !c.lastSmartAt.IsZero() && now.Sub(c.lastSmartAt) < 5*time.Minute && len(c.cachedSmart) > 0 {
+		cached := append([]SmartDiskResult(nil), c.cachedSmart...)
+		c.mu.Unlock()
+		return cached
+	}
+	c.mu.Unlock()
+	results := CollectSMART(ctx, ids)
+	c.mu.Lock()
+	c.cachedSmart = append([]SmartDiskResult(nil), results...)
+	c.cachedSmartKey = key
+	c.lastSmartAt = now
+	c.mu.Unlock()
+	return results
 }
 
 func filterDisabledPluginResults(results []PluginResult, disabledNames []string) []PluginResult {

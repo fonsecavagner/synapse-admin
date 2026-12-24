@@ -1,7 +1,7 @@
 # Documentação completa do Synapse Admin
 
 > [!TIP]
-> 🍕 **Apoie o projeto.** Se você gostou do projeto, me pague uma pizza. **Pix:** `pix@vagnerfonseca.com.br`
+> 🍕 **Apoie o projeto.** Se você gostou do projeto, me pague uma pizza. **Pix:** `pix@vagnerfonseca.com.br` *Sua contribuição é bem vinda.*
 >
 > O Synapse Admin é desenvolvido de forma independente e distribuído gratuitamente sob a AGPL-3.0. Se ele economizou seu tempo ou ajudou a organizar sua empresa, considere uma contribuição. É opcional, sem contrapartida e não dá acesso a suporte ou licença comercial.
 
@@ -220,6 +220,8 @@ Dashboards Personalizados seleciona cliente, página Grade/Mapa, rotação de **
 Agentes são **push**: iniciam conexão de saída ao servidor, sem listener/porta de entrada no cliente. Intervalos configuráveis da política: **1, 2, 3 ou 5 minutos**, padrão 60 s. Offline padrão: 300 s, ajustável em minutos. Limites padrão: CPU/RAM Warn/Crit **80/95%**, disco **80/90%**, TCP **5.000/15.000**. A política controla CPU, RAM, discos, TCP, rede, serviços, processos e itens/plugins habilitados.
 
 Serviços e discos descobertos permitem seleção e limites individuais. A conta do agente deve consultar serviços, logs e hardware com privilégios necessários. O cliente mantém buffer local cifrado de telemetria (`telemetry-spool/`) e envia ordem/sequência original ao reconectar. Não apague `.spool-key`: sem ele amostras pendentes são irrecuperáveis.
+
+**Discos monitorados via SMART (agente 1.5.0).** No painel do agente há o menu **Discos monitorados via SMART (saúde, temperatura e setores)**: o administrador marca ou desmarca cada disco físico que o agente deve avaliar via SMART e define a temperatura WARN (padrão 50 °C) e CRIT (padrão 60 °C). A seleção vai na política (`smart_devices`); o agente lê **somente os discos marcados** e devolve `smart` (saúde, temperatura, setores pendentes/realocados/não corrigíveis, desgaste e aviso crítico NVMe) e `block_devices` (lista para a tela). Cada disco marcado vira o item `SMART [disco]` em `monitoring_service_latest` com as mesmas regras de notificação e de chamados dos demais itens; discos desmarcados não são lidos nem contam para a saúde do host. No Linux exige `smartmontools` (`smartctl`); NVMe precisa de `CAP_SYS_ADMIN` via drop-in. Passo a passo em [INSTALACAO_AGENTES.md](INSTALACAO_AGENTES.md), seção 6.3.
 
 Checks de API REST executam HTTP local conforme a configuração do agente. Não representam acesso do servidor à rede do cliente. Não há menu de checks DNS/TCP/TLS/HTTP/SSH de alvo; referências técnicas de ferramentas de monitoração não alteram esse conjunto.
 

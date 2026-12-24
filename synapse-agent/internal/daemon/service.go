@@ -164,6 +164,7 @@ func RunOnce(ctx context.Context, configPath string, col *collector.Collector, f
 			}
 			cfg.MonitoredServices = policy.Config.MonitoredServices
 			cfg.MonitoredProcesses = policy.Config.MonitoredProcesses
+			cfg.SmartDevices = collector.NormalizeSmartDeviceIDs(policy.Config.SmartDevices)
 			cfg.SNMPEnabled = policy.Config.SNMPEnabled
 			cfg.ServerSNMPTargets = policy.Config.SNMPTargets
 			cfg.DisabledPluginNames = append([]string(nil), policy.Config.DisabledPluginNames...)

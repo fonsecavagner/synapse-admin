@@ -17,7 +17,7 @@ import (
 	agentcrypto "synapse-agent/internal/crypto"
 )
 
-const AgentVersion = "1.4.2"
+const AgentVersion = "1.5.0"
 
 // AllowedIntervals defines the installation-selectable push intervals in seconds:
 // 1m (default), 2m, 3m, 5m.
@@ -119,6 +119,7 @@ type Config struct {
 	LastErrorAt         string             `json:"last_error_at,omitempty"`
 	MonitoredServices   []string           `json:"monitored_services,omitempty"`
 	MonitoredProcesses  []string           `json:"monitored_processes,omitempty"`
+	SmartDevices        []string           `json:"smart_devices,omitempty"`
 	SNMPEnabled         bool               `json:"snmp_enabled"`
 	AllowLocalSNMP      bool               `json:"allow_local_snmp,omitempty"`
 	LocalSNMPTargets    []SNMPTarget       `json:"local_snmp_targets,omitempty"`
