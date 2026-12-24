@@ -6,6 +6,7 @@ from pathlib import Path
 
 from server_time import parse_timestamp
 from ticket_dashboard import (
+    DEFAULT_TICKET_QUEUE_CATEGORY,
     TICKET_QUEUE_CATEGORIES,
     aggregate_ticket_activity_by_month,
     clear_ticket_selection,
@@ -50,8 +51,17 @@ def test_ticket_queue_categories_match_supported_ticket_states():
     assert "t.is_archived=1" == ticket_queue_predicate("Excluídos")[0]
 
 
-def test_ticket_queue_unknown_category_falls_back_to_all_non_archived():
-    assert ticket_queue_predicate("categoria inválida") == ("t.is_archived=0", [])
+def test_ticket_queue_unknown_category_falls_back_to_open_tickets():
+    assert DEFAULT_TICKET_QUEUE_CATEGORY == "Em aberto"
+    assert ticket_queue_predicate("categoria inválida") == ticket_queue_predicate("Em aberto")
+    assert ticket_queue_predicate("") == ticket_queue_predicate("Em aberto")
+    assert "Resolvido" in ticket_queue_predicate("Em aberto")[0]
+
+
+def test_ticket_queue_defaults_to_open_category():
+    app = APP.read_text(encoding="utf-8")
+    assert 'index=TICKET_QUEUE_CATEGORIES.index(DEFAULT_TICKET_QUEUE_CATEGORY), horizontal=True, key="ticket_queue_category"' in app
+    assert "DEFAULT_TICKET_QUEUE_CATEGORY" in app.split("\n", 60)[42]
 
 
 def test_month_labels_roll_over_year_and_include_current_month():

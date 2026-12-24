@@ -40,7 +40,7 @@ from ticket_attachments import MAX_ATTACHMENT_BYTES, MAX_SUBMISSION_BYTES, colle
 from ticket_retention import RETENTION_PERIODS, count_expired_tickets, validate_retention_config
 from ticket_history import administrator_can_reopen_ticket, operator_can_triage, ticket_history_query, ticket_is_read_only
 from ticket_sla import ticket_sla_deadline, visible_overdue_ticket_ids
-from ticket_dashboard import TICKET_QUEUE_CATEGORIES, aggregate_ticket_activity_by_month, clear_ticket_selection, ticket_chart_style, ticket_month_labels, ticket_queue_predicate
+from ticket_dashboard import DEFAULT_TICKET_QUEUE_CATEGORY, TICKET_QUEUE_CATEGORIES, aggregate_ticket_activity_by_month, clear_ticket_selection, ticket_chart_style, ticket_month_labels, ticket_queue_predicate
 from ticket_timeline import SERVICE_MODES, WORK_CAUSES, WORK_RESULTS, activity_kind_for_status, build_timeline, format_duration, format_local_activity_datetime, matching_reply_templates, total_activity_minutes, visible_timeline_events
 from report_layout import report_column_widths
 from activity_reporting import (
@@ -5842,7 +5842,7 @@ def _render_main_page_content():
         with db() as conn:
             assignee_catalog = conn.execute("SELECT id,full_name,username FROM users WHERE active=1 AND role<>'admin' AND dashboard_viewer=0 ORDER BY full_name").fetchall()
         assignee_labels = {"Todos": None, "Sem responsável": -1, **{f"{u['full_name']} (@{u['username']})": int(u['id']) for u in assignee_catalog}}
-        queue_category = st.radio("Categorias", TICKET_QUEUE_CATEGORIES, horizontal=True, key="ticket_queue_category", on_change=lambda: clear_ticket_selection(st.session_state), label_visibility="collapsed")
+        queue_category = st.radio("Categorias", TICKET_QUEUE_CATEGORIES, index=TICKET_QUEUE_CATEGORIES.index(DEFAULT_TICKET_QUEUE_CATEGORY), horizontal=True, key="ticket_queue_category", on_change=lambda: clear_ticket_selection(st.session_state), label_visibility="collapsed")
         st.caption("Aguardando atendimento reúne chamados nos estados Novo e Em triagem. Categorias como Aguardando aprovação ainda não existem no fluxo/status atual do sistema.")
         filter_cols = st.columns([2.2, 1.2, 1.2, 1.6])
         ticket_search = filter_cols[0].text_input("Buscar chamado", placeholder="Título, cliente, máquina ou solicitante", key="ticket_search_query").strip()

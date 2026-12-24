@@ -72,7 +72,7 @@ A exclusão de máquina exige `can_delete_machines` para operador ou perfil admi
 
 ### Fila, filtros e novo chamado
 
-**Chamados** reúne chamados manuais e importados. **Aguardando atendimento** agrega Novo e Em triagem. Use **Buscar chamado**, **Categorias**, **Status**, **Prioridade** e **Responsável**. A busca considera título, descrição, cliente, empresa, máquina, solicitante e e-mail. A fila mostra 100 itens por página; **Excluídos** mostra registros arquivados, não uma fila ativa.
+**Chamados** reúne chamados manuais e importados. A fila abre sempre na categoria **Em aberto**: Novo, Em triagem, Em andamento e Aguardando cliente, sem Resolvido, Fechado, Cancelado ou arquivados. Para ver todo o histórico escolha **Todos**. **Aguardando atendimento** agrega Novo e Em triagem. Use **Buscar chamado**, **Categorias**, **Status**, **Prioridade** e **Responsável**. A busca considera título, descrição, cliente, empresa, máquina, solicitante e e-mail. A fila mostra 100 itens por página; **Excluídos** mostra registros arquivados, não uma fila ativa.
 
 Estados: **Novo**, **Em triagem**, **Em andamento**, **Aguardando cliente**, **Resolvido**, **Fechado** e **Cancelado**. Prioridades: Baixa, Normal, Alta e Urgente. Novo chamado pede cliente, máquina opcional, nome/e-mail do solicitante, título, descrição, prioridade, responsável e campos personalizados. Máquinas e responsáveis são filtrados pelo acesso e elegibilidade.
 
