@@ -1,0 +1,336 @@
+{
+  "profile": "hardeningkitty-disa-stig",
+  "os": "windows",
+  "categories": [
+    "server",
+    "desktop"
+  ],
+  "family": "hardeningkitty",
+  "benchmark": "HardeningKitty · STIG · Windows 10 / Server 2019",
+  "upstream_version": "HardeningKitty da0976073caa · finding_list_dod_microsoft_windows_10_stig_v2r1_machine.csv",
+  "source": {
+    "url": "https://github.com/scipag/HardeningKitty",
+    "commit": "da0976073caad006c48b2478588c2f7fa572ab46",
+    "retrieved_at": "2026-12-24"
+  },
+  "description": "Avaliação declarativa somente leitura das políticas locais selecionadas do HardeningKitty. Políticas por usuário e critérios não implementados pelo coletor são descartados.",
+  "version": 1,
+  "rules": [
+    {
+      "id": "HK-V-63745",
+      "cis": "63745",
+      "title": "RestrictAnonymousSAM em ['1'] — Acesso à rede: Não permitir a enumeração anônima de contas SAM",
+      "description": "RestrictAnonymousSAM em ['1'] — Acesso à rede: Não permitir a enumeração anônima de contas SAM",
+      "source_title": "Network access: Do not allow anonymous enumeration of SAM accounts",
+      "severity": "high",
+      "on_fail": "CRIT",
+      "learnable": false,
+      "kind": "win_null_sessions",
+      "args": {
+        "keys": {
+          "RestrictAnonymousSAM": [
+            "1"
+          ]
+        }
+      },
+      "remediation": "Set-ItemProperty -Path \"HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Lsa\" -Name RestrictAnonymousSAM -Value 1",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "HK-V-63749",
+      "cis": "63749",
+      "title": "RestrictAnonymous em ['1'] — Acesso à rede: Não permitir a enumeração anônima de contas e compartilhamentos SAM",
+      "description": "RestrictAnonymous em ['1'] — Acesso à rede: Não permitir a enumeração anônima de contas e compartilhamentos SAM",
+      "source_title": "Network access: Do not allow anonymous enumeration of SAM accounts and shares",
+      "severity": "high",
+      "on_fail": "CRIT",
+      "learnable": false,
+      "kind": "win_null_sessions",
+      "args": {
+        "keys": {
+          "RestrictAnonymous": [
+            "1"
+          ]
+        }
+      },
+      "remediation": "Set-ItemProperty -Path \"HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Lsa\" -Name RestrictAnonymous -Value 1",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "HK-V-75147",
+      "cis": "75147",
+      "title": "PUAProtection em ['1'] — Microsoft Defender Antivirus: Configurar a detecção de aplicativos potencialmente indesejados",
+      "description": "PUAProtection em ['1'] — Microsoft Defender Antivirus: Configurar a detecção de aplicativos potencialmente indesejados",
+      "source_title": "Microsoft Defender Antivirus: Configure detection for potentially unwanted applications",
+      "severity": "high",
+      "on_fail": "CRIT",
+      "learnable": false,
+      "kind": "win_defender",
+      "args": {
+        "keys": {
+          "PUAProtection": [
+            "1"
+          ]
+        }
+      },
+      "remediation": "Configure PUAProtection com o valor esperado 1 pelo GPO/Intune; para política local use secpol.msc.",
+      "controls": []
+    },
+    {
+      "id": "HK-V-63405",
+      "cis": "63405",
+      "title": "LockoutDuration em ['15'] — Duração do bloqueio de conta",
+      "description": "LockoutDuration em ['15'] — Duração do bloqueio de conta",
+      "source_title": "Account lockout duration",
+      "severity": "medium",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "win_password_policy",
+      "args": {
+        "keys": {
+          "LockoutDuration": [
+            "15"
+          ]
+        }
+      },
+      "remediation": "Configure LockoutDuration com o valor esperado 15 pelo GPO/Intune; para política local use secpol.msc.",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "HK-V-63409",
+      "cis": "63409",
+      "title": "LockoutBadCount em ['3'] — Limite de tentativas para bloqueio de conta",
+      "description": "LockoutBadCount em ['3'] — Limite de tentativas para bloqueio de conta",
+      "source_title": "Account lockout threshold",
+      "severity": "medium",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "win_password_policy",
+      "args": {
+        "keys": {
+          "LockoutBadCount": [
+            "3"
+          ]
+        }
+      },
+      "remediation": "Configure LockoutBadCount com o valor esperado 3 pelo GPO/Intune; para política local use secpol.msc.",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "HK-V-63413",
+      "cis": "63413",
+      "title": "LockoutObservationWindow em ['15'] — Redefinir o contador de bloqueio da conta",
+      "description": "LockoutObservationWindow em ['15'] — Redefinir o contador de bloqueio da conta",
+      "source_title": "Reset account lockout counter",
+      "severity": "medium",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "win_password_policy",
+      "args": {
+        "keys": {
+          "LockoutObservationWindow": [
+            "15"
+          ]
+        }
+      },
+      "remediation": "Configure LockoutObservationWindow com o valor esperado 15 pelo GPO/Intune; para política local use secpol.msc.",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "HK-V-63423",
+      "cis": "63423",
+      "title": "MinimumPasswordLength em ['14'] — Comprimento mínimo da senha",
+      "description": "MinimumPasswordLength em ['14'] — Comprimento mínimo da senha",
+      "source_title": "Minimum password length",
+      "severity": "medium",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "win_password_policy",
+      "args": {
+        "keys": {
+          "MinimumPasswordLength": [
+            "14"
+          ]
+        }
+      },
+      "remediation": "Configure MinimumPasswordLength com o valor esperado 14 pelo GPO/Intune; para política local use secpol.msc.",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "HK-V-63611",
+      "cis": "",
+      "title": "conta Guest desabilitada — Contas: status da conta Guest",
+      "description": "conta Guest desabilitada — Contas: status da conta Guest",
+      "source_title": "Accounts: Guest account status",
+      "severity": "medium",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "win_guest",
+      "args": {},
+      "remediation": "net user Guest /active:no",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "HK-V-63675",
+      "cis": "63675",
+      "title": "LegalNoticeText em ['required'] — Logon interativo: texto da mensagem para usuários que tentam fazer logon",
+      "description": "LegalNoticeText em ['required'] — Logon interativo: texto da mensagem para usuários que tentam fazer logon",
+      "source_title": "Interactive logon: Message text for users attempting to log on",
+      "severity": "medium",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "win_legal_notice",
+      "args": {
+        "keys": {
+          "LegalNoticeText": [
+            "required"
+          ]
+        }
+      },
+      "remediation": "Configure Legenda e Texto da mensagem de logon em secpol.msc > Opções de Segurança; use texto não vazio e a política organizacional.",
+      "controls": []
+    },
+    {
+      "id": "HK-V-63819",
+      "cis": "63819",
+      "title": "ConsentPromptBehaviorAdmin em ['2'] — Controle de Conta de Usuário: comportamento do prompt de elevação para administradores no Modo de Aprovação de Administrador",
+      "description": "ConsentPromptBehaviorAdmin em ['2'] — Controle de Conta de Usuário: comportamento do prompt de elevação para administradores no Modo de Aprovação de Administrador",
+      "source_title": "User Account Control: Behavior of the elevation prompt for administrators in Admin Approval Mode",
+      "severity": "medium",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "win_uac",
+      "args": {
+        "keys": {
+          "ConsentPromptBehaviorAdmin": [
+            "2"
+          ]
+        }
+      },
+      "remediation": "Set-ItemProperty -Path \"HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\" -Name EnableLUA -Value 1; Set-ItemProperty -Path \"HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\" -Name ConsentPromptBehaviorAdmin -Value 2",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "HK-V-63829",
+      "cis": "63829",
+      "title": "EnableLUA em ['1'] — Controle de Conta de Usuário: executar todos os administradores no Modo de Aprovação de Administrador",
+      "description": "EnableLUA em ['1'] — Controle de Conta de Usuário: executar todos os administradores no Modo de Aprovação de Administrador",
+      "source_title": "User Account Control: Run all administrators in Admin Approval Mode",
+      "severity": "medium",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "win_uac",
+      "args": {
+        "keys": {
+          "EnableLUA": [
+            "1"
+          ]
+        }
+      },
+      "remediation": "Set-ItemProperty -Path \"HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\" -Name EnableLUA -Value 1; Set-ItemProperty -Path \"HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\" -Name ConsentPromptBehaviorAdmin -Value 2",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "HK-V-74723",
+      "cis": "74723",
+      "title": "SMB1 em ['0'] — Configurar o servidor SMB v1",
+      "description": "SMB1 em ['0'] — Configurar o servidor SMB v1",
+      "source_title": "Configure SMB v1 server",
+      "severity": "medium",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "win_smb1",
+      "args": {
+        "keys": {
+          "SMB1": [
+            "0"
+          ]
+        }
+      },
+      "remediation": "Disable-WindowsOptionalFeature -Online -FeatureName SMB1Protocol; Set-SmbServerConfiguration -EnableSMB1Protocol $false",
+      "controls": []
+    },
+    {
+      "id": "HK-V-63681",
+      "cis": "63681",
+      "title": "LegalNoticeCaption em ['required'] — Logon interativo: título da mensagem para usuários que tentam fazer logon",
+      "description": "LegalNoticeCaption em ['required'] — Logon interativo: título da mensagem para usuários que tentam fazer logon",
+      "source_title": "Interactive logon: Message title for users attempting to log on",
+      "severity": "low",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "win_legal_notice",
+      "args": {
+        "keys": {
+          "LegalNoticeCaption": [
+            "required"
+          ]
+        }
+      },
+      "remediation": "Configure Legenda e Texto da mensagem de logon em secpol.msc > Opções de Segurança; use texto não vazio e a política organizacional.",
+      "controls": [
+        "7.3",
+        "3.4",
+        "1.1"
+      ]
+    }
+  ],
+  "coverage": {
+    "upstream_rules": 808,
+    "converted": 13,
+    "discarded": {
+      "critério fora dos kinds/mapping de registro do coletor": 783
+    },
+    "duplicates": 12,
+    "selection_limit_discarded": 0,
+    "files": [
+      "finding_list_dod_microsoft_windows_10_stig_v2r1_machine.csv",
+      "finding_list_dod_microsoft_windows_10_stig_v2r1_user.csv",
+      "finding_list_dod_microsoft_windows_server_2019_dc_stig_v2r1_machine.csv",
+      "finding_list_dod_microsoft_windows_server_2019_dc_stig_v2r1_user.csv",
+      "finding_list_dod_windows_defender_antivirus_stig_v2r1.csv",
+      "finding_list_dod_windows_firewall_stig_v1r7.csv"
+    ]
+  },
+  "metadata_discarded": [
+    "Catálogo com categorias server e desktop; seleção explícita de arquivos: finding_list_dod_microsoft_windows_10_stig_v2r1_machine.csv, finding_list_dod_microsoft_windows_10_stig_v2r1_user.csv, finding_list_dod_microsoft_windows_server_2019_dc_stig_v2r1_machine.csv, finding_list_dod_microsoft_windows_server_2019_dc_stig_v2r1_user.csv, finding_list_dod_windows_defender_antivirus_stig_v2r1.csv, finding_list_dod_windows_firewall_stig_v1r7.csv",
+    "A ausência de política resulta em UNKNOWN; não é sinônimo de configuração insegura.",
+    "Registry, WMI, direitos de usuário e comandos PowerShell upstream fora dos kinds não foram convertidos."
+  ]
+}

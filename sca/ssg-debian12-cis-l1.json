@@ -1,0 +1,1177 @@
+{
+  "profile": "ssg-debian12-cis-l1",
+  "os": "linux",
+  "categories": [
+    "server"
+  ],
+  "family": "ssg",
+  "benchmark": "SCAP Security Guide · DEBIAN12 · CIS Benchmark for Debian 12",
+  "upstream_version": "1.1.0",
+  "source": {
+    "url": "https://github.com/ComplianceAsCode/content",
+    "commit": "d03edcc05eb4fb81034d358a657045283486d40d",
+    "retrieved_at": "2026-12-24"
+  },
+  "description": "Avaliação somente leitura de configuração de segurança. Só critérios integralmente representáveis pelos kinds do Synapse são incluídos.",
+  "version": 1,
+  "rules": [
+    {
+      "id": "D12-SSG-5.1.19-0",
+      "cis": "5.1.19",
+      "title": "PermitEmptyPasswords em ['no'] — Desativar o acesso SSH por meio de senhas vazias | Garantir que sshd PermitEmptyPasswords esteja desativado (Automatizado)",
+      "description": "PermitEmptyPasswords em ['no'] — Desativar o acesso SSH por meio de senhas vazias | Garantir que sshd PermitEmptyPasswords esteja desativado (Automatizado)",
+      "severity": "high",
+      "source_title": "Disable SSH Access via Empty Passwords | Ensure sshd PermitEmptyPasswords is disabled (Automated)",
+      "on_fail": "CRIT",
+      "learnable": false,
+      "kind": "sshd_value",
+      "args": {
+        "keys": {
+          "PermitEmptyPasswords": [
+            "no"
+          ]
+        },
+        "defaults": {
+          "PermitEmptyPasswords": "no"
+        }
+      },
+      "remediation": "printf '%s\\n' 'PermitEmptyPasswords no' > /etc/ssh/sshd_config.d/50-synapse.conf && sshd -t && systemctl reload ssh",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "D12-SSG-1.5.1-40",
+      "cis": "1.5.1",
+      "title": "kernel.randomize_va_space = 2 — Habilitar a randomização do layout do espaço de endereçamento virtual | Garantir que a randomização do layout do espaço de endereçamento esteja habi",
+      "description": "kernel.randomize_va_space = 2 — Habilitar a randomização do layout do espaço de endereçamento virtual | Garantir que a randomização do layout do espaço de endereçamento esteja habi",
+      "severity": "medium",
+      "source_title": "Enable Randomized Layout of Virtual Address Space | Ensure address space layout randomization is enabled (Automated)",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "sysctl",
+      "args": {
+        "values": [
+          {
+            "key": "kernel.randomize_va_space",
+            "expect": [
+              "2"
+            ]
+          }
+        ]
+      },
+      "remediation": "printf '%s\\n' 'kernel.randomize_va_space = 2' > /etc/sysctl.d/90-synapse.conf && sysctl -w kernel.randomize_va_space=2",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "D12-SSG-1.5.2-41",
+      "cis": "1.5.2",
+      "title": "kernel.yama.ptrace_scope = 1 — Restringir o uso de ptrace a processos descendentes | Garantir que ptrace_scope esteja restrito (Automatizado)",
+      "description": "kernel.yama.ptrace_scope = 1 — Restringir o uso de ptrace a processos descendentes | Garantir que ptrace_scope esteja restrito (Automatizado)",
+      "severity": "medium",
+      "source_title": "Restrict usage of ptrace to descendant processes | Ensure ptrace_scope is restricted (Automated)",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "sysctl",
+      "args": {
+        "values": [
+          {
+            "key": "kernel.yama.ptrace_scope",
+            "expect": [
+              "1"
+            ]
+          }
+        ]
+      },
+      "remediation": "printf '%s\\n' 'kernel.yama.ptrace_scope = 1' > /etc/sysctl.d/90-synapse.conf && sysctl -w kernel.yama.ptrace_scope=1",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "D12-SSG-1.5.3-39",
+      "cis": "1.5.3",
+      "title": "fs.suid_dumpable = 0 — Desativar despejos de memória para programas SUID | Garantir que os despejos de memória sejam restritos (Automatizado)",
+      "description": "fs.suid_dumpable = 0 — Desativar despejos de memória para programas SUID | Garantir que os despejos de memória sejam restritos (Automatizado)",
+      "severity": "medium",
+      "source_title": "Disable Core Dumps for SUID programs | Ensure core dumps are restricted (Automated)",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "sysctl",
+      "args": {
+        "values": [
+          {
+            "key": "fs.suid_dumpable",
+            "expect": [
+              "0"
+            ]
+          }
+        ]
+      },
+      "remediation": "printf '%s\\n' 'fs.suid_dumpable = 0' > /etc/sysctl.d/90-synapse.conf && sysctl -w fs.suid_dumpable=0",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "D12-SSG-1.6.4-23",
+      "cis": "1.6.4",
+      "title": "/etc/motd: modo 644, usuário root — Verificar as permissões do banner de mensagem do dia | Garantir que o acesso a /etc/motd esteja configurado (Automatizado)",
+      "description": "/etc/motd: modo 644, usuário root — Verificar as permissões do banner de mensagem do dia | Garantir que o acesso a /etc/motd esteja configurado (Automatizado)",
+      "severity": "medium",
+      "source_title": "Verify permissions on Message of the Day Banner | Ensure access to /etc/motd is configured (Automated)",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "file_perm",
+      "args": {
+        "paths": [
+          {
+            "path": "/etc/motd",
+            "mode": "644",
+            "owner": "root",
+            "optional": false
+          }
+        ]
+      },
+      "remediation": "chmod 644 /etc/motd && chown root:root /etc/motd",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "D12-SSG-1.6.6-22",
+      "cis": "1.6.6",
+      "title": "/etc/issue.net: modo 644, usuário root — Verificar as permissões do banner de login do sistema para conexões remotas | Garantir que o acesso a /etc/issue.net esteja configurado (Au",
+      "description": "/etc/issue.net: modo 644, usuário root — Verificar as permissões do banner de login do sistema para conexões remotas | Garantir que o acesso a /etc/issue.net esteja configurado (Au",
+      "severity": "medium",
+      "source_title": "Verify permissions on System Login Banner for Remote Connections | Ensure access to /etc/issue.net is configured (Automated)",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "file_perm",
+      "args": {
+        "paths": [
+          {
+            "path": "/etc/issue.net",
+            "mode": "644",
+            "owner": "root",
+            "optional": false
+          }
+        ]
+      },
+      "remediation": "chmod 644 /etc/issue.net && chown root:root /etc/issue.net",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "D12-SSG-2.4.1.2-17",
+      "cis": "2.4.1.2",
+      "title": "/etc/crontab: modo 600, usuário root — Verificar permissões em crontab | Garantir que as permissões de /etc/crontab estejam configuradas (Automatizado)",
+      "description": "/etc/crontab: modo 600, usuário root — Verificar permissões em crontab | Garantir que as permissões de /etc/crontab estejam configuradas (Automatizado)",
+      "severity": "medium",
+      "source_title": "Verify Permissions on crontab | Ensure permissions on /etc/crontab are configured (Automated)",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "file_perm",
+      "args": {
+        "paths": [
+          {
+            "path": "/etc/crontab",
+            "mode": "600",
+            "owner": "root",
+            "optional": false
+          }
+        ]
+      },
+      "remediation": "chmod 600 /etc/crontab && chown root:root /etc/crontab",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "D12-SSG-3.3.1-44",
+      "cis": "3.3.1",
+      "title": "net.ipv4.ip_forward = 0 — Desativar o parâmetro do kernel para encaminhamento de IP em interfaces IPv4 | Garantir que o encaminhamento de IP esteja desativado (Automatizado)",
+      "description": "net.ipv4.ip_forward = 0 — Desativar o parâmetro do kernel para encaminhamento de IP em interfaces IPv4 | Garantir que o encaminhamento de IP esteja desativado (Automatizado)",
+      "severity": "medium",
+      "source_title": "Disable Kernel Parameter for IP Forwarding on IPv4 Interfaces | Ensure ip forwarding is disabled (Automated)",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "sysctl",
+      "args": {
+        "values": [
+          {
+            "key": "net.ipv4.ip_forward",
+            "expect": [
+              "0"
+            ]
+          }
+        ]
+      },
+      "remediation": "printf '%s\\n' 'net.ipv4.ip_forward = 0' > /etc/sysctl.d/90-synapse.conf && sysctl -w net.ipv4.ip_forward=0",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "D12-SSG-3.3.2-42",
+      "cis": "3.3.2",
+      "title": "net.ipv4.conf.all.send_redirects = 0 — Desativar o parâmetro do kernel para envio de redirecionamentos ICMP em todas as interfaces IPv4 | Garantir que o envio de redirecionamentos ",
+      "description": "net.ipv4.conf.all.send_redirects = 0 — Desativar o parâmetro do kernel para envio de redirecionamentos ICMP em todas as interfaces IPv4 | Garantir que o envio de redirecionamentos ",
+      "severity": "medium",
+      "source_title": "Disable Kernel Parameter for Sending ICMP Redirects on all IPv4 Interfaces | Ensure packet redirect sending is disabled (Automated)",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "sysctl",
+      "args": {
+        "values": [
+          {
+            "key": "net.ipv4.conf.all.send_redirects",
+            "expect": [
+              "0"
+            ]
+          }
+        ]
+      },
+      "remediation": "printf '%s\\n' 'net.ipv4.conf.all.send_redirects = 0' > /etc/sysctl.d/90-synapse.conf && sysctl -w net.ipv4.conf.all.send_redirects=0",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "D12-SSG-3.3.2-43",
+      "cis": "3.3.2",
+      "title": "net.ipv4.conf.default.send_redirects = 0 — Desativar o parâmetro do kernel para envio de redirecionamentos ICMP em todas as interfaces IPv4 por padrão | Garantir que o envio de red",
+      "description": "net.ipv4.conf.default.send_redirects = 0 — Desativar o parâmetro do kernel para envio de redirecionamentos ICMP em todas as interfaces IPv4 por padrão | Garantir que o envio de red",
+      "severity": "medium",
+      "source_title": "Disable Kernel Parameter for Sending ICMP Redirects on all IPv4 Interfaces by Default | Ensure packet redirect sending is disabled (Automated)",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "sysctl",
+      "args": {
+        "values": [
+          {
+            "key": "net.ipv4.conf.default.send_redirects",
+            "expect": [
+              "0"
+            ]
+          }
+        ]
+      },
+      "remediation": "printf '%s\\n' 'net.ipv4.conf.default.send_redirects = 0' > /etc/sysctl.d/90-synapse.conf && sysctl -w net.ipv4.conf.default.send_redirects=0",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "D12-SSG-5.1.10-12",
+      "cis": "5.1.10",
+      "title": "HostbasedAuthentication em ['no'] — Desativar a autenticação baseada em host | Garantir que sshd HostbasedAuthentication esteja desativado (Automatizado)",
+      "description": "HostbasedAuthentication em ['no'] — Desativar a autenticação baseada em host | Garantir que sshd HostbasedAuthentication esteja desativado (Automatizado)",
+      "severity": "medium",
+      "source_title": "Disable Host-Based Authentication | Ensure sshd HostbasedAuthentication is disabled (Automated)",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "sshd_value",
+      "args": {
+        "keys": {
+          "HostbasedAuthentication": [
+            "no"
+          ]
+        },
+        "defaults": {
+          "HostbasedAuthentication": "no"
+        }
+      },
+      "remediation": "printf '%s\\n' 'HostbasedAuthentication no' > /etc/ssh/sshd_config.d/50-synapse.conf && sshd -t && systemctl reload ssh",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "D12-SSG-5.1.11-34",
+      "cis": "5.1.11",
+      "title": "IgnoreRhosts em ['yes'] — Desativar o suporte SSH a arquivos .rhosts | Garantir que sshd IgnoreRhosts esteja ativado (Automatizado)",
+      "description": "IgnoreRhosts em ['yes'] — Desativar o suporte SSH a arquivos .rhosts | Garantir que sshd IgnoreRhosts esteja ativado (Automatizado)",
+      "severity": "medium",
+      "source_title": "Disable SSH Support for .rhosts Files | Ensure sshd IgnoreRhosts is enabled (Automated)",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "sshd_value",
+      "args": {
+        "keys": {
+          "IgnoreRhosts": [
+            "yes"
+          ]
+        },
+        "defaults": {
+          "IgnoreRhosts": "yes"
+        }
+      },
+      "remediation": "printf '%s\\n' 'IgnoreRhosts yes' > /etc/ssh/sshd_config.d/50-synapse.conf && sshd -t && systemctl reload ssh",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "D12-SSG-5.1.20-35",
+      "cis": "5.1.20",
+      "title": "PermitRootLogin em ['no'] — Desativar o login SSH do root | Garantir que sshd PermitRootLogin esteja desativado (Automatizado)",
+      "description": "PermitRootLogin em ['no'] — Desativar o login SSH do root | Garantir que sshd PermitRootLogin esteja desativado (Automatizado)",
+      "severity": "medium",
+      "source_title": "Disable SSH Root Login | Ensure sshd PermitRootLogin is disabled (Automated)",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "sshd_value",
+      "args": {
+        "keys": {
+          "PermitRootLogin": [
+            "no"
+          ]
+        },
+        "defaults": {
+          "PermitRootLogin": "no"
+        }
+      },
+      "remediation": "printf '%s\\n' 'PermitRootLogin no' > /etc/ssh/sshd_config.d/50-synapse.conf && sshd -t && systemctl reload ssh",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "D12-SSG-5.1.21-36",
+      "cis": "5.1.21",
+      "title": "PermitUserEnvironment em ['no'] — Não permitir opções de ambiente SSH | Garantir que sshd PermitUserEnvironment esteja desativado (Automatizado)",
+      "description": "PermitUserEnvironment em ['no'] — Não permitir opções de ambiente SSH | Garantir que sshd PermitUserEnvironment esteja desativado (Automatizado)",
+      "severity": "medium",
+      "source_title": "Do Not Allow SSH Environment Options | Ensure sshd PermitUserEnvironment is disabled (Automated)",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "sshd_value",
+      "args": {
+        "keys": {
+          "PermitUserEnvironment": [
+            "no"
+          ]
+        },
+        "defaults": {
+          "PermitUserEnvironment": "no"
+        }
+      },
+      "remediation": "printf '%s\\n' 'PermitUserEnvironment no' > /etc/ssh/sshd_config.d/50-synapse.conf && sshd -t && systemctl reload ssh",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "D12-SSG-5.1.22-37",
+      "cis": "5.1.22",
+      "title": "UsePAM em ['yes'] — Habilitar PAM | Garantir que sshd UsePAM esteja habilitado (Automatizado)",
+      "description": "UsePAM em ['yes'] — Habilitar PAM | Garantir que sshd UsePAM esteja habilitado (Automatizado)",
+      "severity": "medium",
+      "source_title": "Enable PAM | Ensure sshd UsePAM is enabled (Automated)",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "sshd_value",
+      "args": {
+        "keys": {
+          "UsePAM": [
+            "yes"
+          ]
+        },
+        "defaults": {
+          "UsePAM": "yes"
+        }
+      },
+      "remediation": "printf '%s\\n' 'UsePAM yes' > /etc/ssh/sshd_config.d/50-synapse.conf && sshd -t && systemctl reload ssh",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "D12-SSG-5.1.5-38",
+      "cis": "5.1.5",
+      "title": "Banner em ['/etc/issue.net'] — Habilitar o banner de aviso SSH | Garantir que sshd Banner esteja configurado (Automatizado)",
+      "description": "Banner em ['/etc/issue.net'] — Habilitar o banner de aviso SSH | Garantir que sshd Banner esteja configurado (Automatizado)",
+      "severity": "medium",
+      "source_title": "Enable SSH Warning Banner | Ensure sshd Banner is configured (Automated)",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "sshd_value",
+      "args": {
+        "keys": {
+          "Banner": [
+            "/etc/issue.net"
+          ]
+        },
+        "defaults": {
+          "Banner": "/etc/issue.net"
+        }
+      },
+      "remediation": "printf '%s\\n' 'Banner /etc/issue.net' > /etc/ssh/sshd_config.d/50-synapse.conf && sshd -t && systemctl reload ssh",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "D12-SSG-5.3.3.2.1-3",
+      "cis": "5.3.3.2.1",
+      "title": "/etc/security/pwquality.conf; difok ge 2 — Garantir que o PAM imponha os requisitos de senha - Número mínimo de caracteres diferentes | Garantir que o número de caracteres alterado",
+      "description": "/etc/security/pwquality.conf; difok ge 2 — Garantir que o PAM imponha os requisitos de senha - Número mínimo de caracteres diferentes | Garantir que o número de caracteres alterado",
+      "severity": "medium",
+      "source_title": "Ensure PAM Enforces Password Requirements - Minimum Different Characters | Ensure password number of changed characters is configured (Automated)",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "keyfile",
+      "args": {
+        "file": "/etc/security/pwquality.conf",
+        "values": [
+          {
+            "key": "difok",
+            "op": "ge",
+            "value": "2"
+          }
+        ]
+      },
+      "remediation": "grep -q '^[[:space:]]*difok' /etc/security/pwquality.conf && sed -i -E 's/^[[:space:]]*difok[[:space:]]*=.*/difok = 2/' /etc/security/pwquality.conf || printf '%s\\n' 'difok = 2' >> /etc/security/pwquality.conf",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "D12-SSG-5.3.3.2.2-9",
+      "cis": "5.3.3.2.2",
+      "title": "/etc/security/pwquality.conf; minlen ge 14 — Garantir que o PAM imponha os requisitos de senha - Comprimento mínimo | Garantir que o comprimento mínimo da senha esteja configurado ",
+      "description": "/etc/security/pwquality.conf; minlen ge 14 — Garantir que o PAM imponha os requisitos de senha - Comprimento mínimo | Garantir que o comprimento mínimo da senha esteja configurado ",
+      "severity": "medium",
+      "source_title": "Ensure PAM Enforces Password Requirements - Minimum Length | Ensure minimum password length is configured (Automated)",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "keyfile",
+      "args": {
+        "file": "/etc/security/pwquality.conf",
+        "values": [
+          {
+            "key": "minlen",
+            "op": "ge",
+            "value": "14"
+          }
+        ]
+      },
+      "remediation": "grep -q '^[[:space:]]*minlen' /etc/security/pwquality.conf && sed -i -E 's/^[[:space:]]*minlen[[:space:]]*=.*/minlen = 14/' /etc/security/pwquality.conf || printf '%s\\n' 'minlen = 14' >> /etc/security/pwquality.conf",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "D12-SSG-5.3.3.2.3-1",
+      "cis": "5.3.3.2.3",
+      "title": "/etc/security/pwquality.conf; dcredit le 1 — Garantir que o PAM imponha os requisitos de senha - Número mínimo de caracteres numéricos | Garantir que a complexidade da senha esteja",
+      "description": "/etc/security/pwquality.conf; dcredit le 1 — Garantir que o PAM imponha os requisitos de senha - Número mínimo de caracteres numéricos | Garantir que a complexidade da senha esteja",
+      "severity": "medium",
+      "source_title": "Ensure PAM Enforces Password Requirements - Minimum Digit Characters | Ensure password complexity is configured (Manual)",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "keyfile",
+      "args": {
+        "file": "/etc/security/pwquality.conf",
+        "values": [
+          {
+            "key": "dcredit",
+            "op": "le",
+            "value": "1"
+          }
+        ]
+      },
+      "remediation": "grep -q '^[[:space:]]*dcredit' /etc/security/pwquality.conf && sed -i -E 's/^[[:space:]]*dcredit[[:space:]]*=.*/dcredit = 1/' /etc/security/pwquality.conf || printf '%s\\n' 'dcredit = 1' >> /etc/security/pwquality.conf",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "D12-SSG-5.3.3.2.3-10",
+      "cis": "5.3.3.2.3",
+      "title": "/etc/security/pwquality.conf; ocredit le 1 — Garantir que o PAM imponha os requisitos de senha - Número mínimo de caracteres especiais | Garantir que a complexidade da senha esteja",
+      "description": "/etc/security/pwquality.conf; ocredit le 1 — Garantir que o PAM imponha os requisitos de senha - Número mínimo de caracteres especiais | Garantir que a complexidade da senha esteja",
+      "severity": "medium",
+      "source_title": "Ensure PAM Enforces Password Requirements - Minimum Special Characters | Ensure password complexity is configured (Manual)",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "keyfile",
+      "args": {
+        "file": "/etc/security/pwquality.conf",
+        "values": [
+          {
+            "key": "ocredit",
+            "op": "le",
+            "value": "1"
+          }
+        ]
+      },
+      "remediation": "grep -q '^[[:space:]]*ocredit' /etc/security/pwquality.conf && sed -i -E 's/^[[:space:]]*ocredit[[:space:]]*=.*/ocredit = 1/' /etc/security/pwquality.conf || printf '%s\\n' 'ocredit = 1' >> /etc/security/pwquality.conf",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "D12-SSG-5.3.3.2.3-11",
+      "cis": "5.3.3.2.3",
+      "title": "/etc/security/pwquality.conf; ucredit le 1 — Garantir que o PAM imponha os requisitos de senha - Número mínimo de caracteres maiúsculos | Garantir que a complexidade da senha estej",
+      "description": "/etc/security/pwquality.conf; ucredit le 1 — Garantir que o PAM imponha os requisitos de senha - Número mínimo de caracteres maiúsculos | Garantir que a complexidade da senha estej",
+      "severity": "medium",
+      "source_title": "Ensure PAM Enforces Password Requirements - Minimum Uppercase Characters | Ensure password complexity is configured (Manual)",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "keyfile",
+      "args": {
+        "file": "/etc/security/pwquality.conf",
+        "values": [
+          {
+            "key": "ucredit",
+            "op": "le",
+            "value": "1"
+          }
+        ]
+      },
+      "remediation": "grep -q '^[[:space:]]*ucredit' /etc/security/pwquality.conf && sed -i -E 's/^[[:space:]]*ucredit[[:space:]]*=.*/ucredit = 1/' /etc/security/pwquality.conf || printf '%s\\n' 'ucredit = 1' >> /etc/security/pwquality.conf",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "D12-SSG-5.3.3.2.3-5",
+      "cis": "5.3.3.2.3",
+      "title": "/etc/security/pwquality.conf; lcredit le 1 — Garantir que o PAM imponha os requisitos de senha - Número mínimo de caracteres minúsculos | Garantir que a complexidade da senha estej",
+      "description": "/etc/security/pwquality.conf; lcredit le 1 — Garantir que o PAM imponha os requisitos de senha - Número mínimo de caracteres minúsculos | Garantir que a complexidade da senha estej",
+      "severity": "medium",
+      "source_title": "Ensure PAM Enforces Password Requirements - Minimum Lowercase Characters | Ensure password complexity is configured (Manual)",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "keyfile",
+      "args": {
+        "file": "/etc/security/pwquality.conf",
+        "values": [
+          {
+            "key": "lcredit",
+            "op": "le",
+            "value": "1"
+          }
+        ]
+      },
+      "remediation": "grep -q '^[[:space:]]*lcredit' /etc/security/pwquality.conf && sed -i -E 's/^[[:space:]]*lcredit[[:space:]]*=.*/lcredit = 1/' /etc/security/pwquality.conf || printf '%s\\n' 'lcredit = 1' >> /etc/security/pwquality.conf",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "D12-SSG-5.3.3.2.3-8",
+      "cis": "5.3.3.2.3",
+      "title": "/etc/security/pwquality.conf; minclass ge 4 — Garantir que o PAM imponha os requisitos de senha - Número mínimo de categorias diferentes | Garantir que a complexidade da senha este",
+      "description": "/etc/security/pwquality.conf; minclass ge 4 — Garantir que o PAM imponha os requisitos de senha - Número mínimo de categorias diferentes | Garantir que a complexidade da senha este",
+      "severity": "medium",
+      "source_title": "Ensure PAM Enforces Password Requirements - Minimum Different Categories | Ensure password complexity is configured (Manual)",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "keyfile",
+      "args": {
+        "file": "/etc/security/pwquality.conf",
+        "values": [
+          {
+            "key": "minclass",
+            "op": "ge",
+            "value": "4"
+          }
+        ]
+      },
+      "remediation": "grep -q '^[[:space:]]*minclass' /etc/security/pwquality.conf && sed -i -E 's/^[[:space:]]*minclass[[:space:]]*=.*/minclass = 4/' /etc/security/pwquality.conf || printf '%s\\n' 'minclass = 4' >> /etc/security/pwquality.conf",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "D12-SSG-5.3.3.2.4-6",
+      "cis": "5.3.3.2.4",
+      "title": "/etc/security/pwquality.conf; maxrepeat le 3 — Definir o número máximo de caracteres consecutivos repetidos na senha | Garantir que o número de caracteres consecutivos iguais na se",
+      "description": "/etc/security/pwquality.conf; maxrepeat le 3 — Definir o número máximo de caracteres consecutivos repetidos na senha | Garantir que o número de caracteres consecutivos iguais na se",
+      "severity": "medium",
+      "source_title": "Set Password Maximum Consecutive Repeating Characters | Ensure password same consecutive characters is configured (Automated)",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "keyfile",
+      "args": {
+        "file": "/etc/security/pwquality.conf",
+        "values": [
+          {
+            "key": "maxrepeat",
+            "op": "le",
+            "value": "3"
+          }
+        ]
+      },
+      "remediation": "grep -q '^[[:space:]]*maxrepeat' /etc/security/pwquality.conf && sed -i -E 's/^[[:space:]]*maxrepeat[[:space:]]*=.*/maxrepeat = 3/' /etc/security/pwquality.conf || printf '%s\\n' 'maxrepeat = 3' >> /etc/security/pwquality.conf",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "D12-SSG-5.3.3.2.5-7",
+      "cis": "5.3.3.2.5",
+      "title": "/etc/security/pwquality.conf; maxsequence le 3 — Limitar o número máximo de caracteres consecutivos em senhas | Garantir que o número máximo de caracteres consecutivos em senhas es",
+      "description": "/etc/security/pwquality.conf; maxsequence le 3 — Limitar o número máximo de caracteres consecutivos em senhas | Garantir que o número máximo de caracteres consecutivos em senhas es",
+      "severity": "medium",
+      "source_title": "Limit the maximum number of sequential characters in passwords | Ensure password maximum sequential characters is configured (Automated)",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "keyfile",
+      "args": {
+        "file": "/etc/security/pwquality.conf",
+        "values": [
+          {
+            "key": "maxsequence",
+            "op": "le",
+            "value": "3"
+          }
+        ]
+      },
+      "remediation": "grep -q '^[[:space:]]*maxsequence' /etc/security/pwquality.conf && sed -i -E 's/^[[:space:]]*maxsequence[[:space:]]*=.*/maxsequence = 3/' /etc/security/pwquality.conf || printf '%s\\n' 'maxsequence = 3' >> /etc/security/pwquality.conf",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "D12-SSG-5.3.3.2.6-2",
+      "cis": "5.3.3.2.6",
+      "title": "/etc/security/pwquality.conf; dictcheck eq 1 — Garantir que o PAM imponha os requisitos de senha - Impedir o uso de palavras de dicionário | Garantir que a verificação de senha em ",
+      "description": "/etc/security/pwquality.conf; dictcheck eq 1 — Garantir que o PAM imponha os requisitos de senha - Impedir o uso de palavras de dicionário | Garantir que a verificação de senha em ",
+      "severity": "medium",
+      "source_title": "Ensure PAM Enforces Password Requirements - Prevent the Use of Dictionary Words | Ensure password dictionary check is enabled (Automated)",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "keyfile",
+      "args": {
+        "file": "/etc/security/pwquality.conf",
+        "values": [
+          {
+            "key": "dictcheck",
+            "op": "eq",
+            "value": "1"
+          }
+        ]
+      },
+      "remediation": "grep -q '^[[:space:]]*dictcheck' /etc/security/pwquality.conf && sed -i -E 's/^[[:space:]]*dictcheck[[:space:]]*=.*/dictcheck = 1/' /etc/security/pwquality.conf || printf '%s\\n' 'dictcheck = 1' >> /etc/security/pwquality.conf",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "D12-SSG-5.3.3.2.7-4",
+      "cis": "5.3.3.2.7",
+      "title": "/etc/security/pwquality.conf; enforcing eq 1 — Garantir que PAM imponha os requisitos de senha - Aplicação | Garantir que a verificação da qualidade da senha seja aplicada (Automat",
+      "description": "/etc/security/pwquality.conf; enforcing eq 1 — Garantir que PAM imponha os requisitos de senha - Aplicação | Garantir que a verificação da qualidade da senha seja aplicada (Automat",
+      "severity": "medium",
+      "source_title": "Ensure PAM Enforces Password Requirements - Enforcing | Ensure password quality checking is enforced (Automated)",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "keyfile",
+      "args": {
+        "file": "/etc/security/pwquality.conf",
+        "values": [
+          {
+            "key": "enforcing",
+            "op": "eq",
+            "value": "1"
+          }
+        ]
+      },
+      "remediation": "grep -q '^[[:space:]]*enforcing' /etc/security/pwquality.conf && sed -i -E 's/^[[:space:]]*enforcing[[:space:]]*=.*/enforcing = 1/' /etc/security/pwquality.conf || printf '%s\\n' 'enforcing = 1' >> /etc/security/pwquality.conf",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "D12-SSG-6.1.4.1-29",
+      "cis": "6.1.4.1",
+      "title": "/var/log/auth.log: modo 640, usuário root — Verificar permissões no arquivo /var/log/auth.log | Garantir que o acesso a todos os arquivos de log esteja configurado (Automatizado)",
+      "description": "/var/log/auth.log: modo 640, usuário root — Verificar permissões no arquivo /var/log/auth.log | Garantir que o acesso a todos os arquivos de log esteja configurado (Automatizado)",
+      "severity": "medium",
+      "source_title": "Verify Permissions on /var/log/auth.log File | Ensure access to all logfiles has been configured (Automated)",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "file_perm",
+      "args": {
+        "paths": [
+          {
+            "path": "/var/log/auth.log",
+            "mode": "640",
+            "owner": "root",
+            "optional": true
+          }
+        ]
+      },
+      "remediation": "chmod 640 /var/log/auth.log && chown root:root /var/log/auth.log",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "D12-SSG-6.1.4.1-30",
+      "cis": "6.1.4.1",
+      "title": "/var/log/secure: modo 640, usuário root — Verificar permissões no arquivo /var/log/secure | Garantir que o acesso a todos os arquivos de log esteja configurado (Automatizado)",
+      "description": "/var/log/secure: modo 640, usuário root — Verificar permissões no arquivo /var/log/secure | Garantir que o acesso a todos os arquivos de log esteja configurado (Automatizado)",
+      "severity": "medium",
+      "source_title": "Verify Permissions on /var/log/secure File | Ensure access to all logfiles has been configured (Automated)",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "file_perm",
+      "args": {
+        "paths": [
+          {
+            "path": "/var/log/secure",
+            "mode": "640",
+            "owner": "root",
+            "optional": true
+          }
+        ]
+      },
+      "remediation": "chmod 640 /var/log/secure && chown root:root /var/log/secure",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "D12-SSG-6.1.4.1-31",
+      "cis": "6.1.4.1",
+      "title": "/var/log/syslog: modo 640, usuário root — Verificar permissões no arquivo /var/log/syslog | Garantir que o acesso a todos os arquivos de log esteja configurado (Automatizado)",
+      "description": "/var/log/syslog: modo 640, usuário root — Verificar permissões no arquivo /var/log/syslog | Garantir que o acesso a todos os arquivos de log esteja configurado (Automatizado)",
+      "severity": "medium",
+      "source_title": "Verify Permissions on /var/log/syslog File | Ensure access to all logfiles has been configured (Automated)",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "file_perm",
+      "args": {
+        "paths": [
+          {
+            "path": "/var/log/syslog",
+            "mode": "640",
+            "owner": "root",
+            "optional": true
+          }
+        ]
+      },
+      "remediation": "chmod 640 /var/log/syslog && chown root:root /var/log/syslog",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "D12-SSG-7.1.1-24",
+      "cis": "7.1.1",
+      "title": "/etc/passwd: modo 644, usuário root — Verificar permissões no arquivo passwd | Garantir que as permissões de /etc/passwd estejam configuradas (Automatizado)",
+      "description": "/etc/passwd: modo 644, usuário root — Verificar permissões no arquivo passwd | Garantir que as permissões de /etc/passwd estejam configuradas (Automatizado)",
+      "severity": "medium",
+      "source_title": "Verify Permissions on passwd File | Ensure permissions on /etc/passwd are configured (Automated)",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "file_perm",
+      "args": {
+        "paths": [
+          {
+            "path": "/etc/passwd",
+            "mode": "644",
+            "owner": "root",
+            "optional": false
+          }
+        ]
+      },
+      "remediation": "chmod 644 /etc/passwd && chown root:root /etc/passwd",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "D12-SSG-7.1.10-25",
+      "cis": "7.1.10",
+      "title": "/etc/security/opasswd: modo 600, usuário root — Verificar permissões no arquivo /etc/security/opasswd | Garantir que as permissões de /etc/security/opasswd estejam configuradas (Au",
+      "description": "/etc/security/opasswd: modo 600, usuário root — Verificar permissões no arquivo /etc/security/opasswd | Garantir que as permissões de /etc/security/opasswd estejam configuradas (Au",
+      "severity": "medium",
+      "source_title": "Verify Permissions on /etc/security/opasswd File | Ensure permissions on /etc/security/opasswd are configured (Automated)",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "file_perm",
+      "args": {
+        "paths": [
+          {
+            "path": "/etc/security/opasswd",
+            "mode": "600",
+            "owner": "root",
+            "optional": false
+          }
+        ]
+      },
+      "remediation": "chmod 600 /etc/security/opasswd && chown root:root /etc/security/opasswd",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "D12-SSG-7.1.10-26",
+      "cis": "7.1.10",
+      "title": "/etc/security/opasswd.old: modo 600, usuário root — Verificar permissões no arquivo /etc/security/opasswd.old | Garantir que as permissões de /etc/security/opasswd estejam configur",
+      "description": "/etc/security/opasswd.old: modo 600, usuário root — Verificar permissões no arquivo /etc/security/opasswd.old | Garantir que as permissões de /etc/security/opasswd estejam configur",
+      "severity": "medium",
+      "source_title": "Verify Permissions on /etc/security/opasswd.old File | Ensure permissions on /etc/security/opasswd are configured (Automated)",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "file_perm",
+      "args": {
+        "paths": [
+          {
+            "path": "/etc/security/opasswd.old",
+            "mode": "600",
+            "owner": "root",
+            "optional": false
+          }
+        ]
+      },
+      "remediation": "chmod 600 /etc/security/opasswd.old && chown root:root /etc/security/opasswd.old",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "D12-SSG-7.1.2-15",
+      "cis": "7.1.2",
+      "title": "/etc/passwd-: modo 644, usuário root — Verificar permissões no arquivo passwd de backup | Garantir que as permissões de /etc/passwd- estejam configuradas (Automatizado)",
+      "description": "/etc/passwd-: modo 644, usuário root — Verificar permissões no arquivo passwd de backup | Garantir que as permissões de /etc/passwd- estejam configuradas (Automatizado)",
+      "severity": "medium",
+      "source_title": "Verify Permissions on Backup passwd File | Ensure permissions on /etc/passwd- are configured (Automated)",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "file_perm",
+      "args": {
+        "paths": [
+          {
+            "path": "/etc/passwd-",
+            "mode": "644",
+            "owner": "root",
+            "optional": false
+          }
+        ]
+      },
+      "remediation": "chmod 644 /etc/passwd- && chown root:root /etc/passwd-",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "D12-SSG-7.1.3-20",
+      "cis": "7.1.3",
+      "title": "/etc/group: modo 644, usuário root — Verificar permissões no arquivo group | Garantir que as permissões de /etc/group estejam configuradas (Automatizado)",
+      "description": "/etc/group: modo 644, usuário root — Verificar permissões no arquivo group | Garantir que as permissões de /etc/group estejam configuradas (Automatizado)",
+      "severity": "medium",
+      "source_title": "Verify Permissions on group File | Ensure permissions on /etc/group are configured (Automated)",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "file_perm",
+      "args": {
+        "paths": [
+          {
+            "path": "/etc/group",
+            "mode": "644",
+            "owner": "root",
+            "optional": false
+          }
+        ]
+      },
+      "remediation": "chmod 644 /etc/group && chown root:root /etc/group",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "D12-SSG-7.1.4-13",
+      "cis": "7.1.4",
+      "title": "/etc/group-: modo 644, usuário root — Verificar permissões no arquivo group de backup | Garantir que as permissões de /etc/group- estejam configuradas (Automatizado)",
+      "description": "/etc/group-: modo 644, usuário root — Verificar permissões no arquivo group de backup | Garantir que as permissões de /etc/group- estejam configuradas (Automatizado)",
+      "severity": "medium",
+      "source_title": "Verify Permissions on Backup group File | Ensure permissions on /etc/group- are configured (Automated)",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "file_perm",
+      "args": {
+        "paths": [
+          {
+            "path": "/etc/group-",
+            "mode": "644",
+            "owner": "root",
+            "optional": false
+          }
+        ]
+      },
+      "remediation": "chmod 644 /etc/group- && chown root:root /etc/group-",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "D12-SSG-7.1.5-27",
+      "cis": "7.1.5",
+      "title": "/etc/shadow: modo 640, usuário root — Verificar permissões no arquivo shadow | Garantir que as permissões de /etc/shadow estejam configuradas (Automatizado)",
+      "description": "/etc/shadow: modo 640, usuário root — Verificar permissões no arquivo shadow | Garantir que as permissões de /etc/shadow estejam configuradas (Automatizado)",
+      "severity": "medium",
+      "source_title": "Verify Permissions on shadow File | Ensure permissions on /etc/shadow are configured (Automated)",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "file_perm",
+      "args": {
+        "paths": [
+          {
+            "path": "/etc/shadow",
+            "mode": "640",
+            "owner": "root",
+            "optional": false
+          }
+        ]
+      },
+      "remediation": "chmod 640 /etc/shadow && chown root:root /etc/shadow",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "D12-SSG-7.1.6-16",
+      "cis": "7.1.6",
+      "title": "/etc/shadow-: modo 640, usuário root — Verificar permissões no arquivo shadow de backup | Garantir que as permissões de /etc/shadow- estejam configuradas (Automatizado)",
+      "description": "/etc/shadow-: modo 640, usuário root — Verificar permissões no arquivo shadow de backup | Garantir que as permissões de /etc/shadow- estejam configuradas (Automatizado)",
+      "severity": "medium",
+      "source_title": "Verify Permissions on Backup shadow File | Ensure permissions on /etc/shadow- are configured (Automated)",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "file_perm",
+      "args": {
+        "paths": [
+          {
+            "path": "/etc/shadow-",
+            "mode": "640",
+            "owner": "root",
+            "optional": false
+          }
+        ]
+      },
+      "remediation": "chmod 640 /etc/shadow- && chown root:root /etc/shadow-",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "D12-SSG-7.1.7-21",
+      "cis": "7.1.7",
+      "title": "/etc/gshadow: modo 640, usuário root — Verificar permissões no arquivo gshadow | Garantir que as permissões de /etc/gshadow estejam configuradas (Automatizado)",
+      "description": "/etc/gshadow: modo 640, usuário root — Verificar permissões no arquivo gshadow | Garantir que as permissões de /etc/gshadow estejam configuradas (Automatizado)",
+      "severity": "medium",
+      "source_title": "Verify Permissions on gshadow File | Ensure permissions on /etc/gshadow are configured (Automated)",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "file_perm",
+      "args": {
+        "paths": [
+          {
+            "path": "/etc/gshadow",
+            "mode": "640",
+            "owner": "root",
+            "optional": false
+          }
+        ]
+      },
+      "remediation": "chmod 640 /etc/gshadow && chown root:root /etc/gshadow",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "D12-SSG-7.1.8-14",
+      "cis": "7.1.8",
+      "title": "/etc/gshadow-: modo 640, usuário root — Verificar permissões no arquivo gshadow de backup | Garantir que as permissões de /etc/gshadow- estejam configuradas (Automatizado)",
+      "description": "/etc/gshadow-: modo 640, usuário root — Verificar permissões no arquivo gshadow de backup | Garantir que as permissões de /etc/gshadow- estejam configuradas (Automatizado)",
+      "severity": "medium",
+      "source_title": "Verify Permissions on Backup gshadow File | Ensure permissions on /etc/gshadow- are configured (Automated)",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "file_perm",
+      "args": {
+        "paths": [
+          {
+            "path": "/etc/gshadow-",
+            "mode": "640",
+            "owner": "root",
+            "optional": false
+          }
+        ]
+      },
+      "remediation": "chmod 640 /etc/gshadow- && chown root:root /etc/gshadow-",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "D12-SSG-7.1.9-28",
+      "cis": "7.1.9",
+      "title": "/etc/shells: modo 644, usuário root — Verificar permissões no arquivo /etc/shells | Garantir que as permissões de /etc/shells estejam configuradas (Automatizado)",
+      "description": "/etc/shells: modo 644, usuário root — Verificar permissões no arquivo /etc/shells | Garantir que as permissões de /etc/shells estejam configuradas (Automatizado)",
+      "severity": "medium",
+      "source_title": "Verify Permissions on /etc/shells File | Ensure permissions on /etc/shells are configured (Automated)",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "file_perm",
+      "args": {
+        "paths": [
+          {
+            "path": "/etc/shells",
+            "mode": "644",
+            "owner": "root",
+            "optional": false
+          }
+        ]
+      },
+      "remediation": "chmod 644 /etc/shells && chown root:root /etc/shells",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "D12-SSG-5.1.14-45",
+      "cis": "5.1.14",
+      "title": "LogLevel em ['INFO'] — Definir LogLevel como INFO | Garantir que sshd LogLevel esteja configurado (Automatizado)",
+      "description": "LogLevel em ['INFO'] — Definir LogLevel como INFO | Garantir que sshd LogLevel esteja configurado (Automatizado)",
+      "severity": "low",
+      "source_title": "Set LogLevel to INFO | Ensure sshd LogLevel is configured (Automated)",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "sshd_value",
+      "args": {
+        "keys": {
+          "LogLevel": [
+            "INFO"
+          ]
+        },
+        "defaults": {
+          "LogLevel": "INFO"
+        }
+      },
+      "remediation": "printf '%s\\n' 'LogLevel INFO' > /etc/ssh/sshd_config.d/50-synapse.conf && sshd -t && systemctl reload ssh",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    }
+  ],
+  "coverage": {
+    "upstream_rules": 508,
+    "converted": 42,
+    "discarded": {
+      "critério não representável/efeito de serviço ou arquivo composto": 194,
+      "template/checagem sem mapeamento integral de leitura": 216,
+      "arquivo/diretório com variável ou glob não representável": 22,
+      "variáveis upstream não resolvidas": 19,
+      "sysctl sem valor numérico fixo": 1,
+      "valor esperado não resolvido": 10
+    },
+    "duplicates": 0,
+    "selection_limit_discarded": 0,
+    "control_document": "upstream/content/controls/cis_debian12.yml",
+    "cis_control_version": "1.1.0"
+  },
+  "metadata_discarded": [
+    "critério não representável/efeito de serviço ou arquivo composto",
+    "template/checagem sem mapeamento integral de leitura",
+    "arquivo/diretório com variável ou glob não representável",
+    "variáveis upstream não resolvidas",
+    "sysctl sem valor numérico fixo",
+    "valor esperado não resolvido"
+  ]
+}

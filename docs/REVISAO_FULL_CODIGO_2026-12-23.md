@@ -28,7 +28,7 @@ A tela de relatório de tempo de atendimento consulta atividades entre datas, ma
 
 O fragmento do dashboard do cliente consulta status atual e várias séries históricas, inclusive janelas de até 365 dias. Ele pode recalcular o mesmo intervalo em atualizações sucessivas sem novos eventos.
 
-**Próxima melhoria recomendada:** medir latência e leituras para 300–500 hosts. Avaliar índices compostos, cache curto e agregados por hora/dia somente depois de comparar planos e resultados.
+**Próxima melhoria recomendada:** testar acima de 800 hosts (até 400 agentes foi medido neste documento; 600 e 800 foram medidos com dados sintéticos em [SEGURANCA_SERVIDOR_ANTIATAQUES.md](SEGURANCA_SERVIDOR_ANTIATAQUES.md)). Avaliar índices compostos, cache curto e agregados por hora/dia somente depois de comparar planos e resultados.
 
 ### Revisão de segurança
 

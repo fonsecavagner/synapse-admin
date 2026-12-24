@@ -30,6 +30,7 @@ from pathlib import Path
 from crm import CRM_ACTIVITY_TYPES, CRM_SOURCES, CRM_STAGE_PROBABILITY, CRM_STAGES, crm_user_can_edit, money_to_cents, parse_br_date, render_crm_page, validate_activity, validate_opportunity
 from finance_integrations import parse_ofx, send_configured_email, validate_configured_email, validate_signature_image
 from login_security import next_account_lockout_state
+from security_events import log_security_event, normalize_ip as _security_normalize_ip
 from proposals import proposals_user_can_view, render_proposals_page, render_public_acceptance_page
 from licensing import render_source_offer
 from mfa import consume_recovery_code, encode_recovery_digests, generate_recovery_codes, generate_totp_secret, matching_totp_counter, otpauth_uri, verify_totp
@@ -39,7 +40,7 @@ from ticket_attachments import MAX_ATTACHMENT_BYTES, MAX_SUBMISSION_BYTES, colle
 from ticket_retention import RETENTION_PERIODS, count_expired_tickets, validate_retention_config
 from ticket_history import administrator_can_reopen_ticket, operator_can_triage, ticket_history_query, ticket_is_read_only
 from ticket_sla import ticket_sla_deadline, visible_overdue_ticket_ids
-from ticket_dashboard import TICKET_QUEUE_CATEGORIES, aggregate_ticket_activity_by_month, clear_ticket_selection, ticket_chart_style, ticket_month_labels, ticket_queue_predicate
+from ticket_dashboard import DEFAULT_TICKET_QUEUE_CATEGORY, TICKET_QUEUE_CATEGORIES, aggregate_ticket_activity_by_month, clear_ticket_selection, ticket_chart_style, ticket_month_labels, ticket_queue_predicate
 from ticket_timeline import SERVICE_MODES, WORK_CAUSES, WORK_RESULTS, activity_kind_for_status, build_timeline, format_duration, format_local_activity_datetime, matching_reply_templates, total_activity_minutes, visible_timeline_events
 from report_layout import report_column_widths
 from activity_reporting import (
@@ -1113,6 +1114,83 @@ def _initialize_db_schema():
                 value_encrypted BYTEA NOT NULL,
                 updated_at TEXT NOT NULL,
                 updated_by TEXT NOT NULL DEFAULT ''
+            );
+            CREATE TABLE IF NOT EXISTS sca_overrides (
+                scope_type TEXT NOT NULL CHECK(scope_type IN ('client','machine')),
+                scope_id INTEGER NOT NULL,
+                rule_id TEXT NOT NULL,
+                disabled INTEGER NOT NULL DEFAULT 0 CHECK(disabled IN (0,1)),
+                on_fail TEXT NOT NULL DEFAULT '' CHECK(on_fail IN ('','CRIT','WARN')),
+                updated_by TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY(scope_type, scope_id, rule_id)
+            );
+            CREATE TABLE IF NOT EXISTS sca_exceptions (
+                id BIGSERIAL PRIMARY KEY,
+                machine_id INTEGER NOT NULL REFERENCES machines(id) ON DELETE CASCADE,
+                rule_id TEXT NOT NULL,
+                value_key TEXT NOT NULL DEFAULT '',
+                label TEXT NOT NULL DEFAULT '',
+                source TEXT NOT NULL DEFAULT 'manual' CHECK(source IN ('manual','learned')),
+                status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','disabled','obsolete')),
+                reason TEXT NOT NULL DEFAULT '',
+                created_by TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                last_seen_at TEXT NOT NULL DEFAULT '',
+                expires_at TEXT NOT NULL DEFAULT '',
+                obsolete_at TEXT NOT NULL DEFAULT '',
+                UNIQUE(machine_id, rule_id, value_key, source)
+            );
+            CREATE INDEX IF NOT EXISTS idx_sca_exceptions_machine ON sca_exceptions(machine_id, status);
+            CREATE TABLE IF NOT EXISTS sca_catalog_profiles (
+                profile TEXT NOT NULL,
+                version INTEGER NOT NULL,
+                status TEXT NOT NULL CHECK(status IN ('active','superseded','pending','rejected','retired')),
+                os TEXT NOT NULL,
+                categories TEXT NOT NULL DEFAULT '[]',
+                family TEXT NOT NULL DEFAULT 'custom',
+                benchmark TEXT NOT NULL DEFAULT '',
+                description TEXT NOT NULL DEFAULT '',
+                upstream_version TEXT NOT NULL DEFAULT '',
+                source_json TEXT NOT NULL DEFAULT '{}',
+                rules_json TEXT NOT NULL,
+                rules_count INTEGER NOT NULL DEFAULT 0,
+                checksum TEXT NOT NULL DEFAULT '',
+                origin TEXT NOT NULL DEFAULT 'builtin' CHECK(origin IN ('builtin','import','feed')),
+                origin_ref TEXT NOT NULL DEFAULT '',
+                changelog_json TEXT NOT NULL DEFAULT '{}',
+                created_by TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                approved_by TEXT NOT NULL DEFAULT '',
+                approved_at TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY(profile, version)
+            );
+            CREATE INDEX IF NOT EXISTS idx_sca_catalog_status ON sca_catalog_profiles(status, profile);
+            CREATE TABLE IF NOT EXISTS sca_catalog_events (
+                id BIGSERIAL PRIMARY KEY,
+                profile TEXT NOT NULL DEFAULT '',
+                version INTEGER NOT NULL DEFAULT 0,
+                action TEXT NOT NULL,
+                actor TEXT NOT NULL DEFAULT '',
+                detail_json TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS vuln_osv_cache (
+                qkey TEXT PRIMARY KEY,
+                ecosystem TEXT NOT NULL,
+                name TEXT NOT NULL,
+                version TEXT NOT NULL,
+                checked_at TEXT NOT NULL,
+                findings_json TEXT NOT NULL DEFAULT '[]'
+            );
+            CREATE TABLE IF NOT EXISTS vuln_osv_details (
+                vuln_id TEXT PRIMARY KEY,
+                checked_at TEXT NOT NULL,
+                severity TEXT NOT NULL DEFAULT 'unknown',
+                cvss REAL NOT NULL DEFAULT 0,
+                summary TEXT NOT NULL DEFAULT '',
+                fixed_version TEXT NOT NULL DEFAULT '',
+                aliases_json TEXT NOT NULL DEFAULT '[]'
             );
         """)
         conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_machines_client_number ON machines(client_id,client_machine_number)")
@@ -2393,6 +2471,14 @@ def get_login_client_key():
     return "ip:" + hmac.new(secret, str(client_ip).encode("utf-8"), hashlib.sha256).hexdigest()
 
 
+def get_login_client_ip():
+    """IP de origem (texto) apenas para o log de bloqueio do fail2ban."""
+    try:
+        return _security_normalize_ip(st.context.ip_address)
+    except Exception:
+        return None
+
+
 def get_login_account_key(username):
     normalized = str(username or "").strip().casefold()
     if not normalized:
@@ -3480,6 +3566,7 @@ def set_login(cookie_controller):
                         valid_proof, new_recovery_hashes = consume_recovery_code(proof, pending_user["mfa_recovery_hashes"])
                 if not valid_proof:
                     failures, cooldown = record_login_failure(client_key, account_key)
+                    log_security_event("mfa_failure", get_login_client_ip(), account=get_login_account_key(pending_user["username"]) or "-", detail="mfa")
                     audit_event("MFA_FAILED", "user", pending_user["id"], {"failure_count": failures, "cooldown_seconds": cooldown}, actor=dict(pending_user))
                     st.error("Código inválido ou expirado. Tente novamente.")
                 else:
@@ -3553,6 +3640,7 @@ def set_login(cookie_controller):
             checked_keys.append(account_key)
         blocked_seconds = login_rate_limit_remaining(*checked_keys)
         if blocked_seconds:
+            log_security_event("login_blocked", get_login_client_ip(), account=get_login_account_key(username) or "-", seconds=int(blocked_seconds))
             st.error(f"Usuário ou senha incorretos, ou conta desativada. Tente novamente em {blocked_seconds} s.")
         else:
             if row and row["active"] and verify_password(entered, row["password_hash"]):
@@ -3568,6 +3656,7 @@ def set_login(cookie_controller):
                     st.rerun()
             else:
                 failures, cooldown = record_login_failure(client_key, account_key if row and row["active"] else None)
+                log_security_event("auth_failure", get_login_client_ip(), account=get_login_account_key(username) or "-", detail="password")
                 audit_event("LOGIN_FAILED", "user", username.strip(), {"username_attempt": username.strip(), "failure_count_for_origin": failures, "cooldown_seconds": cooldown}, actor={"username": username.strip() or "unknown", "id": None})
                 st.error("Usuário ou senha incorretos, ou conta desativada.")
     st.stop()
@@ -3614,6 +3703,19 @@ def monitor_idle_session():
 get_fernet()
 configure_session_logger()
 init_db()
+_SCA_CATALOG_BOOTSTRAPPED = globals().get("_SCA_CATALOG_BOOTSTRAPPED", False)
+if not _SCA_CATALOG_BOOTSTRAPPED:
+    try:
+        import sca_catalog_store as _sca_catalog_store
+        import security_sca as _security_sca_boot
+        with db() as _sca_conn:
+            _sca_boot_settings = _security_sca_boot.load_sca_settings(_sca_conn, get_fernet())
+            _sca_catalog_store.sync_builtin_profiles(
+                _sca_conn, auto_approve=bool(_sca_boot_settings.get("auto_approve_builtin")))
+        _SCA_CATALOG_BOOTSTRAPPED = True
+    except Exception:  # noqa: BLE001 - catálogo nunca deve impedir a inicialização do painel
+        import logging as _sca_logging
+        _sca_logging.getLogger("synapse_sca").warning("sca_catalog_bootstrap_failed", exc_info=True)
 if os.getenv("SYNAPSE_TICKET_WORKER_MANAGED") != "1" and os.getenv("SYNAPSE_DISABLE_INLINE_TICKET_WORKER") != "1":
     start_background_worker(DB_PATH)
 auth_cookie_controller = HttpOnlyAuthCookieController(key=AUTH_COOKIE_CONTROLLER_KEY)
@@ -5007,7 +5109,7 @@ def _render_main_page_content():
 
         st.divider()
         st.subheader("Regras de classificação automática por cliente")
-        st.caption("As regras são avaliadas para cada mensagem que possa abrir novo chamado; todos os critérios da mesma regra precisam corresponder (E). Comparações são sem distinção entre maiúsculas/minúsculas. Há correspondência exata, trecho literal e regex restrita (até um quantificador; sem grupos/alternância, para reduzir risco de regex lenta). Regras conflitantes ou sem correspondência ficam para classificação manual; domínios cadastrados no cliente são usados apenas quando não há regra ativa. Assunto pode sugerir thread, mas associa automaticamente apenas com remetente igual, prefixo de resposta e uma única thread aberta; sugestões incertas ficam marcadas para revisão.")
+        st.caption("As regras são avaliadas para cada mensagem que possa abrir novo chamado. Com vários itens de comparação, a regra pode exigir todos eles (E) ou qualquer um deles (OU). Comparações são sem distinção entre maiúsculas/minúsculas. Há correspondência exata, trecho literal e regex restrita (até um quantificador; sem grupos/alternância, para reduzir risco de regex lenta). Regras conflitantes ou sem correspondência ficam para classificação manual; domínios cadastrados no cliente são usados apenas quando nenhuma regra corresponde. Assunto pode sugerir thread, mas associa automaticamente apenas com remetente igual, prefixo de resposta e uma única thread aberta; sugestões incertas ficam marcadas para revisão.")
         rule_config = load_integration_setting("ticket_email_classification_rules")
         classification_rules = rule_config.get("rules", [])
         if not isinstance(classification_rules, list):
@@ -5024,40 +5126,65 @@ def _render_main_page_content():
             "body_contains": "Corpo — contém parte",
             "body_regex": "Corpo — regex restrita",
         }
+        classification_match_mode_labels = {
+            "all": "Todos os itens (E)",
+            "any": "Qualquer item (OU)",
+        }
         if rule_client_options:
             with st.expander("Adicionar regra de classificação", expanded=not classification_rules):
                 if st.session_state.pop("_ticket_rule_new_clear", False):
                     for key in list(st.session_state):
-                        if key == "ticket_rule_new_count" or key.startswith("ticket_rule_new_"):
+                        if key.startswith("ticket_rule_new_"):
                             st.session_state.pop(key, None)
-                st.caption("Todos os critérios desta regra precisam corresponder (E). Você pode repetir tipos de critério com valores diferentes.")
-                if "ticket_rule_new_count" not in st.session_state:
-                    st.session_state["ticket_rule_new_count"] = 1
-                new_condition_count = st.selectbox("Quantidade de itens para comparação", range(1, 11), key="ticket_rule_new_count")
+                new_rule_notice = st.session_state.pop("_ticket_rule_new_notice", None)
+                if new_rule_notice:
+                    st.success(new_rule_notice)
+                # Cada criação/cancelamento incrementa a versão: as chaves mudam e todos os
+                # campos do formulário voltam aos valores padrão (mesmo reenviados pelo form).
+                new_rule_version = int(st.session_state.get("ticket_rule_new_version", 0) or 0)
+                new_prefix = f"ticket_rule_new_{new_rule_version}_"
+
+                def reset_new_rule_form():
+                    st.session_state["ticket_rule_new_version"] = new_rule_version + 1
+                    for key in [k for k in st.session_state if k.startswith("ticket_rule_new_") and not k.startswith(new_prefix)]:
+                        st.session_state.pop(key, None)
+
+                st.caption("Escolha se todos os itens de comparação precisam corresponder (E) ou se basta qualquer um (OU). Você pode repetir tipos de critério com valores diferentes.")
+                new_condition_count = st.selectbox("Quantidade de itens para comparação", range(1, 11), index=0, key=f"{new_prefix}count")
+                new_match_mode = "all"
+                if new_condition_count > 1:
+                    new_match_mode = st.selectbox(
+                        "Combinar os itens de comparação", list(classification_match_mode_labels),
+                        format_func=lambda item: classification_match_mode_labels[item], index=0,
+                        key=f"{new_prefix}mode",
+                        help="E: a regra só vale se todos os itens corresponderem. OU: a regra vale se pelo menos um item corresponder.",
+                    )
                 with st.form("ticket_email_classification_rule_new"):
-                    new_rule_name = st.text_input("Nome da regra", max_chars=100, placeholder="Ex.: Suporte do Cliente A", key="ticket_rule_new_name")
+                    new_rule_name = st.text_input("Nome da regra", max_chars=100, placeholder="Ex.: Suporte do Cliente A", key=f"{new_prefix}name")
                     new_conditions = []
                     for condition_index in range(new_condition_count):
                         st.markdown(f"**Item de comparação {condition_index + 1}**")
                         type_col, value_col = st.columns([1, 2])
-                        condition_type = type_col.selectbox("Critério", list(rule_type_labels), format_func=lambda item: rule_type_labels[item], key=f"ticket_rule_new_type_{condition_index}")
-                        condition_value = value_col.text_input("Valor a comparar", max_chars=1000, key=f"ticket_rule_new_value_{condition_index}", help="E-mail, domínio ou texto completo/parcial. Para regex: até 256 caracteres e um único quantificador; grupos e alternância não são aceitos.")
+                        condition_type = type_col.selectbox("Critério", list(rule_type_labels), format_func=lambda item: rule_type_labels[item], key=f"{new_prefix}type_{condition_index}")
+                        condition_value = value_col.text_input("Valor a comparar", max_chars=1000, key=f"{new_prefix}value_{condition_index}", help="E-mail, domínio ou texto completo/parcial. Para regex: até 256 caracteres e um único quantificador; grupos e alternância não são aceitos.")
                         new_conditions.append({"match_type": condition_type, "value": condition_value})
-                    new_rule_client = st.selectbox("Classificar para o cliente", list(rule_client_options), key="ticket_rule_new_client")
-                    new_rule_enabled = st.checkbox("Regra ativa", value=True, key="ticket_rule_new_enabled")
+                    new_rule_client = st.selectbox("Classificar para o cliente", list(rule_client_options), key=f"{new_prefix}client")
+                    new_rule_enabled = st.checkbox("Regra ativa", value=True, key=f"{new_prefix}enabled")
                     create_classification_rule = st.form_submit_button("Adicionar regra", type="primary")
                     cancel_new_classification_rule = st.form_submit_button("Cancelar e limpar campos")
                 if cancel_new_classification_rule:
+                    reset_new_rule_form()
                     st.session_state["_ticket_rule_new_clear"] = True
                     st.rerun(scope="fragment")
                 if create_classification_rule:
                     try:
-                        normalized_rule = validate_email_classification_rule({"id": secrets.token_hex(16), "name": new_rule_name, "conditions": new_conditions, "client_id": rule_client_options[new_rule_client], "enabled": new_rule_enabled, "sort_order": len(classification_rules)})
+                        normalized_rule = validate_email_classification_rule({"id": secrets.token_hex(16), "name": new_rule_name, "conditions": new_conditions, "match_mode": new_match_mode, "client_id": rule_client_options[new_rule_client], "enabled": new_rule_enabled, "sort_order": len(classification_rules)})
                         classification_rules.append(normalized_rule)
                         save_integration_setting("ticket_email_classification_rules", {"rules": classification_rules})
-                        audit_event("CREATE_TICKET_EMAIL_CLASSIFICATION_RULE", "integration", normalized_rule["id"], {"condition_count": len(normalized_rule["conditions"]), "client_id": normalized_rule["client_id"], "enabled": normalized_rule["enabled"]})
+                        audit_event("CREATE_TICKET_EMAIL_CLASSIFICATION_RULE", "integration", normalized_rule["id"], {"condition_count": len(normalized_rule["conditions"]), "match_mode": normalized_rule["match_mode"], "client_id": normalized_rule["client_id"], "enabled": normalized_rule["enabled"]})
+                        reset_new_rule_form()
                         st.session_state["_ticket_rule_new_clear"] = True
-                        st.success("Regra salva. Todos os itens de comparação foram armazenados cifrados.")
+                        st.session_state["_ticket_rule_new_notice"] = "Regra salva. Os campos foram limpos para a próxima regra; todos os itens de comparação foram armazenados cifrados."
                         st.rerun(scope="fragment")
                     except ValueError as exc:
                         st.error(str(exc))
@@ -5073,9 +5200,11 @@ def _render_main_page_content():
                 current_client_label = next((label for label, client_id in rule_client_options.items() if client_id == selected_client_id), None)
                 summary_conditions = stored_rule.get("conditions")
                 summary_count = len(summary_conditions) if isinstance(summary_conditions, list) and summary_conditions else 1
-                with st.expander(f"{stored_rule.get('name') or 'Regra sem nome'} · {summary_count} critério(s), todos obrigatórios · {'Ativa' if stored_rule.get('enabled', True) else 'Inativa'}"):
+                summary_combine = "qualquer critério (OU)" if stored_rule.get("match_mode") == "any" else "todos obrigatórios (E)"
+                with st.expander(f"{stored_rule.get('name') or 'Regra sem nome'} · {summary_count} critério(s), {summary_combine} · {'Ativa' if stored_rule.get('enabled', True) else 'Inativa'}"):
                     if rule_client_options:
                         selected_index = client_option_labels.index(current_client_label) if current_client_label else 0
+                        raw_match_mode = str(stored_rule.get("match_mode") or "all")
                         raw_conditions = stored_rule.get("conditions")
                         if not isinstance(raw_conditions, list) or not raw_conditions:
                             raw_conditions = [{"match_type": stored_rule.get("match_type"), "value": stored_rule.get("value", "")}]
@@ -5083,11 +5212,22 @@ def _render_main_page_content():
                         edit_count_key = f"ticket_rule_conditions_count_{rule_id}"
                         if st.session_state.pop(f"_ticket_rule_edit_clear_{rule_id}", False):
                             for key in list(st.session_state):
-                                if key.startswith(f"ticket_rule_name_{rule_id}") or key.startswith(f"ticket_rule_conditions_count_{rule_id}") or key.startswith(f"ticket_rule_condition_{rule_id}_") or key.startswith(f"ticket_rule_client_{rule_id}") or key.startswith(f"ticket_rule_enabled_{rule_id}"):
+                                if key.startswith(f"ticket_rule_name_{rule_id}") or key.startswith(f"ticket_rule_conditions_count_{rule_id}") or key.startswith(f"ticket_rule_condition_{rule_id}_") or key.startswith(f"ticket_rule_client_{rule_id}") or key.startswith(f"ticket_rule_enabled_{rule_id}") or key.startswith(f"ticket_rule_mode_{rule_id}"):
                                     st.session_state.pop(key, None)
                         if edit_count_key not in st.session_state:
                             st.session_state[edit_count_key] = len(raw_conditions)
                         edit_condition_count = st.selectbox("Quantidade de itens para comparação", range(1, 11), key=edit_count_key)
+                        edit_match_mode = "all"
+                        if edit_condition_count > 1:
+                            mode_key = f"ticket_rule_mode_{rule_id}"
+                            if mode_key not in st.session_state:
+                                st.session_state[mode_key] = raw_match_mode if raw_match_mode in classification_match_mode_labels else "all"
+                            edit_match_mode = st.selectbox(
+                                "Combinar os itens de comparação", list(classification_match_mode_labels),
+                                format_func=lambda item: classification_match_mode_labels[item],
+                                key=mode_key,
+                                help="E: a regra só vale se todos os itens corresponderem. OU: a regra vale se pelo menos um item corresponder.",
+                            )
                         for condition_index in range(edit_condition_count):
                             condition = raw_conditions[condition_index] if condition_index < len(raw_conditions) else {"match_type": "email_exact", "value": ""}
                             type_key = f"ticket_rule_condition_{rule_id}_{condition_index}_type"
@@ -5118,10 +5258,10 @@ def _render_main_page_content():
                             st.rerun(scope="fragment")
                         if save_rule:
                             try:
-                                normalized_rule = validate_email_classification_rule({"id": rule_id, "name": edit_rule_name, "conditions": edit_conditions, "client_id": rule_client_options[edit_rule_client], "enabled": edit_rule_enabled, "sort_order": stored_rule.get("sort_order", rule_index)})
+                                normalized_rule = validate_email_classification_rule({"id": rule_id, "name": edit_rule_name, "conditions": edit_conditions, "match_mode": edit_match_mode, "client_id": rule_client_options[edit_rule_client], "enabled": edit_rule_enabled, "sort_order": stored_rule.get("sort_order", rule_index)})
                                 classification_rules[rule_index] = normalized_rule
                                 save_integration_setting("ticket_email_classification_rules", {"rules": classification_rules})
-                                audit_event("UPDATE_TICKET_EMAIL_CLASSIFICATION_RULE", "integration", rule_id, {"condition_count": len(normalized_rule["conditions"]), "client_id": normalized_rule["client_id"], "enabled": normalized_rule["enabled"]})
+                                audit_event("UPDATE_TICKET_EMAIL_CLASSIFICATION_RULE", "integration", rule_id, {"condition_count": len(normalized_rule["conditions"]), "match_mode": normalized_rule["match_mode"], "client_id": normalized_rule["client_id"], "enabled": normalized_rule["enabled"]})
                                 st.success("Regra atualizada.")
                                 st.rerun(scope="fragment")
                             except ValueError as exc:
@@ -5792,7 +5932,7 @@ def _render_main_page_content():
         with db() as conn:
             assignee_catalog = conn.execute("SELECT id,full_name,username FROM users WHERE active=1 AND role<>'admin' AND dashboard_viewer=0 ORDER BY full_name").fetchall()
         assignee_labels = {"Todos": None, "Sem responsável": -1, **{f"{u['full_name']} (@{u['username']})": int(u['id']) for u in assignee_catalog}}
-        queue_category = st.radio("Categorias", TICKET_QUEUE_CATEGORIES, horizontal=True, key="ticket_queue_category", on_change=lambda: clear_ticket_selection(st.session_state), label_visibility="collapsed")
+        queue_category = st.radio("Categorias", TICKET_QUEUE_CATEGORIES, index=TICKET_QUEUE_CATEGORIES.index(DEFAULT_TICKET_QUEUE_CATEGORY), horizontal=True, key="ticket_queue_category", on_change=lambda: clear_ticket_selection(st.session_state), label_visibility="collapsed")
         st.caption("Aguardando atendimento reúne chamados nos estados Novo e Em triagem. Categorias como Aguardando aprovação ainda não existem no fluxo/status atual do sistema.")
         filter_cols = st.columns([2.2, 1.2, 1.2, 1.6])
         ticket_search = filter_cols[0].text_input("Buscar chamado", placeholder="Título, cliente, máquina ou solicitante", key="ticket_search_query").strip()

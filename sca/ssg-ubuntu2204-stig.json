@@ -1,0 +1,607 @@
+{
+  "profile": "ssg-ubuntu2204-stig",
+  "os": "linux",
+  "categories": [
+    "server",
+    "desktop"
+  ],
+  "family": "stig",
+  "benchmark": "SCAP Security Guide · UBUNTU2204 · Canonical Ubuntu 22.04 LTS Security Technical Implementation Guide (STIG)",
+  "upstream_version": "V2R8",
+  "source": {
+    "url": "https://github.com/ComplianceAsCode/content",
+    "commit": "d03edcc05eb4fb81034d358a657045283486d40d",
+    "retrieved_at": "2026-12-24"
+  },
+  "description": "Avaliação somente leitura de configuração de segurança. Só critérios integralmente representáveis pelos kinds do Synapse são incluídos.",
+  "version": 1,
+  "rules": [
+    {
+      "id": "U22-STIG-UBTU-22-255025",
+      "cis": "",
+      "title": "PermitEmptyPasswords em ['no'] — Desativar o acesso SSH por meio de senhas vazias | O Ubuntu 22.04 LTS não deve permitir login autônomo ou automático via SSH.",
+      "description": "PermitEmptyPasswords em ['no'] — Desativar o acesso SSH por meio de senhas vazias | O Ubuntu 22.04 LTS não deve permitir login autônomo ou automático via SSH.",
+      "severity": "high",
+      "source_title": "Disable SSH Access via Empty Passwords | Ubuntu 22.04 LTS must not allow unattended or automatic login via SSH.",
+      "on_fail": "CRIT",
+      "learnable": false,
+      "kind": "sshd_value",
+      "args": {
+        "keys": {
+          "PermitEmptyPasswords": [
+            "no"
+          ]
+        },
+        "defaults": {
+          "PermitEmptyPasswords": "no"
+        }
+      },
+      "remediation": "printf '%s\\n' 'PermitEmptyPasswords no' > /etc/ssh/sshd_config.d/50-synapse.conf && sshd -t && systemctl reload ssh",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "U22-STIG-UBTU-22-213020",
+      "cis": "",
+      "title": "kernel.randomize_va_space = 2 — Habilitar a randomização do layout do espaço de endereçamento virtual | Ubuntu 22.04 LTS deve implementar a randomização do layout do espaço de ende",
+      "description": "kernel.randomize_va_space = 2 — Habilitar a randomização do layout do espaço de endereçamento virtual | Ubuntu 22.04 LTS deve implementar a randomização do layout do espaço de ende",
+      "severity": "medium",
+      "source_title": "Enable Randomized Layout of Virtual Address Space | Ubuntu 22.04 LTS must implement address space layout randomization to protect its memory from unauthorized code execution.",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "sysctl",
+      "args": {
+        "values": [
+          {
+            "key": "kernel.randomize_va_space",
+            "expect": [
+              "2"
+            ]
+          }
+        ]
+      },
+      "remediation": "printf '%s\\n' 'kernel.randomize_va_space = 2' > /etc/sysctl.d/90-synapse.conf && sysctl -w kernel.randomize_va_space=2",
+      "controls": [
+        "4.8",
+        "4.4"
+      ]
+    },
+    {
+      "id": "U22-STIG-UBTU-22-232030",
+      "cis": "",
+      "title": "/var/log/syslog: modo 640, usuário root — Verificar permissões no arquivo /var/log/syslog | O Ubuntu 22.04 LTS deve configurar o arquivo \"/var/log/syslog\" com o modo \"640\" ou menos",
+      "description": "/var/log/syslog: modo 640, usuário root — Verificar permissões no arquivo /var/log/syslog | O Ubuntu 22.04 LTS deve configurar o arquivo \"/var/log/syslog\" com o modo \"640\" ou menos",
+      "severity": "medium",
+      "source_title": "Verify Permissions on /var/log/syslog File | Ubuntu 22.04 LTS must configure \"/var/log/syslog\" file with mode \"640\" or less permissive.",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "file_perm",
+      "args": {
+        "paths": [
+          {
+            "path": "/var/log/syslog",
+            "mode": "640",
+            "owner": "root",
+            "optional": true
+          }
+        ]
+      },
+      "remediation": "chmod 640 /var/log/syslog && chown root:root /var/log/syslog",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "U22-STIG-UBTU-22-232140",
+      "cis": "",
+      "title": "/usr/bin/journalctl: modo 740, usuário root — Verificar as permissões do comando journal | O Ubuntu 22.04 LTS deve ser configurado para que o comando \"journalctl\" não possa ser ace",
+      "description": "/usr/bin/journalctl: modo 740, usuário root — Verificar as permissões do comando journal | O Ubuntu 22.04 LTS deve ser configurado para que o comando \"journalctl\" não possa ser ace",
+      "severity": "medium",
+      "source_title": "Verify Permissions on the journal command | Ubuntu 22.04 LTS must be configured so that the \"journalctl\" command is not accessible by unauthorized users.",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "file_perm",
+      "args": {
+        "paths": [
+          {
+            "path": "/usr/bin/journalctl",
+            "mode": "740",
+            "owner": "root",
+            "optional": true
+          }
+        ]
+      },
+      "remediation": "chmod 740 /usr/bin/journalctl && chown root:root /usr/bin/journalctl",
+      "controls": [
+        "8.2",
+        "8.4"
+      ]
+    },
+    {
+      "id": "U22-STIG-UBTU-22-255020",
+      "cis": "",
+      "title": "Banner em ['/etc/issue.net'] — Habilitar o banner de aviso SSH | Ubuntu 22.04 LTS deve exibir o Aviso Padrão Obrigatório do DOD sobre Notificação e Consentimento antes de conceder ",
+      "description": "Banner em ['/etc/issue.net'] — Habilitar o banner de aviso SSH | Ubuntu 22.04 LTS deve exibir o Aviso Padrão Obrigatório do DOD sobre Notificação e Consentimento antes de conceder ",
+      "severity": "medium",
+      "source_title": "Enable SSH Warning Banner | Ubuntu 22.04 LTS must display the Standard Mandatory DOD Notice and Consent Banner before granting any local or remote connection to the system.",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "sshd_value",
+      "args": {
+        "keys": {
+          "Banner": [
+            "/etc/issue.net"
+          ]
+        },
+        "defaults": {
+          "Banner": "/etc/issue.net"
+        }
+      },
+      "remediation": "printf '%s\\n' 'Banner /etc/issue.net' > /etc/ssh/sshd_config.d/50-synapse.conf && sshd -t && systemctl reload ssh",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "U22-STIG-UBTU-22-255025-15",
+      "cis": "",
+      "title": "PermitUserEnvironment em ['no'] — Não permitir opções de ambiente SSH | Ubuntu 22.04 LTS não deve permitir login SSH sem supervisão ou automático.",
+      "description": "PermitUserEnvironment em ['no'] — Não permitir opções de ambiente SSH | Ubuntu 22.04 LTS não deve permitir login SSH sem supervisão ou automático.",
+      "severity": "medium",
+      "source_title": "Do Not Allow SSH Environment Options | Ubuntu 22.04 LTS must not allow unattended or automatic login via SSH.",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "sshd_value",
+      "args": {
+        "keys": {
+          "PermitUserEnvironment": [
+            "no"
+          ]
+        },
+        "defaults": {
+          "PermitUserEnvironment": "no"
+        }
+      },
+      "remediation": "printf '%s\\n' 'PermitUserEnvironment no' > /etc/ssh/sshd_config.d/50-synapse.conf && sshd -t && systemctl reload ssh",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "U22-STIG-UBTU-22-255040",
+      "cis": "",
+      "title": "X11Forwarding em ['no'] — Desativar o encaminhamento X11 | Ubuntu 22.04 LTS deve ser configurado para desativar conexões X remotas, exceto quando necessárias para atender a requisi",
+      "description": "X11Forwarding em ['no'] — Desativar o encaminhamento X11 | Ubuntu 22.04 LTS deve ser configurado para desativar conexões X remotas, exceto quando necessárias para atender a requisi",
+      "severity": "medium",
+      "source_title": "Disable X11 Forwarding | Ubuntu 22.04 LTS must be configured so that remote X connections are disabled, unless to fulfill documented and validated mission requirements.",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "sshd_value",
+      "args": {
+        "keys": {
+          "X11Forwarding": [
+            "no"
+          ]
+        },
+        "defaults": {
+          "X11Forwarding": "no"
+        }
+      },
+      "remediation": "printf '%s\\n' 'X11Forwarding no' > /etc/ssh/sshd_config.d/50-synapse.conf && sshd -t && systemctl reload ssh",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "U22-STIG-UBTU-22-255045",
+      "cis": "",
+      "title": "X11UseLocalhost em ['yes'] — Impedir que hosts remotos se conectem ao monitor de exibição proxy | O daemon SSH do Ubuntu 22.04 LTS deve impedir que hosts remotos se conectem ao mon",
+      "description": "X11UseLocalhost em ['yes'] — Impedir que hosts remotos se conectem ao monitor de exibição proxy | O daemon SSH do Ubuntu 22.04 LTS deve impedir que hosts remotos se conectem ao mon",
+      "severity": "medium",
+      "source_title": "Prevent remote hosts from connecting to the proxy display | Ubuntu 22.04 LTS SSH daemon must prevent remote hosts from connecting to the proxy display.",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "sshd_value",
+      "args": {
+        "keys": {
+          "X11UseLocalhost": [
+            "yes"
+          ]
+        },
+        "defaults": {
+          "X11UseLocalhost": "yes"
+        }
+      },
+      "remediation": "printf '%s\\n' 'X11UseLocalhost yes' > /etc/ssh/sshd_config.d/50-synapse.conf && sshd -t && systemctl reload ssh",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "U22-STIG-UBTU-22-255065",
+      "cis": "",
+      "title": "UsePAM em ['yes'] — Habilitar PAM | Ubuntu 22.04 LTS deve usar autenticadores fortes para estabelecer sessões não locais de manutenção e diagnóstico.",
+      "description": "UsePAM em ['yes'] — Habilitar PAM | Ubuntu 22.04 LTS deve usar autenticadores fortes para estabelecer sessões não locais de manutenção e diagnóstico.",
+      "severity": "medium",
+      "source_title": "Enable PAM | Ubuntu 22.04 LTS must use strong authenticators in establishing nonlocal maintenance and diagnostic sessions.",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "sshd_value",
+      "args": {
+        "keys": {
+          "UsePAM": [
+            "yes"
+          ]
+        },
+        "defaults": {
+          "UsePAM": "yes"
+        }
+      },
+      "remediation": "printf '%s\\n' 'UsePAM yes' > /etc/ssh/sshd_config.d/50-synapse.conf && sshd -t && systemctl reload ssh",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "U22-STIG-UBTU-22-611010",
+      "cis": "",
+      "title": "/etc/security/pwquality.conf; ucredit le 1 — Garantir que o PAM imponha os requisitos de senha - Número mínimo de caracteres maiúsculos | O Ubuntu 22.04 LTS deve impor a complexida",
+      "description": "/etc/security/pwquality.conf; ucredit le 1 — Garantir que o PAM imponha os requisitos de senha - Número mínimo de caracteres maiúsculos | O Ubuntu 22.04 LTS deve impor a complexida",
+      "severity": "medium",
+      "source_title": "Ensure PAM Enforces Password Requirements - Minimum Uppercase Characters | Ubuntu 22.04 LTS must enforce password complexity by requiring at least one uppercase character be used.",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "keyfile",
+      "args": {
+        "file": "/etc/security/pwquality.conf",
+        "values": [
+          {
+            "key": "ucredit",
+            "op": "le",
+            "value": "1"
+          }
+        ]
+      },
+      "remediation": "grep -q '^[[:space:]]*ucredit' /etc/security/pwquality.conf && sed -i -E 's/^[[:space:]]*ucredit[[:space:]]*=.*/ucredit = 1/' /etc/security/pwquality.conf || printf '%s\\n' 'ucredit = 1' >> /etc/security/pwquality.conf",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "U22-STIG-UBTU-22-611015",
+      "cis": "",
+      "title": "/etc/security/pwquality.conf; lcredit le 1 — Garantir que o PAM imponha os requisitos de senha - Número mínimo de caracteres minúsculos | O Ubuntu 22.04 LTS deve impor a complexida",
+      "description": "/etc/security/pwquality.conf; lcredit le 1 — Garantir que o PAM imponha os requisitos de senha - Número mínimo de caracteres minúsculos | O Ubuntu 22.04 LTS deve impor a complexida",
+      "severity": "medium",
+      "source_title": "Ensure PAM Enforces Password Requirements - Minimum Lowercase Characters | Ubuntu 22.04 LTS must enforce password complexity by requiring at least one lowercase character be used.",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "keyfile",
+      "args": {
+        "file": "/etc/security/pwquality.conf",
+        "values": [
+          {
+            "key": "lcredit",
+            "op": "le",
+            "value": "1"
+          }
+        ]
+      },
+      "remediation": "grep -q '^[[:space:]]*lcredit' /etc/security/pwquality.conf && sed -i -E 's/^[[:space:]]*lcredit[[:space:]]*=.*/lcredit = 1/' /etc/security/pwquality.conf || printf '%s\\n' 'lcredit = 1' >> /etc/security/pwquality.conf",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "U22-STIG-UBTU-22-611020",
+      "cis": "",
+      "title": "/etc/security/pwquality.conf; dcredit le 1 — Garantir que o PAM imponha os requisitos de senha - Número mínimo de caracteres numéricos | O Ubuntu 22.04 LTS deve impor a complexidad",
+      "description": "/etc/security/pwquality.conf; dcredit le 1 — Garantir que o PAM imponha os requisitos de senha - Número mínimo de caracteres numéricos | O Ubuntu 22.04 LTS deve impor a complexidad",
+      "severity": "medium",
+      "source_title": "Ensure PAM Enforces Password Requirements - Minimum Digit Characters | Ubuntu 22.04 LTS must enforce password complexity by requiring that at least one numeric character be used.",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "keyfile",
+      "args": {
+        "file": "/etc/security/pwquality.conf",
+        "values": [
+          {
+            "key": "dcredit",
+            "op": "le",
+            "value": "1"
+          }
+        ]
+      },
+      "remediation": "grep -q '^[[:space:]]*dcredit' /etc/security/pwquality.conf && sed -i -E 's/^[[:space:]]*dcredit[[:space:]]*=.*/dcredit = 1/' /etc/security/pwquality.conf || printf '%s\\n' 'dcredit = 1' >> /etc/security/pwquality.conf",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "U22-STIG-UBTU-22-611025",
+      "cis": "",
+      "title": "/etc/security/pwquality.conf; ocredit le 1 — Garantir que o PAM imponha os requisitos de senha - Número mínimo de caracteres especiais | O Ubuntu 22.04 LTS deve impor a complexidad",
+      "description": "/etc/security/pwquality.conf; ocredit le 1 — Garantir que o PAM imponha os requisitos de senha - Número mínimo de caracteres especiais | O Ubuntu 22.04 LTS deve impor a complexidad",
+      "severity": "medium",
+      "source_title": "Ensure PAM Enforces Password Requirements - Minimum Special Characters | Ubuntu 22.04 LTS must enforce password complexity by requiring that at least one special character be used.",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "keyfile",
+      "args": {
+        "file": "/etc/security/pwquality.conf",
+        "values": [
+          {
+            "key": "ocredit",
+            "op": "le",
+            "value": "1"
+          }
+        ]
+      },
+      "remediation": "grep -q '^[[:space:]]*ocredit' /etc/security/pwquality.conf && sed -i -E 's/^[[:space:]]*ocredit[[:space:]]*=.*/ocredit = 1/' /etc/security/pwquality.conf || printf '%s\\n' 'ocredit = 1' >> /etc/security/pwquality.conf",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "U22-STIG-UBTU-22-611030",
+      "cis": "",
+      "title": "/etc/security/pwquality.conf; dictcheck eq 1 — Garantir que o PAM aplique os requisitos de senha - Impedir o uso de palavras de dicionário | Ubuntu 22.04 LTS deve impedir o uso de ",
+      "description": "/etc/security/pwquality.conf; dictcheck eq 1 — Garantir que o PAM aplique os requisitos de senha - Impedir o uso de palavras de dicionário | Ubuntu 22.04 LTS deve impedir o uso de ",
+      "severity": "medium",
+      "source_title": "Ensure PAM Enforces Password Requirements - Prevent the Use of Dictionary Words | Ubuntu 22.04 LTS must prevent the use of dictionary words for passwords.",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "keyfile",
+      "args": {
+        "file": "/etc/security/pwquality.conf",
+        "values": [
+          {
+            "key": "dictcheck",
+            "op": "eq",
+            "value": "1"
+          }
+        ]
+      },
+      "remediation": "grep -q '^[[:space:]]*dictcheck' /etc/security/pwquality.conf && sed -i -E 's/^[[:space:]]*dictcheck[[:space:]]*=.*/dictcheck = 1/' /etc/security/pwquality.conf || printf '%s\\n' 'dictcheck = 1' >> /etc/security/pwquality.conf",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "U22-STIG-UBTU-22-611035",
+      "cis": "",
+      "title": "/etc/security/pwquality.conf; minlen ge 15 — Garantir que o PAM imponha os requisitos de senha - Comprimento mínimo | O Ubuntu 22.04 LTS deve impor um comprimento mínimo de senha d",
+      "description": "/etc/security/pwquality.conf; minlen ge 15 — Garantir que o PAM imponha os requisitos de senha - Comprimento mínimo | O Ubuntu 22.04 LTS deve impor um comprimento mínimo de senha d",
+      "severity": "medium",
+      "source_title": "Ensure PAM Enforces Password Requirements - Minimum Length | Ubuntu 22.04 LTS must enforce a minimum 15-character password length.",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "keyfile",
+      "args": {
+        "file": "/etc/security/pwquality.conf",
+        "values": [
+          {
+            "key": "minlen",
+            "op": "ge",
+            "value": "15"
+          }
+        ]
+      },
+      "remediation": "grep -q '^[[:space:]]*minlen' /etc/security/pwquality.conf && sed -i -E 's/^[[:space:]]*minlen[[:space:]]*=.*/minlen = 15/' /etc/security/pwquality.conf || printf '%s\\n' 'minlen = 15' >> /etc/security/pwquality.conf",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "U22-STIG-UBTU-22-611040",
+      "cis": "",
+      "title": "/etc/security/pwquality.conf; difok ge 8 — Garantir que o PAM imponha os requisitos de senha - Número mínimo de caracteres diferentes | O Ubuntu 22.04 LTS deve exigir a alteração d",
+      "description": "/etc/security/pwquality.conf; difok ge 8 — Garantir que o PAM imponha os requisitos de senha - Número mínimo de caracteres diferentes | O Ubuntu 22.04 LTS deve exigir a alteração d",
+      "severity": "medium",
+      "source_title": "Ensure PAM Enforces Password Requirements - Minimum Different Characters | Ubuntu 22.04 LTS must require the change of at least eight characters when passwords are changed.",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "keyfile",
+      "args": {
+        "file": "/etc/security/pwquality.conf",
+        "values": [
+          {
+            "key": "difok",
+            "op": "ge",
+            "value": "8"
+          }
+        ]
+      },
+      "remediation": "grep -q '^[[:space:]]*difok' /etc/security/pwquality.conf && sed -i -E 's/^[[:space:]]*difok[[:space:]]*=.*/difok = 8/' /etc/security/pwquality.conf || printf '%s\\n' 'difok = 8' >> /etc/security/pwquality.conf",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "U22-STIG-UBTU-22-611045",
+      "cis": "",
+      "title": "/etc/security/pwquality.conf; enforcing eq 1 — Garantir que PAM imponha os requisitos de senha - Aplicação | Ubuntu 22.04 LTS deve ser configurado para usar pwquality quando as sen",
+      "description": "/etc/security/pwquality.conf; enforcing eq 1 — Garantir que PAM imponha os requisitos de senha - Aplicação | Ubuntu 22.04 LTS deve ser configurado para usar pwquality quando as sen",
+      "severity": "medium",
+      "source_title": "Ensure PAM Enforces Password Requirements - Enforcing | Ubuntu 22.04 LTS must be configured so that when passwords are changed or new passwords are established, pwquality must be used.",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "keyfile",
+      "args": {
+        "file": "/etc/security/pwquality.conf",
+        "values": [
+          {
+            "key": "enforcing",
+            "op": "eq",
+            "value": "1"
+          }
+        ]
+      },
+      "remediation": "grep -q '^[[:space:]]*enforcing' /etc/security/pwquality.conf && sed -i -E 's/^[[:space:]]*enforcing[[:space:]]*=.*/enforcing = 1/' /etc/security/pwquality.conf || printf '%s\\n' 'enforcing = 1' >> /etc/security/pwquality.conf",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "U22-STIG-UBTU-22-612020",
+      "cis": "",
+      "title": "PubkeyAuthentication em ['yes'] — Habilitar autenticação por chave pública | Ubuntu 22.04 LTS deve implementar login com cartão inteligente para autenticação multifator no acesso l",
+      "description": "PubkeyAuthentication em ['yes'] — Habilitar autenticação por chave pública | Ubuntu 22.04 LTS deve implementar login com cartão inteligente para autenticação multifator no acesso l",
+      "severity": "medium",
+      "source_title": "Enable Public Key Authentication | Ubuntu 22.04 LTS must implement smart card logins for multifactor authentication for local and network access to privileged and nonprivileged accounts.",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "sshd_value",
+      "args": {
+        "keys": {
+          "PubkeyAuthentication": [
+            "yes"
+          ]
+        },
+        "defaults": {
+          "PubkeyAuthentication": "yes"
+        }
+      },
+      "remediation": "printf '%s\\n' 'PubkeyAuthentication yes' > /etc/ssh/sshd_config.d/50-synapse.conf && sshd -t && systemctl reload ssh",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "U22-STIG-UBTU-22-653065",
+      "cis": "",
+      "title": "/etc/audit/auditd.conf: modo 640, usuário root — Verificar permissões em /etc/audit/auditd.conf | O Ubuntu 22.04 LTS deve ser configurado para que usuários não autorizados não tenh",
+      "description": "/etc/audit/auditd.conf: modo 640, usuário root — Verificar permissões em /etc/audit/auditd.conf | O Ubuntu 22.04 LTS deve ser configurado para que usuários não autorizados não tenh",
+      "severity": "medium",
+      "source_title": "Verify Permissions on /etc/audit/auditd.conf | Ubuntu 22.04 LTS must be configured so that audit configuration files are not write-accessible by unauthorized users.",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "file_perm",
+      "args": {
+        "paths": [
+          {
+            "path": "/etc/audit/auditd.conf",
+            "mode": "640",
+            "owner": "root",
+            "optional": false
+          }
+        ]
+      },
+      "remediation": "chmod 640 /etc/audit/auditd.conf && chown root:root /etc/audit/auditd.conf",
+      "controls": [
+        "8.2",
+        "8.4"
+      ]
+    },
+    {
+      "id": "U22-STIG-UBTU-22-653065-11",
+      "cis": "",
+      "title": "/etc/audit/audit.rules: modo 640, usuário root — Verificar permissões em /etc/audit/audit.rules | O Ubuntu 22.04 LTS deve ser configurado para que usuários não autorizados não tenh",
+      "description": "/etc/audit/audit.rules: modo 640, usuário root — Verificar permissões em /etc/audit/audit.rules | O Ubuntu 22.04 LTS deve ser configurado para que usuários não autorizados não tenh",
+      "severity": "medium",
+      "source_title": "Verify Permissions on /etc/audit/audit.rules | Ubuntu 22.04 LTS must be configured so that audit configuration files are not write-accessible by unauthorized users.",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "file_perm",
+      "args": {
+        "paths": [
+          {
+            "path": "/etc/audit/audit.rules",
+            "mode": "640",
+            "owner": "root",
+            "optional": false
+          }
+        ]
+      },
+      "remediation": "chmod 640 /etc/audit/audit.rules && chown root:root /etc/audit/audit.rules",
+      "controls": [
+        "8.2",
+        "8.4"
+      ]
+    },
+    {
+      "id": "U22-STIG-UBTU-22-213010",
+      "cis": "",
+      "title": "kernel.dmesg_restrict = 1 — Restringir o acesso ao buffer de mensagens do kernel | Ubuntu 22.04 LTS deve restringir o acesso ao buffer de mensagens do kernel.",
+      "description": "kernel.dmesg_restrict = 1 — Restringir o acesso ao buffer de mensagens do kernel | Ubuntu 22.04 LTS deve restringir o acesso ao buffer de mensagens do kernel.",
+      "severity": "low",
+      "source_title": "Restrict Access to Kernel Message Buffer | Ubuntu 22.04 LTS must restrict access to the kernel message buffer.",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "sysctl",
+      "args": {
+        "values": [
+          {
+            "key": "kernel.dmesg_restrict",
+            "expect": [
+              "1"
+            ]
+          }
+        ]
+      },
+      "remediation": "printf '%s\\n' 'kernel.dmesg_restrict = 1' > /etc/sysctl.d/90-synapse.conf && sysctl -w kernel.dmesg_restrict=1",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    }
+  ],
+  "coverage": {
+    "upstream_rules": 230,
+    "converted": 21,
+    "discarded": {
+      "template/checagem sem mapeamento integral de leitura": 100,
+      "critério não representável/efeito de serviço ou arquivo composto": 98,
+      "variáveis upstream não resolvidas": 2,
+      "arquivo/diretório com variável ou glob não representável": 3,
+      "verificação recursiva/exceções de ownership não mapeadas": 1,
+      "valor esperado não resolvido": 5
+    },
+    "duplicates": 0,
+    "selection_limit_discarded": 0,
+    "control_document": "upstream/content/controls/stig_ubuntu2204.yml",
+    "cis_control_version": "V2R8"
+  },
+  "metadata_discarded": [
+    "template/checagem sem mapeamento integral de leitura",
+    "critério não representável/efeito de serviço ou arquivo composto",
+    "variáveis upstream não resolvidas",
+    "arquivo/diretório com variável ou glob não representável",
+    "verificação recursiva/exceções de ownership não mapeadas",
+    "valor esperado não resolvido"
+  ]
+}

@@ -1,0 +1,286 @@
+{
+  "profile": "hardeningkitty-ms-baseline",
+  "os": "windows",
+  "categories": [
+    "server",
+    "desktop"
+  ],
+  "family": "baseline",
+  "benchmark": "HardeningKitty · Microsoft Security Baseline · Windows 11 22H2 / Server 2022 Member",
+  "upstream_version": "HardeningKitty da0976073caa · finding_list_msft_security_baseline_windows_11_22h2_machine.csv",
+  "source": {
+    "url": "https://github.com/scipag/HardeningKitty",
+    "commit": "da0976073caad006c48b2478588c2f7fa572ab46",
+    "retrieved_at": "2026-12-24"
+  },
+  "description": "Avaliação declarativa somente leitura das políticas locais selecionadas do HardeningKitty. Políticas por usuário e critérios não implementados pelo coletor são descartados.",
+  "version": 1,
+  "rules": [
+    {
+      "id": "HK-10214",
+      "cis": "",
+      "title": "RestrictAnonymousSAM em ['1'] — Acesso à rede: Não permitir a enumeração anônima de contas SAM",
+      "description": "RestrictAnonymousSAM em ['1'] — Acesso à rede: Não permitir a enumeração anônima de contas SAM",
+      "source_title": "Network access: Do not allow anonymous enumeration of SAM accounts",
+      "severity": "medium",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "win_null_sessions",
+      "args": {
+        "keys": {
+          "RestrictAnonymousSAM": [
+            "1"
+          ]
+        }
+      },
+      "remediation": "Set-ItemProperty -Path \"HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Lsa\" -Name RestrictAnonymousSAM -Value 1",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "HK-10215",
+      "cis": "",
+      "title": "RestrictAnonymous em ['1'] — Acesso à rede: Não permitir a enumeração anônima de contas e compartilhamentos SAM",
+      "description": "RestrictAnonymous em ['1'] — Acesso à rede: Não permitir a enumeração anônima de contas e compartilhamentos SAM",
+      "source_title": "Network access: Do not allow anonymous enumeration of SAM accounts and shares",
+      "severity": "medium",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "win_null_sessions",
+      "args": {
+        "keys": {
+          "RestrictAnonymous": [
+            "1"
+          ]
+        }
+      },
+      "remediation": "Set-ItemProperty -Path \"HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Lsa\" -Name RestrictAnonymous -Value 1",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "HK-10226",
+      "cis": "",
+      "title": "ConsentPromptBehaviorAdmin em ['2'] — Controle de Conta de Usuário: comportamento do prompt de elevação para administradores no Modo de Aprovação de Administrador",
+      "description": "ConsentPromptBehaviorAdmin em ['2'] — Controle de Conta de Usuário: comportamento do prompt de elevação para administradores no Modo de Aprovação de Administrador",
+      "source_title": "User Account Control: Behavior of the elevation prompt for administrators in Admin Approval Mode",
+      "severity": "medium",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "win_uac",
+      "args": {
+        "keys": {
+          "ConsentPromptBehaviorAdmin": [
+            "2"
+          ]
+        }
+      },
+      "remediation": "Set-ItemProperty -Path \"HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\" -Name EnableLUA -Value 1; Set-ItemProperty -Path \"HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\" -Name ConsentPromptBehaviorAdmin -Value 2",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "HK-10230",
+      "cis": "",
+      "title": "EnableLUA em ['1'] — Controle de Conta de Usuário: executar todos os administradores no Modo de Aprovação de Administrador",
+      "description": "EnableLUA em ['1'] — Controle de Conta de Usuário: executar todos os administradores no Modo de Aprovação de Administrador",
+      "source_title": "User Account Control: Run all administrators in Admin Approval Mode",
+      "severity": "medium",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "win_uac",
+      "args": {
+        "keys": {
+          "EnableLUA": [
+            "1"
+          ]
+        }
+      },
+      "remediation": "Set-ItemProperty -Path \"HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\" -Name EnableLUA -Value 1; Set-ItemProperty -Path \"HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\" -Name ConsentPromptBehaviorAdmin -Value 2",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "HK-10622",
+      "cis": "",
+      "title": "SMB1 em ['0'] — Configurar o servidor SMB v1",
+      "description": "SMB1 em ['0'] — Configurar o servidor SMB v1",
+      "source_title": "Configure SMB v1 server",
+      "severity": "medium",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "win_smb1",
+      "args": {
+        "keys": {
+          "SMB1": [
+            "0"
+          ]
+        }
+      },
+      "remediation": "Disable-WindowsOptionalFeature -Online -FeatureName SMB1Protocol; Set-SmbServerConfiguration -EnableSMB1Protocol $false",
+      "controls": []
+    },
+    {
+      "id": "HK-10650",
+      "cis": "",
+      "title": "EnableMulticast em ['0'] — Cliente DNS: desativar a resolução de nomes multicast (LLMNR)",
+      "description": "EnableMulticast em ['0'] — Cliente DNS: desativar a resolução de nomes multicast (LLMNR)",
+      "source_title": "DNS Client: Turn off multicast name resolution (LLMNR)",
+      "severity": "medium",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "win_llmnr",
+      "args": {
+        "keys": {
+          "EnableMulticast": [
+            "0"
+          ]
+        }
+      },
+      "remediation": "Set-ItemProperty -Path \"HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\DNSClient\" -Name EnableMulticast -Value 0",
+      "controls": []
+    },
+    {
+      "id": "HK-10972",
+      "cis": "",
+      "title": "PUAProtection em ['~1:2'] — Microsoft Defender Antivirus: Configurar a detecção de aplicativos potencialmente indesejados",
+      "description": "PUAProtection em ['~1:2'] — Microsoft Defender Antivirus: Configurar a detecção de aplicativos potencialmente indesejados",
+      "source_title": "Microsoft Defender Antivirus: Configure detection for potentially unwanted applications",
+      "severity": "medium",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "win_defender",
+      "args": {
+        "keys": {
+          "PUAProtection": [
+            "~1:2"
+          ]
+        }
+      },
+      "remediation": "Configure PUAProtection com o valor esperado ~1:2 pelo GPO/Intune; para política local use secpol.msc.",
+      "controls": []
+    },
+    {
+      "id": "HK-11014",
+      "cis": "",
+      "title": "DisableRealtimeMonitoring em ['0'] — Microsoft Defender Antivirus: Proteção em tempo real: Desativar a proteção em tempo real",
+      "description": "DisableRealtimeMonitoring em ['0'] — Microsoft Defender Antivirus: Proteção em tempo real: Desativar a proteção em tempo real",
+      "source_title": "Microsoft Defender Antivirus: Real-time Protection: Turn off real-time protection",
+      "severity": "medium",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "win_defender",
+      "args": {
+        "keys": {
+          "DisableRealtimeMonitoring": [
+            "0"
+          ]
+        }
+      },
+      "remediation": "Configure DisableRealtimeMonitoring com o valor esperado 0 pelo GPO/Intune; para política local use secpol.msc.",
+      "controls": [
+        "8.4"
+      ]
+    },
+    {
+      "id": "HK-11015",
+      "cis": "",
+      "title": "DisableBehaviorMonitoring em ['0'] — Microsoft Defender Antivirus: Proteção em tempo real: Ativar o monitoramento de comportamento (Política)",
+      "description": "DisableBehaviorMonitoring em ['0'] — Microsoft Defender Antivirus: Proteção em tempo real: Ativar o monitoramento de comportamento (Política)",
+      "source_title": "Microsoft Defender Antivirus: Real-time Protection: Turn on behavior monitoring (Policy)",
+      "severity": "medium",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "win_defender",
+      "args": {
+        "keys": {
+          "DisableBehaviorMonitoring": [
+            "0"
+          ]
+        }
+      },
+      "remediation": "Configure DisableBehaviorMonitoring com o valor esperado 0 pelo GPO/Intune; para política local use secpol.msc.",
+      "controls": [
+        "8.4"
+      ]
+    },
+    {
+      "id": "HK-11031",
+      "cis": "",
+      "title": "DisableScriptScanning em ['0'] — Microsoft Defender Antivirus: Proteção em tempo real: Ativar a verificação de scripts",
+      "description": "DisableScriptScanning em ['0'] — Microsoft Defender Antivirus: Proteção em tempo real: Ativar a verificação de scripts",
+      "source_title": "Microsoft Defender Antivirus: Real-time Protection: Turn on script scanning",
+      "severity": "medium",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "win_defender",
+      "args": {
+        "keys": {
+          "DisableScriptScanning": [
+            "0"
+          ]
+        }
+      },
+      "remediation": "Configure DisableScriptScanning com o valor esperado 0 pelo GPO/Intune; para política local use secpol.msc.",
+      "controls": [
+        "8.4"
+      ]
+    },
+    {
+      "id": "HK-10001",
+      "cis": "",
+      "title": "LockoutBadCount em ['~0:10'] — Limite de tentativas para bloqueio de conta",
+      "description": "LockoutBadCount em ['~0:10'] — Limite de tentativas para bloqueio de conta",
+      "source_title": "Account lockout threshold",
+      "severity": "low",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "win_password_policy",
+      "args": {
+        "keys": {
+          "LockoutBadCount": [
+            "~0:10"
+          ]
+        }
+      },
+      "remediation": "Configure LockoutBadCount com o valor esperado ~0:10 pelo GPO/Intune; para política local use secpol.msc.",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    }
+  ],
+  "coverage": {
+    "upstream_rules": 729,
+    "converted": 11,
+    "discarded": {
+      "operador numérico sem limite máximo upstream": 6,
+      "critério fora dos kinds/mapping de registro do coletor": 701
+    },
+    "duplicates": 11,
+    "selection_limit_discarded": 0,
+    "files": [
+      "finding_list_msft_security_baseline_windows_11_22h2_machine.csv",
+      "finding_list_msft_security_baseline_windows_11_22h2_user.csv",
+      "finding_list_msft_security_baseline_windows_server_2022_21h2_member_machine.csv"
+    ]
+  },
+  "metadata_discarded": [
+    "Catálogo com categorias server e desktop; seleção explícita de arquivos: finding_list_msft_security_baseline_windows_11_22h2_machine.csv, finding_list_msft_security_baseline_windows_11_22h2_user.csv, finding_list_msft_security_baseline_windows_server_2022_21h2_member_machine.csv",
+    "A ausência de política resulta em UNKNOWN; não é sinônimo de configuração insegura.",
+    "Registry, WMI, direitos de usuário e comandos PowerShell upstream fora dos kinds não foram convertidos."
+  ]
+}
