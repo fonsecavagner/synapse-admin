@@ -7,12 +7,14 @@ from pathlib import Path
 from server_time import parse_timestamp
 from ticket_dashboard import (
     DEFAULT_TICKET_QUEUE_CATEGORY,
+    ADMIN_ONLY_TICKET_QUEUE_CATEGORIES,
     TICKET_QUEUE_CATEGORIES,
     aggregate_ticket_activity_by_month,
     clear_ticket_selection,
     ticket_chart_style,
     ticket_month_labels,
     ticket_queue_predicate,
+    visible_ticket_queue_categories,
 )
 
 APP = Path(__file__).resolve().parents[1] / "app.py"
@@ -36,7 +38,7 @@ def test_ticket_queue_categories_match_supported_ticket_states():
     assert "Meus chamados" in TICKET_QUEUE_CATEGORIES
     assert "Na fila" in TICKET_QUEUE_CATEGORIES
     assert "Aguardando atendimento" in TICKET_QUEUE_CATEGORIES
-    assert "Aguardando cliente" in TICKET_QUEUE_CATEGORIES
+    assert "Aguardando cliente" not in TICKET_QUEUE_CATEGORIES
     assert "Excluídos" in TICKET_QUEUE_CATEGORIES
     predicate, params = ticket_queue_predicate("Meus chamados", 17)
     assert predicate == "t.is_archived=0 AND t.assigned_to=%s"
@@ -44,7 +46,7 @@ def test_ticket_queue_categories_match_supported_ticket_states():
     predicate, params = ticket_queue_predicate("Na fila")
     assert "t.assigned_to IS NULL" in predicate
     assert params == []
-    assert "t.status='Aguardando cliente'" in ticket_queue_predicate("Aguardando cliente")[0]
+    assert ticket_queue_predicate("Aguardando cliente") == ticket_queue_predicate("Em aberto")
     predicate, params = ticket_queue_predicate("Aguardando atendimento")
     assert "t.status IN ('Novo','Em triagem')" in predicate
     assert params == []
@@ -58,9 +60,21 @@ def test_ticket_queue_unknown_category_falls_back_to_open_tickets():
     assert "Resolvido" in ticket_queue_predicate("Em aberto")[0]
 
 
+def test_ticket_queue_categories_by_role():
+    admin = visible_ticket_queue_categories(True)
+    operator = visible_ticket_queue_categories(False)
+    assert admin == TICKET_QUEUE_CATEGORIES
+    assert ADMIN_ONLY_TICKET_QUEUE_CATEGORIES == ("Fechados", "Excluídos", "Cancelados")
+    for category in ADMIN_ONLY_TICKET_QUEUE_CATEGORIES:
+        assert category in admin and category not in operator
+    assert operator == ("Todos", "Em aberto", "Meus chamados", "Na fila", "Aguardando atendimento", "Em andamento", "Resolvidos")
+    assert "Aguardando cliente" not in operator
+
+
 def test_ticket_queue_defaults_to_open_category():
     app = APP.read_text(encoding="utf-8")
-    assert 'index=TICKET_QUEUE_CATEGORIES.index(DEFAULT_TICKET_QUEUE_CATEGORY), horizontal=True, key="ticket_queue_category"' in app
+    assert 'queue_categories.index(DEFAULT_TICKET_QUEUE_CATEGORY), horizontal=True, key="ticket_queue_category"' in app
+    assert 'queue_categories = visible_ticket_queue_categories(bool(is_admin()))' in app
     assert "DEFAULT_TICKET_QUEUE_CATEGORY" in app.split("\n", 60)[42]
 
 
@@ -97,7 +111,7 @@ def test_ticket_selection_reset_clears_open_record_and_dataframe_selection():
 def test_app_exposes_dashboard_and_click_to_open_ticket_table():
     source = APP.read_text(encoding="utf-8")
     assert 'st.radio("Visão de chamados", ["Dashboard", "Lista de chamados"]' in source
-    assert 'st.radio("Categorias", TICKET_QUEUE_CATEGORIES' in source
+    assert 'st.radio("Categorias", queue_categories' in source
     assert 'on_select="rerun"' in source
     assert 'selection_mode="single-row"' in source
     assert 'st.session_state["ticket_open_id"] = opened_ticket_id' in source

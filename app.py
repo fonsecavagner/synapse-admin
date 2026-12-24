@@ -40,7 +40,7 @@ from ticket_attachments import MAX_ATTACHMENT_BYTES, MAX_SUBMISSION_BYTES, colle
 from ticket_retention import RETENTION_PERIODS, count_expired_tickets, validate_retention_config
 from ticket_history import administrator_can_reopen_ticket, operator_can_triage, ticket_history_query, ticket_is_read_only
 from ticket_sla import ticket_sla_deadline, visible_overdue_ticket_ids
-from ticket_dashboard import DEFAULT_TICKET_QUEUE_CATEGORY, TICKET_QUEUE_CATEGORIES, aggregate_ticket_activity_by_month, clear_ticket_selection, ticket_chart_style, ticket_month_labels, ticket_queue_predicate
+from ticket_dashboard import DEFAULT_TICKET_QUEUE_CATEGORY, TICKET_QUEUE_CATEGORIES, aggregate_ticket_activity_by_month, clear_ticket_selection, ticket_chart_style, ticket_month_labels, ticket_queue_predicate, visible_ticket_queue_categories
 from ticket_timeline import SERVICE_MODES, WORK_CAUSES, WORK_RESULTS, activity_kind_for_status, build_timeline, format_duration, format_local_activity_datetime, matching_reply_templates, total_activity_minutes, visible_timeline_events
 from ticket_fields_admin import ticket_field_removal_plan
 from report_layout import report_column_widths
@@ -4924,7 +4924,7 @@ def _render_main_page_content():
           template_rule_options = {row["name"]: int(row["id"]) for row in enabled_reply_templates}
           with st.form("ticket_reply_suggestion_rule_create"):
               rule_template_label = st.selectbox("Resposta pronta", list(template_rule_options))
-              rule_status = st.selectbox("Sugerir quando o status for", ["Qualquer status", "Novo", "Em triagem", "Em andamento", "Aguardando cliente", "Resolvido", "Fechado", "Cancelado"])
+              rule_status = st.selectbox("Sugerir quando o status for", ["Qualquer status", "Novo", "Em triagem", "Em andamento", "Resolvido", "Fechado", "Cancelado"])
               rule_mode = st.selectbox("Forma de atendimento", ["Qualquer forma", *SERVICE_MODES])
               rule_cause = st.selectbox("Causa", ["Qualquer causa", *WORK_CAUSES])
               save_suggestion_rule = st.form_submit_button("Salvar padrão de sugestão")
@@ -5995,11 +5995,14 @@ def _render_main_page_content():
         with db() as conn:
             assignee_catalog = conn.execute("SELECT id,full_name,username FROM users WHERE active=1 AND role<>'admin' AND dashboard_viewer=0 ORDER BY full_name").fetchall()
         assignee_labels = {"Todos": None, "Sem responsável": -1, **{f"{u['full_name']} (@{u['username']})": int(u['id']) for u in assignee_catalog}}
-        queue_category = st.radio("Categorias", TICKET_QUEUE_CATEGORIES, index=TICKET_QUEUE_CATEGORIES.index(DEFAULT_TICKET_QUEUE_CATEGORY), horizontal=True, key="ticket_queue_category", on_change=lambda: clear_ticket_selection(st.session_state), label_visibility="collapsed")
+        queue_categories = visible_ticket_queue_categories(bool(is_admin()))
+        if st.session_state.get("ticket_queue_category") not in queue_categories:
+            st.session_state["ticket_queue_category"] = DEFAULT_TICKET_QUEUE_CATEGORY
+        queue_category = st.radio("Categorias", queue_categories, index=queue_categories.index(DEFAULT_TICKET_QUEUE_CATEGORY), horizontal=True, key="ticket_queue_category", on_change=lambda: clear_ticket_selection(st.session_state), label_visibility="collapsed")
         st.caption("Aguardando atendimento reúne chamados nos estados Novo e Em triagem. Categorias como Aguardando aprovação ainda não existem no fluxo/status atual do sistema.")
         filter_cols = st.columns([2.2, 1.2, 1.2, 1.6])
         ticket_search = filter_cols[0].text_input("Buscar chamado", placeholder="Título, cliente, máquina ou solicitante", key="ticket_search_query").strip()
-        ticket_status_values = ["Novo", "Em triagem", "Em andamento", "Aguardando cliente", "Resolvido", "Fechado", "Cancelado"]
+        ticket_status_values = ["Novo", "Em triagem", "Em andamento", "Resolvido", "Fechado", "Cancelado"]
         status_filter = filter_cols[1].multiselect("Status", ticket_status_values, key="ticket_statuses_filter", help="Este filtro é combinado com a categoria selecionada acima.")
         priority_filter = filter_cols[2].selectbox("Prioridade", ["Todas", "Urgente", "Alta", "Normal", "Baixa"], key="ticket_priority_filter")
         assignee_filter = filter_cols[3].selectbox("Responsável", list(assignee_labels), key="ticket_assignee_filter")
@@ -6159,7 +6162,7 @@ def _render_main_page_content():
                             if ticket["is_archived"]:
                                 st.caption("Ao reabrir, este chamado arquivado também será restaurado para a fila ativa.")
                             with st.form(f"ticket_reopen_form_{ticket['id']}"):
-                                reopen_status = st.selectbox("Novo status", ["Em andamento", "Novo", "Em triagem", "Aguardando cliente"], key=f"ticket_reopen_status_{ticket['id']}")
+                                reopen_status = st.selectbox("Novo status", ["Em andamento", "Novo", "Em triagem"], key=f"ticket_reopen_status_{ticket['id']}")
                                 reopen_reason = st.text_area("Justificativa da reabertura (obrigatória)", max_chars=500, key=f"ticket_reopen_reason_{ticket['id']}")
                                 submit_reopen = st.form_submit_button("Reabrir chamado", type="primary")
                             if submit_reopen:
@@ -6383,7 +6386,9 @@ def _render_main_page_content():
                             help="Selecione um cliente primeiro; somente as máquinas dele são exibidas.",
                         )
                         selected_admin_machine = ticket_machine_options[admin_machine_label]
-                        ticket_status_options = ["Novo", "Em triagem", "Em andamento", "Aguardando cliente", "Resolvido", "Fechado", "Cancelado"]
+                        ticket_status_options = ["Novo", "Em triagem", "Em andamento", "Resolvido", "Fechado", "Cancelado"]
+                        if ticket["status"] and ticket["status"] not in ticket_status_options:
+                            ticket_status_options.insert(3, ticket["status"])  # status legado (ex.: Aguardando cliente)
                         ticket_priority_options = ["Baixa", "Normal", "Alta", "Urgente"]
                         ticket_categorization_value = ticket["categorization"] or "Sem categorização"
                         category_options = ["Manual", "Automática por domínio", "Sem categorização", "Ambígua"]
@@ -6553,8 +6558,10 @@ def _render_main_page_content():
 
                     st.markdown("#### Status e registro de atividade")
                     st.caption("Edite o status e registre, na mesma tela, uma atividade do chamado ou uma atividade de máquina executada. O registro pode ser interno ou notificar o cliente; atividades de máquina não resolvem o chamado automaticamente.")
-                    status_options = ["Novo", "Em triagem", "Em andamento", "Aguardando cliente", "Resolvido", "Fechado", "Cancelado"]
+                    status_options = ["Novo", "Em triagem", "Em andamento", "Resolvido", "Fechado", "Cancelado"]
                     terminal_statuses = {"Resolvido", "Fechado", "Cancelado"}
+                    if ticket["status"] and ticket["status"] not in status_options:
+                        status_options.insert(3, ticket["status"])  # status legado: mantém visível até trocar
                     current_status = ticket["status"] if ticket["status"] in status_options else "Novo"
                     visible_status_options = status_options if current_status not in terminal_statuses or is_admin() else [current_status]
                     status_widget_key = f"ticket_status_{ticket['id']}"
