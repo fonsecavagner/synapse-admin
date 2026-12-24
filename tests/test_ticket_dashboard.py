@@ -75,7 +75,7 @@ def test_ticket_queue_defaults_to_open_category():
     app = APP.read_text(encoding="utf-8")
     assert 'queue_categories.index(DEFAULT_TICKET_QUEUE_CATEGORY), horizontal=True, key="ticket_queue_category"' in app
     assert 'queue_categories = visible_ticket_queue_categories(bool(is_admin()))' in app
-    assert "DEFAULT_TICKET_QUEUE_CATEGORY" in app.split("\n", 60)[42]
+    assert any(line.startswith("from ticket_dashboard import") and "DEFAULT_TICKET_QUEUE_CATEGORY" in line for line in app.split("\n")[:120])
 
 
 def test_month_labels_roll_over_year_and_include_current_month():

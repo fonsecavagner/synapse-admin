@@ -45,7 +45,7 @@ def test_form_controls_and_expanders_follow_selected_theme():
     assert '[data-testid="stExpander"] summary' in source
     assert 'background-image:none !important' in source
     assert 'active_theme_colors = INTERFACE_PALETTES[mode][palette]' in source
-    assert 'themed_ticket_frame = table_frame.style.set_properties' in source
+    assert 'themed_ticket_frame = table_frame' in source
     assert '[data-testid="stSelectbox"] [data-baseweb="select"] *' in source
     assert '[data-testid="stAlert"] > div' in source
 

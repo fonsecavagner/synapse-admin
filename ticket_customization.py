@@ -19,8 +19,53 @@ ALLOWED_VARIABLES = {
     "status": "Status",
     "prioridade": "Prioridade",
     "resolucao": "Resolução/descrição",
+    "categoria": "Classificação do chamado (campos encadeados)",
+    "email_solicitante": "E-mail do solicitante",
 }
 _TOKEN_RE = re.compile(r"\[([a-zA-Z_][a-zA-Z0-9_]*)\]")
+
+DEFAULT_REPLY_TEMPLATES = (
+    {
+        "name": "Chamado Cancelado",
+        "status": "Cancelado",
+        "body": (
+            "Olá [cliente], tudo bem?\n\n"
+            "Seu chamado com o Assunto: [assunto] e número: #[chamado] foi cancelado pois foi aberto erroneamente ou por duplicidade a outra ocorrência.\n\n"
+            "Qualquer dúvida estamos à disposição.\n\n"
+            "Até logo!"
+        ),
+    },
+    {
+        "name": "Finalizado com Sucesso",
+        "status": "Resolvido",
+        "body": (
+            "Olá [cliente], tudo bem?\n\n"
+            "Seu chamado com o Assunto: [assunto] e número: #[chamado] foi finalizado com sucesso.\n\n"
+            "Para qualquer dúvida, entre em contato com nossa equipe.\n\n"
+            "Obrigado!"
+        ),
+    },
+    {
+        "name": "Chamado Pendente",
+        "status": "Em andamento",
+        "body": (
+            "Olá [cliente], tudo bem?\n\n"
+            "Seu chamado com o Assunto: [assunto] e número: #[chamado] está pendente com nossa equipe.\n\n"
+            "Assim que possível entraremos em contato.\n\n"
+            "Até logo."
+        ),
+    },
+    {
+        "name": "Chamado Transferido",
+        "status": "Em triagem",
+        "body": (
+            "Olá [cliente], tudo bem?\n\n"
+            "Seu chamado com o Assunto: [assunto] e número: #[chamado] foi transferido para o responsável.\n\n"
+            "Qualquer dúvida estamos à disposição.\n\n"
+            "Até logo!"
+        ),
+    },
+)
 
 
 def validate_field_name(value: str) -> str:
@@ -100,11 +145,12 @@ def validate_selected_options(fields: list[dict], selected: dict[int, int | None
     return chosen
 
 
-def interpolate_ticket_reply(body: str, ticket: dict, client_name: str = "", machine_name: str = "") -> str:
+def interpolate_ticket_reply(body: str, ticket: dict, client_name: str = "", machine_name: str = "", classification: str = "") -> str:
     values = {
         "chamado": ticket.get("id", ""), "assunto": ticket.get("subject", ""),
         "solicitante": ticket.get("requester_name", ""), "cliente": client_name,
         "maquina": machine_name, "status": ticket.get("status", ""),
         "prioridade": ticket.get("priority", ""), "resolucao": ticket.get("description", ""),
+        "categoria": classification, "email_solicitante": ticket.get("requester_email", ""),
     }
     return render_template(body, values)
