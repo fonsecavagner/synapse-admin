@@ -1,12 +1,19 @@
-# Avaliação de Segurança (SCA · CIS Benchmark Nível 1)
+# Avaliação de Segurança (SCA · CIS, SSG, STIG, HardeningKitty e vulnerabilidades)
 
 Copyright (C) 2026 Vagner Fonseca / Synapse Admin Project · Licenciado sob AGPL-3.0.
 
 ## O que é
 
-O SCA (Security Configuration Assessment) do Synapse Admin mede a saúde de segurança das máquinas gerenciadas pelo agente. O agente SynapseAgent executa no próprio host, de forma **somente leitura**, um catálogo de verificações baseado no **CIS Benchmark Nível 1** (Center for Internet Security). Cada verificação vira um **item monitorado** no módulo de Monitoração, com estado OK, WARN, CRIT ou UNKNOWN, e participa de todas as funções que já existem para itens: painéis, histórico, regras de notificação, Telegram, e-mail e abertura e fechamento automático de chamados.
+O SCA (Security Configuration Assessment) do Synapse Admin mede a saúde de segurança das máquinas gerenciadas pelo agente. O agente SynapseAgent executa no próprio host, de forma **somente leitura**, os catálogos de verificação selecionados pelo administrador. Cada verificação vira um **item monitorado** no módulo de Monitoração, com estado OK, WARN, CRIT ou UNKNOWN, e participa de todas as funções que já existem para itens: painéis, histórico, regras de notificação, Telegram, e-mail e abertura e fechamento automático de chamados.
 
-O objetivo é o mesmo de ferramentas de auditoria de configuração usadas por agentes SIEM/HIDS (como o SCA do Wazuh), porém integrado ao Synapse Admin: sem servidor adicional, sem console separado e com a mesma conta e o mesmo painel usados para monitorar CPU, disco, serviços e SNMP.
+A partir da versão 1.4.0 o módulo cobre quatro frentes:
+
+| Frente | O que faz |
+|---|---|
+| **Benchmarks CIS** | CIS Benchmark Nível 1 por sistema operacional (catálogo próprio do Synapse: 52 regras Linux e 16 regras Windows). |
+| **Catálogos públicos SSG/STIG/HardeningKitty** | Conversões reproduzíveis do SCAP Security Guide (ComplianceAsCode), dos DISA STIG e do HardeningKitty (Microsoft Security Baselines e STIG Windows), já no formato do agente, prontos para ativar. |
+| **Catálogo versionado e assinado** | Cada perfil tem versões, changelog, aprovação do administrador, rollback, exportação/importação em bundle assinado (HMAC-SHA256) e atualizações mensais. |
+| **Vulnerabilidades conhecidas (CVE)** | O agente envia o inventário de pacotes e o servidor consulta a base pública **OSV** (api.osv.dev), criando itens `VULN [CVE] pacote` com notificação e chamados. |
 
 O SCA **não corrige** nada. Ele identifica o desvio em relação ao benchmark, mostra a remediação recomendada e avisa o responsável. Correções continuam sendo uma decisão e uma ação do administrador.
 
@@ -14,41 +21,103 @@ O SCA **não corrige** nada. Ele identifica o desvio em relação ao benchmark, 
 
 | Vantagem | Como funciona no Synapse Admin |
 |---|---|
-| Detecção de configurações inseguras | 52 regras Linux e 16 regras Windows do CIS Nível 1 (SSH, kernel, senhas, permissões, SUID/SGID, auditd, firewall, Defender, SMBv1, RDP, BitLocker, UAC). |
-| Uma só tela | O resultado aparece como itens `SCA: …` na máquina, nos painéis, nos relatórios e na Visão Geral de Clientes. |
-| Chamados automáticos | Falhas podem abrir chamado para o cliente (usando as regras de "Pode abrir/fechar chamados") e fechar quando voltam a OK. |
+| Detecção de configurações inseguras | CIS Nível 1, CIS Nível 2 (SSG), DISA STIG, MS Security Baseline e STIG Windows: SSH, kernel, senhas, permissões, SUID/SGID, auditd, firewall, Defender, SMBv1, RDP, BitLocker, UAC, BitLocker, LAPS e centenas de políticas de registro. |
+| Perfil por tipo de máquina | O mesmo servidor envia o perfil de **Servidor** às máquinas cadastradas como Servidor/NAS e o de **Desktop/Notebook** às estações. Firewall, roteador e outros tipos recebem apenas os perfis aplicáveis. |
+| Uma só tela | O resultado aparece como itens `SCA [perfil]: …` na máquina, nos painéis, nos relatórios e na Visão Geral de Clientes. |
+| Vulnerabilidades sem instalar nada | Lista de pacotes (`dpkg`, `rpm`, `apk`) comparada com a OSV no servidor; a máquina não baixa base de CVE. |
+| Conformidade CIS Controls v8 | Relatório por subcontrole (1.1 a 18.x), agregado por cliente e exportável em CSV. |
+| Governança dos catálogos | Versões com changelog (novas/removidas/alteradas), aprovação do administrador, rollback e bundle assinado. |
+| Chamados automáticos | Falhas (SCA e CVE) podem abrir chamado para o cliente (regras de "Pode abrir/fechar chamados") e fechar quando voltam a OK. |
 | Menos falsos positivos | Aprendizado de comportamento, exceções por valor observado e reconhecimento de falha avaliada. |
-| Custo mínimo | Padrão de 1 execução por dia, cerca de 1 segundo de CPU por execução em uma máquina típica. |
+| Custo mínimo | Padrão de 1 execução por dia, cerca de 1 segundo de CPU por execução no CIS Nível 1; política só é reenviada ao agente quando muda. |
 | Zero dependências extras | Os verificadores são scripts embutidos no binário do agente e usam apenas ferramentas padrão de cada sistema operacional. |
 | Segurança do próprio SCA | Somente leitura, sem shell arbitrário, política assinada e cifrada pelo mesmo canal da telemetria, saída limitada e sanitizada no servidor. |
-| Multi-cliente | Pontuação por máquina, exceções por máquina e visão restrita pelo escopo de clientes do usuário. |
+| Multi-cliente | Pontuação, exceções e relatórios por máquina e por cliente, restritos pelo escopo de clientes do usuário. |
 
-## Arquitetura
+## Perfis de verificação e categorias de máquina
 
+Cada **perfil** é um catálogo de regras com sistema operacional, família (CIS, SSG, STIG, HardeningKitty, Microsoft Baseline), benchmark de origem, versão e descrição. Os perfis que acompanham o pacote ficam em `sca/*.json` e são registrados no banco na primeira inicialização (e a cada novo pacote).
+
+| Sistema | Perfil | Família | Regras | Uso típico |
+|---|---|---|---:|---|
+| Linux | `linux-cis-l1` | CIS Benchmark | 52 | Padrão de qualquer Linux (servidor, desktop, notebook). |
+| Windows | `windows-cis-l1` | CIS Benchmark | 16 | Padrão de qualquer Windows 10/11/Server. |
+| Ubuntu 22.04 | `ssg-ubuntu2204-cis-l1` / `-cis-l2` / `-stig` | SSG CIS / DISA STIG | 42 / 46 / 21 | Servidores Ubuntu (Nível 2 e STIG para expostos). |
+| Ubuntu 24.04 | `ssg-ubuntu2404-cis-l1` / `-cis-l2` / `-stig` | SSG CIS / DISA STIG | 42 / 46 / 21 | Servidores e estações Ubuntu 24.04. |
+| RHEL/Rocky/Alma 9 | `ssg-rhel9-cis-l1` / `-cis-l2` / `-stig` | SSG CIS / DISA STIG | 31 / 33 / 47 | Servidores Red Hat e derivados 9. |
+| Debian 12 | `ssg-debian12-cis-l1` / `-cis-l2` | SSG CIS | 42 / 46 | Servidores Debian 12. |
+| Windows 10/11/Server | `hardeningkitty-disa-stig` / `hardeningkitty-ms-baseline` | DISA STIG / Microsoft Baseline | 13 / 11 | Estações e servidores com políticas corporativas. |
+
+São 15 perfis e 441 regras no pacote (2 do CIS, 11 do SCAP Security Guide e 2 do HardeningKitty).
+
+Os catálogos SSG/STIG/HK foram gerados pelo conversor reproduzível `tools/build_sca_catalog.py` a partir dos repositórios oficiais (SCAP Security Guide `d03edcc` e HardeningKitty `da09760`, registrados em `source`). Para regenerar: `pip install pyyaml` e `python tools/build_sca_catalog.py` (o primeiro uso baixa os repositórios para `tools/upstream/`; `--reuse-upstream` reaproveita). O conversor inclui apenas critérios integralmente representáveis pelos tipos de verificação somente leitura do agente (`sshd_value`, `sysctl`, `file_perm`, `keyfile` e verificadores de Registro Windows); critérios com `oscap`/`bash` arbitrário, PAM complexo ou GPO não são convertidos. No Ubuntu 22.04 de teste, a execução completa dos perfis L1/L2/STIG levou entre 50 e 141 ms cada. Cobertura: SSH (configuração direta, sem `Include`), sysctl, permissões exatas de arquivos críticos e pwquality; em alguns controles o modo exato é mais restritivo que o upstream (use as exceções). Como os benchmarks são genéricos, cada perfil do Linux vale para todas as distribuições que usam as mesmas ferramentas; a categoria escolhida evita que regras de servidor gerem ruído em desktops e vice-versa.
+
+Na aba **Perfis de verificação** (`Monitoração › Agentes, Chaves e SNMP › Avaliação de Segurança (SCA) › Perfis de verificação`), o administrador:
+
+1. Liga cada perfil e escolhe as **categorias de máquina** em que ele vale (Servidor, Desktop, Notebook, Firewall, Roteador, NAS/Storage, Máquina virtual, Outro). Vazio = categorias declaradas no catálogo.
+2. Vê o custo estimado (regras × execuções por dia) antes de salvar.
+3. Pode voltar ao padrão histórico (**CIS Nível 1 por sistema operacional**) com um clique.
+
+Sem nenhum perfil selecionado, o comportamento é o histórico: o perfil CIS Nível 1 do sistema operacional, e os itens continuam com o nome antigo `SCA: <título>`. Com seleção explícita, os itens passam a ser `SCA [CIS L1 Linux]: <título>`, `SCA [STIG Ubuntu 22.04]: <título>` etc., o que evita colisão entre catálogos.
+
+O servidor calcula, para cada máquina, a lista de perfis aplicáveis (SO do agente + categoria da máquina), aplica os ajustes e exceções e envia **somente os perfis selecionados**. A política tem um hash; se o hash não mudou e o agente 1.4.0 confirma suporte a delta, o servidor responde `unchanged` e não reenvia as regras, economizando banda e CPU.
+
+## Catálogo versionado, aprovação e changelog
+
+Cada perfil tem versões numeradas em `app.sca_catalog_profiles`:
+
+| Situação | O que acontece |
+|---|---|
+| Perfil sem versão ativa | A primeira versão entra como **ativa**. |
+| Nova versão idêntica à ativa (mesmo SHA-256 das regras) | Nada é criado (`unchanged`). |
+| Nova versão diferente | Fica **pendente** com changelog; a versão ativa continua nos agentes até a aprovação. |
+| Aprovar | A versão pendente vira ativa e a anterior fica `superseded`. |
+| Rejeitar | A versão fica `rejected`; não é possível rejeitar a única versão ativa. |
+| Restaurar | Qualquer versão do histórico volta a ser ativa (rollback). |
+
+O **changelog** mostra a versão-base e a lista de regras novas, removidas e alteradas (com os campos que mudaram). Todos os eventos (ativação, pendência, aprovação, rejeição, rollback, importação, feed, consulta upstream) ficam em `app.sca_catalog_events` e na auditoria do sistema.
+
+As opções de ativação automática (`Catálogos e atualizações › Atualizações automáticas`):
+
+* **Ativar novas versões dos catálogos do pacote sem aprovação**: desligado por padrão; ligado, um novo pacote do Synapse atualiza os perfis diretamente.
+* **Ativar automaticamente bundles assinados**: só bundles com a assinatura desta instalação (exportados por ela) entram direto; bundles de outras instalações ficam pendentes.
+
+## Bundles assinados (exportar e importar)
+
+O **bundle** é um arquivo JSON com todos os perfis ativos (ou os escolhidos), gerado em `Catálogos e atualizações › Exportar bundle`:
+
+```json
+{
+  "format": "synapse-sca-catalog-bundle",
+  "format_version": 1,
+  "created_at": "2026-12-24T00:00:00Z",
+  "created_by": "admin",
+  "profiles": [ { "profile": "...", "os": "...", "categories": ["server"], "rules": [ ... ] } ],
+  "sha256": "<SHA-256 canônico das regras>",
+  "signature": "hmac-sha256:<HMAC da instalação>"
+}
 ```
-Servidor (Synapse Admin)                     Agente (SynapseAgent ≥ 1.3.0)
-────────────────────────                     ────────────────────────────
-sca_catalog.py  (catálogo CIS N1)            resposta da telemetria
-security_sca.py → build_sca_policy  ───────▶  config.SCA (selado em disco)
-   │ (regras + ajustes por máquina)            daemon/sca.go: executa no intervalo
-   │                                            collector/sca.go + sca_unix.sh / sca_windows.ps1
-   │  telemetria cifrada (campo "sca")  ◀───── payload.SCA (SCARun)
-security_sca.py → process_sca_run
-   ├─ sca_runs / sca_rule_results / sca_observations (schema telemetry)
-   ├─ itens "SCA: …" em monitoring_service_latest → transições e notificações
-   ├─ alertas sca_warn/sca_crit e security_alert_events
-   └─ aprendizado e exceções (schema app)
-```
 
-O catálogo fica no servidor (`sca/linux-cis-l1.json` e `sca/windows-cis-l1.json`). O agente recebe apenas regras do catálogo, com os argumentos já validados. O agente não aceita regras arbitrárias, não recebe código executável e não aceita comandos livres. A política é enviada cifrada com a mesma chave de sessão da telemetria e selada no disco do agente.
+A chave HMAC é gerada por instalação e guardada cifrada em `integration_settings.sca_catalog_signing_key` (Fernet). A importação confere o formato, o SHA-256, a assinatura e **cada regra** (`sca_catalog.validate_profile_doc`): ID, tipo conhecido para o sistema, severidade, estado em falha, argumentos e subcontroles. Nenhum código é importado; o bundle só contém dados declarativos.
+
+## Atualizações mensais
+
+O servidor consulta atualizações **uma vez por mês** (padrão), no ciclo de manutenção do processo de API de agentes (a cada 30 minutos ele verifica se já venceu o prazo):
+
+1. **Catálogos do pacote**: a cada reinício/atualização do Synapse, os arquivos `sca/*.json` são comparados com o banco; versões novas entram conforme a regra de aprovação.
+2. **Feed HTTPS** (opcional): URLs de bundles (até 5, somente `https://`, destino público — IPs privados, localhost e 169.254 são bloqueados contra SSRF; máximo 4 MB) são baixadas e importadas conforme a regra de assinatura.
+3. **Fontes oficiais (GitHub)**: para cada perfil ativo com `source.url` do GitHub (ComplianceAsCode/content e HardeningKitty), o servidor consulta a última *release* e informa se existe versão mais nova que a do pacote. Nada muda nos agentes: para incorporar, instale um novo pacote do Synapse (os perfis novos ficam pendentes de aprovação) ou importe um bundle.
+
+A frequência pode ser mudada em `Mensal (recomendado)`, `Quinzenal`, `Semanal` ou `Diária`. O botão **Verificar agora** executa as duas verificações imediatamente (feed + fontes oficiais). A tela mostra a data/hora da última consulta (hora do servidor) e quais fontes oficiais têm versão nova.
 
 ## Como uma verificação é executada
 
-1. O servidor escolhe o perfil do sistema operacional do agente (`linux-cis-l1` ou `windows-cis-l1`) e remove as regras desativadas para aquela máquina.
-2. O agente grava o perfil em um diretório de trabalho privado, executa o verificador embutido (`sh` ou `powershell.exe -ExecutionPolicy Bypass -NoProfile`) com um limite de 150 segundos e limite de 1 MiB de saída.
-3. Cada regra devolve PASS, FAIL ou UNKNOWN com um detalhe curto. Os valores observados (por exemplo, `22/tcp 0.0.0.0 (sshd)`) são enviados para itens aprendíveis.
-4. O resultado volta na telemetria seguinte, com duração, pontuação e o hash da política aplicada.
-5. No servidor, cada regra vira o item `SCA: <título>`:
+1. O servidor escolhe os perfis ativos aplicáveis ao sistema operacional do agente e à categoria da máquina, remove regras desativadas e aplica trocas de estado em falha para aquela máquina.
+2. Se a política não mudou desde a última telemetria, o servidor responde `unchanged` (agente 1.4.0) e o agente mantém a política atual.
+3. O agente grava o perfil em um diretório de trabalho privado, executa o verificador embutido (`sh` ou `powershell.exe -ExecutionPolicy Bypass -NoProfile`) com um limite de 150 segundos e limite de 1 MiB de saída.
+4. Cada regra devolve PASS, FAIL ou UNKNOWN com um detalhe curto. Os valores observados (por exemplo, `22/tcp 0.0.0.0 (sshd)`) são enviados para itens aprendíveis.
+5. O resultado volta na telemetria seguinte, com duração, pontuação, lista de perfis executados e o hash da política aplicada.
+6. No servidor, cada regra vira o item `SCA [perfil]: <título>` (ou `SCA: <título>` no modo legado):
 
 | Resultado da regra | Estado do item | Observação |
 |---|---|---|
@@ -59,59 +128,64 @@ O catálogo fica no servidor (`sca/linux-cis-l1.json` e `sca/windows-cis-l1.json
 | Coberto por exceção | OK | Detalhe informa que existe uma exceção. |
 | Falha reconhecida | OK | Permanece OK enquanto o detalhe não mudar. |
 
-A pontuação da máquina é `100 × OK / (OK + falhas)`. Itens UNKNOWN não entram no cálculo.
+A pontuação da máquina é `100 × OK / (OK + falhas)`. Itens UNKNOWN não entram no cálculo. Se dois perfis têm regras com o mesmo ID, vale a primeira ocorrência (evita contagem dupla).
 
 ## Frequência e custo de processamento
 
-O padrão é **1 execução por dia**. O administrador pode escolher 2, 3 ou 4 execuções por dia na aba **Monitoração › Agentes, Chaves e SNMP › Avaliação de Segurança (SCA · CIS Nível 1)**. O agente espalha as execuções com uma variação aleatória de até 15 minutos para que várias máquinas não rodem ao mesmo tempo.
+O padrão é **1 execução por dia**. O administrador pode escolher 2, 3 ou 4 execuções por dia na aba **Geral**. O agente espalha as execuções com uma variação aleatória de até 15 minutos para que várias máquinas não rodem ao mesmo tempo.
 
-Custo medido no catálogo Linux completo (52 regras, usuário sem privilégio de root, servidor de teste): **1,03 a 1,33 segundos por execução**, média de **1,10 s**. No Windows o custo depende da inicialização do PowerShell (normalmente entre 1 e 3 segundos para 16 regras).
+Custo medido no catálogo Linux do CIS Nível 1 (52 regras, usuário sem privilégio de root, servidor de teste): **1,03 a 1,33 segundos por execução**, média de **1,10 s**. No Windows o custo depende da inicialização do PowerShell (normalmente entre 1 e 3 segundos para 16 regras). Os catálogos SSG/STIG/HK têm mais regras; a aba **Perfis de verificação** estima o custo combinado (~21 ms por regra Linux, ~60 ms por regra Windows) antes de salvar.
 
-| Execuções por dia | Intervalo | CPU por máquina/dia | CPU por máquina/mês | Quando usar |
+| Execuções por dia | Intervalo | CPU por máquina/dia (CIS N1) | CPU por máquina/mês | Quando usar |
 |---|---|---|---|---|
 | 1 (padrão) | 24 h | ~1 a 2 s | ~30 s | Recomendado para a maioria das máquinas. |
 | 2 | 12 h | ~2 a 4 s | ~1 min | Servidores expostos à internet. |
 | 3 | 8 h | ~3 a 6 s | ~1,5 min | Ambientes com mudanças frequentes. |
 | 4 | 6 h | ~4 a 8 s | ~2 min | Servidores críticos (domínio, banco, web). |
 
-O custo no servidor também é pequeno. Cada execução processa um resultado por máquina, cerca de 52 a 68 linhas, em poucos milissegundos. A ingestão guarda as 30 execuções mais recentes por máquina para histórico.
+O limite de regras enviadas por máquina é 600 (cerca de 12 s no pior caso Linux). No servidor, cada execução processa um resultado por máquina em poucos milissegundos e guarda as 30 execuções mais recentes.
 
-O verificador é reexecutado em cada execução. Para reduzir ainda mais o custo em máquinas antigas, comece com 1 vez por dia e só aumente quando houver motivo (por exemplo, depois de uma troca de política ou de um incidente).
+## Vulnerabilidades conhecidas (CVE)
 
-## Aprendizado de comportamento e falsos positivos
+A aba **Vulnerabilidades (CVE)** ativa um inventário complementar, executado pelo agente no mesmo ciclo do SCA (frequência de 1 a 4 vezes por dia):
 
-Alguns desvios são legítimos em uma máquina específica. Exemplos: uma conta administrativa corporativa, um binário SUID de uma ferramenta aprovada ou um serviço ouvindo em uma porta de aplicação. Para evitar alertas repetidos, o SCA oferece três mecanismos:
+1. O agente lista os pacotes instalados, **somente leitura**: `dpkg-query` (Debian/Ubuntu), `rpm` (RHEL/Rocky/AlmaLinux/CentOS) ou `apk` (Alpine), incluindo o pacote de origem e a versão de origem (o que a distribuição realmente corrige). Máximo de 2.500 pacotes, saída limitada a 1 MiB.
+2. O servidor valida cada nome/versão (regex), detecta a distribuição (`/etc/os-release`) e consulta a **OSV** em lotes de 500 (`querybatch`). As respostas ficam em cache (`app.vuln_osv_cache`, 12 h) e os detalhes (CVSS v3.1 calculado segundo a especificação FIRST, severidade Ubuntu/Debian/Red Hat, versão corrigida) em `app.vuln_osv_details` (24 h). No máximo 25 detalhes novos por execução.
+3. Cada CVE vira o item `VULN [CVE-…] pacote` com estado `CRIT` (crítico/alto), `WARN` (médio/baixo) ou removido quando corrigido, mais o resumo `VULN: Vulnerabilidades conhecidas (CVE)`. Os itens seguem as mesmas regras de notificação, Telegram, e-mail e chamados do SCA, com eventos em **Segurança**.
+4. O painel da máquina (`Detalhes da Máquina`) mostra um submenu **Vulnerabilidades conhecidas (CVE) desta máquina** com contagens por severidade e a tabela (CVE, pacote, versão, CVSS, corrigido em).
 
-**1. Aprendizado automático (regras "Aprendíveis").** Só as regras marcadas como aprendíveis enviam os valores observados, como conta com privilégio de administrador, arquivos SUID/SGID fora da lista padrão, portas de escuta fora da lista e diretórios home com permissões abertas. Quando o mesmo valor aparece em execuções consecutivas (padrão: 3, configurável de 2 a 10), o servidor cria uma **exceção aprendida**. A partir da execução seguinte o item fica OK com a mensagem "Coberto por exceção". Se o valor deixar de aparecer (por exemplo, a conta foi removida), a exceção aprendida é marcada como **obsoleta** e o item volta a avaliar normalmente. Se o conjunto de valores mudar e algum valor novo aparecer sem cobertura, o item volta a WARN/CRIT.
+Limites: Linux (Ubuntu, Debian, RHEL, Rocky, AlmaLinux, CentOS 9, Alpine, Wolfi); Windows não é avaliado nesta versão. É um inventário **baseado em versão**: a OSV informa quais versões foram corrigidas em cada distribuição, então pacotes corrigidos com *backport* sem mudar a versão não são marcados. Nada é instalado ou atualizado na máquina. O número de CVEs monitoradas por máquina (padrão 40, até 200) evita poluir a monitoração em máquinas desatualizadas.
 
-**2. Exceções manuais.** O administrador ou operador com permissão de edição cria uma exceção para um valor específico, com justificativa, no painel da máquina. A exceção fica registrada na auditoria.
+## Conformidade CIS Controls v8
 
-**3. Reconhecer falha avaliada.** Ao reconhecer, o item fica OK e o nome de quem reconheceu e o horário aparecem no detalhe. Se o valor mudar (por exemplo, outra opção do sshd), um **novo alerta** é gerado. Isso evita que um "aceito" antigo esconda uma mudança nova.
+A aba **Conformidade (CIS Controls v8)** cruza a última coleta de cada máquina com os **18 controles** do CIS Controls v8. Cada regra declara seus subcontroles (`controls` no catálogo, ex.: `LNX-5.1.6 → 4.2, 5.4`); regras de catálogos importados sem essa informação usam uma referência aproximada por tema. O relatório mostra, por subcontrole, o número de máquinas, OK, alerta, crítico, não avaliado e o percentual de conformidade, com detalhamento por máquina × controle e exportação CSV. Filtra por cliente conforme o escopo do usuário.
 
-As regras que representam risco direto (senha vazia, UID 0 duplicado, SMBv1, UAC, login SSH root com senha, senhas vazias no SSH) **não** são aprendíveis, e o item só fica OK com um reconhecimento ou exceção explícitos do administrador.
+O mapeamento é **aproximado** (um controle CIS é maior do que regras de configuração) e serve para priorizar: controles com baixa conformidade indicam onde a maioria dos desvios está concentrada.
 
 ## Alertas, notificações e chamados
 
-Cada item SCA é um item monitorado comum. Por isso, tudo o que já funciona para CPU, disco e serviços funciona também para o SCA:
+Cada item SCA e cada CVE é um item monitorado comum. Por isso, tudo o que já funciona para CPU, disco e serviços funciona também para o SCA:
 
-* o host muda de estado quando um item SCA muda para WARN ou CRIT (opção "Falhas elevam o estado da máquina", ligada por padrão);
+* o host muda de estado quando um item muda para WARN ou CRIT (opção "Falhas elevam o estado da máquina", ligada por padrão);
 * regras de notificação por host ou item monitorado (por cliente, host, tag ou expressão regular) podem notificar os canais Telegram e e-mail;
 * regras com "Pode abrir/fechar chamados" abrem o chamado na transição para WARN/CRIT e o fecham quando o item volta a OK;
-* cada transição para falha grava um evento em **Segurança** (Detalhes da Máquina), com regra, severidade e item CIS. Eventos com o mesmo detalhe não são duplicados enquanto o item continuar em falha.
+* cada transição para falha grava um evento em **Segurança** (Detalhes da Máquina); o mesmo CVE não gera evento repetido enquanto continuar.
 
 ## Onde ver os resultados
 
 | Tela | Conteúdo |
 |---|---|
-| Monitoração › Detalhes da Máquina › *Resultados da coleta SCA desta máquina · Avaliação de Segurança (CIS Nível 1)* (menu recolhível, 3º item da aba: **Cliente** → **Selecione a máquina** → **Resultados da coleta SCA** → restante; resumo na legenda; as caixas de alerta SCA que antes apareciam soltas no painel ficam no submenu *Mensagens de alerta da coleta SCA*) | Resumo (pontuação, geral, OK/falhas, críticas e alertas, última coleta), pontuação, estado geral, contagem OK/falhas e duração (a data da execução fica na linha do perfil, em hora do servidor); tabela de falhas com detalhe, valores observados e severidade; botões Reconhecer e Criar exceção manual; itens não avaliados; itens em conformidade; comportamento observado. |
-| Monitoração › Agentes, Chaves e SNMP › *Avaliação de Segurança (SCA · CIS Nível 1)* | Ativar/desativar, frequência (1 a 4 por dia, com custo estimado), aprendizado, execuções consecutivas, retenção da observação, sistemas avaliados, elevação do estado da máquina, notificação, pontuação por máquina, exceções e ajustes de regras por máquina. |
-| Visão Geral de Clientes e Dashboards Personalizados | Os itens SCA entram nas estatísticas de itens por estado como qualquer outro item. |
-| Itens monitorados da máquina | Cada regra aparece como `SCA: <título>` com o estado atual. |
-| CLI no agente | `synapse-agent sca results`, `synapse-agent sca rules`, `synapse-agent sca run [--save]` e `synapse-agent checks results` (o SCA aparece como tipo `SCA`). |
+| Monitoração › Agentes, Chaves e SNMP › *Avaliação de Segurança (SCA · CIS, SSG, STIG e vulnerabilidades)* › **Geral** | Ativar/desativar, frequência (1 a 4 por dia, com custo estimado), aprendizado, execuções consecutivas, retenção da observação, sistemas avaliados, elevação do estado da máquina, notificação, validade do resultado e pontuação por máquina. |
+| › **Perfis de verificação** | Perfis ativos por SO, categorias de máquina por perfil, custo estimado, voltar ao padrão. |
+| › **Catálogos e atualizações** | Pendentes (com changelog, Aprovar/Rejeitar), tabela de perfis e versões, histórico com rollback, importar/exportar bundle, feed e fontes oficiais mensais, eventos. |
+| › **Conformidade (CIS Controls v8)** | Relatório por subcontrole, detalhe por máquina, CSV. |
+| › **Vulnerabilidades (CVE)** | Ativar, frequência, limite de CVEs por máquina, resumo por máquina e detalhe. |
+| › **Exceções e ajustes** | Exceções aprendidas e manuais (reativar, desativar, obsoleta, remover) e ajustes de regras por máquina (ativar/desativar, trocar CRIT/WARN) para todos os perfis ativos. |
+| Monitoração › Detalhes da Máquina › *Resultados da coleta SCA desta máquina* | Resumo na legenda; alertas; pontuação, geral, OK/falhas e duração; falhas com valores observados; Reconhecer e Criar exceção manual; itens não avaliados e em conformidade; comportamento observado; **Vulnerabilidades conhecidas (CVE)**. |
+| Visão Geral de Clientes e Dashboards Personalizados | Os itens SCA e VULN entram nas estatísticas de itens por estado. |
+| CLI no agente | `synapse-agent sca results`, `synapse-agent sca rules`, `synapse-agent sca run [--save]` e `synapse-agent checks results`. |
 
 ## Visão no agente (sem servidor)
-
-O agente 1.3.0 também permite consultar o último resultado localmente:
 
 ```bash
 sudo synapse-agent sca results --config /etc/synapse-agent/config.json
@@ -120,154 +194,64 @@ sudo synapse-agent sca run     --config /etc/synapse-agent/config.json   # execu
 sudo synapse-agent checks results --config /etc/synapse-agent/config.json  # todos os checks, incluindo SCA
 ```
 
-Use `--save` em `sca run` para gravar o resultado localmente e enviá-lo na próxima telemetria.
+Use `--save` em `sca run` para gravar o resultado localmente e enviá-lo na próxima telemetria. No Windows, use `SynapseAgent.exe sca results --config "C:\ProgramData\SynapseAgent\config.json"`.
 
-No Windows, use `SynapseAgent.exe sca results --config "C:\ProgramData\SynapseAgent\config.json"`.
+## Aprendizado de comportamento e falsos positivos
 
-## Dependências por sistema operacional
+Alguns desvios são legítimos em uma máquina específica (conta administrativa corporativa, binário SUID aprovado, porta de aplicação). O SCA oferece três mecanismos:
 
-Os verificadores são embutidos no binário do agente (`go:embed`). Nenhum arquivo precisa ser copiado à parte, e o servidor não envia scripts ao SCA. Cada verificador usa apenas ferramentas que já vêm no sistema operacional:
+**1. Aprendizado automático.** Só as regras marcadas como aprendíveis enviam os valores observados (contas privilegiadas, SUID/SGID fora da lista, portas de escuta, diretórios home abertos). Quando o mesmo valor aparece em execuções consecutivas (padrão 3, de 2 a 10), o servidor cria uma **exceção aprendida** e o item fica OK com "Coberto por exceção". Se o valor sumir, a exceção fica **obsoleta**; se surgir um valor novo sem cobertura, o item volta a WARN/CRIT.
 
-| Sistema | Ferramentas usadas | Observações |
-|---|---|---|
-| Debian, Ubuntu, Mint | `sh` (dash), `awk` (mawk), `grep`, `sed`, `find`, `stat`, `tr`, `cut`, `sort`, `printf` (coreutils) | Vem tudo no sistema base. |
-| RHEL, Rocky, AlmaLinux, Fedora, Oracle Linux | `sh` (bash), `gawk`, coreutils | Vem tudo no sistema base. |
-| SUSE, openSUSE | `sh`, `gawk`, coreutils | Vem tudo no sistema base. |
-| Arch, Manjaro | `sh`, `gawk`, coreutils | Vem tudo no sistema base. |
-| Alpine e derivados | `sh` (BusyBox), `awk`, `grep`, `find`, `stat` (BusyBox) | O verificador foi escrito em POSIX sh e testado com dash e mawk. Em BusyBox, regras que dependem de `stat` retornam UNKNOWN se a versão não suportar a opção, e não geram falso positivo. |
-| Windows 10, 11 e Server 2016 ou superior | PowerShell 5.1 (nativo), `net accounts`, `Get-NetFirewallProfile`, `Get-MpComputerStatus`, `Get-BitLockerVolume`, Registro | Se um cmdlet não existir (edições antigas ou Defender removido por política), a regra usa o Registro ou retorna UNKNOWN. |
-| Serviços | `systemctl` (systemd) ou `rc-service` (OpenRC) | Usado para auditd, NTP e serviços desativados. |
+**2. Exceções manuais.** Criadas por administrador ou operador com permissão de edição, com justificativa e auditoria.
 
-No Linux e no BSD o serviço do agente (`SynapseAgent.service`, instalado pelo instalador) roda como root, e no Windows o serviço roda como LocalSystem. Nessas condições o SCA tem leitura completa dos arquivos de configuração, incluindo `/etc/shadow`. Quando o verificador é executado manualmente por um usuário comum (`synapse-agent sca run`), as regras que dependem desses arquivos retornam UNKNOWN com o motivo "permissão negada", sem gerar falso positivo.
+**3. Reconhecer falha avaliada.** O item fica OK até o detalhe mudar; qualquer mudança gera novo alerta.
+
+Regras de risco direto (senha vazia, UID 0 duplicado, SMBv1, UAC, login SSH root com senha) **não** são aprendíveis.
 
 ## Segurança do próprio SCA
 
-* **Somente leitura**: o verificador lê arquivos e consulta ferramentas; não altera arquivos, serviços ou Registro.
-* **Sem shell arbitrário**: só executa o verificador embutido, com argumentos que vêm do catálogo validado no servidor (regex de ID, tipos de regra conhecidos, caminhos absolutos limitados).
-* **Validação no servidor**: perfil, IDs, estados, detalhes (até 300 caracteres, sem caracteres de controle) e observações (até 160 caracteres, no máximo 100 por regra) são sanitizados antes de qualquer gravação.
-* **Limites de recurso**: 150 s de execução, 1 MiB de saída, `find` com profundidade limitada (6 níveis para SUID/SGID, 4 para arquivos graváveis por todos).
-* **Registro de auditoria**: ativação, mudança de frequência, ajustes de regra, exceções e reconhecimentos são registrados na auditoria do sistema.
+* **Somente leitura**: o verificador lê arquivos e consulta ferramentas; não altera arquivos, serviços, Registro ou pacotes.
+* **Sem shell arbitrário**: só executa o verificador embutido, com argumentos vindos do catálogo validado no servidor.
+* **Validação no servidor**: perfis, IDs, estados, detalhes (até 300 caracteres, sem caracteres de controle), observações e inventário de pacotes são sanitizados antes de qualquer gravação.
+* **Catálogos assinados**: bundles têm SHA-256 e HMAC-SHA256 por instalação; feed somente HTTPS para destinos públicos.
+* **Limites de recurso**: 150 s por execução, 1 MiB de saída, `find` com profundidade limitada, 2.500 pacotes por inventário.
+* **Sem reenvio desnecessário**: política com hash; o agente confirma o hash aplicado.
+* **Auditoria**: ativação, frequência, perfis, aprovação/rejeição/rollback, importação, feed, ajustes, exceções e reconhecimentos.
 
 ## Remediação
 
-Cada regra traz uma remediação curta, exibida no alerta e no detalhe do item, por exemplo "Configure PermitRootLogin no|prohibit-password em /etc/ssh/sshd_config e reinicie o sshd". A remediação não é aplicada automaticamente. Depois de corrigida, a próxima execução marca o item como OK, e o chamado vinculado é fechado se a regra de abertura/fechamento estiver configurada.
+Cada regra traz uma remediação curta, exibida no alerta e no detalhe. Ela não é aplicada automaticamente. Depois de corrigida, a próxima execução marca o item como OK, e o chamado vinculado é fechado se a regra de abertura/fechamento estiver configurada. Para CVEs, a remediação é atualizar o pacote (`apt upgrade`, `dnf update`, `apk upgrade`) após validar a versão corrigida mostrada no item.
 
 ## Procedimento recomendado de implantação
 
-1. Atualize os agentes para a versão 1.3.0 ou superior (o SCA não aparece para agentes antigos).
-2. Abra **Monitoração › Agentes, Chaves e SNMP › Avaliação de Segurança (SCA · CIS Nível 1)** e marque "Ativar a avaliação SCA nos agentes".
-3. Deixe 1 execução por dia e o aprendizado ligado no primeiro mês.
-4. Aguarde a primeira execução (até 24 h, ou use `synapse-agent sca run --save` para antecipar).
-5. Revise as falhas no menu **Resultados da coleta SCA desta máquina** (aba Detalhes da Máquina, logo abaixo de Selecione a máquina), corrija o que for real e reconheça ou crie exceções para o que for legítimo.
-6. Depois de 3 a 4 execuções, as exceções aprendidas reduzem os alertas repetitivos.
-7. Configure a regra de notificação/chamados (por cliente ou tag) quando o ruído já estiver controlado.
+1. Atualize os agentes para a versão **1.4.0** (perfis múltiplos, política com hash e inventário de CVE só existem nela).
+2. Em **Geral**, marque "Ativar a avaliação SCA nos agentes", deixe 1 execução por dia e o aprendizado ligado.
+3. Em **Perfis de verificação**, confira que os agentes estão com o **Tipo** correto em Máquinas (Servidor, Desktop, Notebook…) e ative os perfis adicionais desejados para servidores e estações.
+4. Em **Vulnerabilidades (CVE)**, ative o inventário (comece com 1 execução por dia e 40 CVEs).
+5. Aguarde a primeira execução (até 24 h) e revise as pendências em **Catálogos e atualizações**.
+6. Revise as falhas no painel da máquina, corrija o que for real e reconheça ou crie exceções para o que for legítimo.
+7. Use **Conformidade (CIS Controls v8)** para priorizar os desvios mais comuns no cliente.
+8. Depois de 3 a 4 execuções (exceções aprendidas), configure as regras de notificação/chamados por cliente ou tag.
 
 ## Limites conhecidos
 
-* O catálogo cobre o CIS Nível 1 mais comum a servidores e estações. Não cobre todos os itens dos benchmarks CIS completos (Nível 2, controles específicos de SQL Server, Exchange, browser etc.).
 * O SCA não faz correção automática.
 * Configurações com `Include` ou blocos `Match` no sshd que não possam ser resolvidos retornam UNKNOWN.
-* Em ambientes muito antigos (sem `stat` completo), algumas regras ficam UNKNOWN.
-* Resultados SCA não interferem no estado de hosts SNMP (o coletor SNMP não executa SCA).
+* Os catálogos SSG/STIG/HK cobrem seletivamente os critérios convertíveis para verificação somente leitura (441 regras); PAM, eficácia de sysctl em tempo de execução, GPO/Intune e políticas completas do Windows não são avaliados. Use as categorias, os ajustes por máquina e as exceções.
+* As remediações SSH/sysctl dos catálogos SSG não aplicam persistência; valide antes de aplicar em produção.
+* O mapeamento para o CIS Controls v8 é aproximado.
+* Vulnerabilidades são baseadas em versão de pacote (OSV) e cobrem Linux; Windows não é avaliado nesta versão.
+* Resultados SCA e VULN não interferem no estado de hosts SNMP (o coletor SNMP não executa SCA).
 
 ## Diagnóstico rápido
 
 | Sintoma | Causa provável | Solução |
 |---|---|---|
-| Nenhum item `SCA: …` aparece | SCA desativado, SO sem perfil (FreeBSD, macOS) ou agente anterior a 1.3.0 | Ativar no painel, atualizar o agente. |
-| Alerta "Sem resultado SCA há mais de 36 h" | O agente envia telemetria, mas não envia SCA (agente antigo, SCA recém-ativado ou falha no verificador) | Atualizar o agente, conferir `synapse-agent sca run` na máquina. |
-| Itens UNKNOWN "permissão negada" | O agente não lê `/etc/shadow` ou o `pwquality` | Ver a seção de dependências; executar com privilégio de leitura. |
-| Falha volta sempre | Valor legítimo sem exceção | Usar "Criar exceção manual" ou aguardar o aprendizado. |
-| Política não aplicada | O agente ainda não recebeu a nova telemetria | Aguardar o próximo ciclo (`synapse-agent status` mostra o estado). |
-
-### Linux (Debian/Ubuntu, RHEL/Rocky/AlmaLinux, SUSE, Arch, Alpine e derivados) — 52 regras
-
-Benchmark de referência: CIS Distribution Independent Linux / CIS Ubuntu Linux — Server Level 1 (Nível 1).
-
-| ID | Item CIS | Verificação | Em falha | Aprendível |
-|---|---|---|---|---|
-| `LNX-1.4.1` | 1.4.1 | Permissões do grub.cfg (0400 root) | WARN | — |
-| `LNX-1.5.1` | 1.5.1 | Kernel: ASLR ativo (kernel.randomize_va_space=2) | WARN | — |
-| `LNX-1.5.2` | 1.5.2 | Kernel: dmesg restrito a root | WARN | — |
-| `LNX-1.5.3` | 1.5.3 | Kernel: Endereços do kernel ocultos (kptr_restrict) | WARN | — |
-| `LNX-1.5.4` | 1.5.4 | Kernel: Core dumps de SUID desabilitados (suid_dumpable=0) | WARN | — |
-| `LNX-1.5.5` | 1.5.5 | Kernel: ptrace restrito (yama.ptrace_scope 1-3) | WARN | — |
-| `LNX-1.6.1` | 1.6.1 | Controle de acesso obrigatório ativo (SELinux enforcing ou AppArmor) | WARN | — |
-| `LNX-1.7.1` | 1.7.1 | Permissões de /etc/motd (0644 root) | WARN | — |
-| `LNX-1.7.2` | 1.7.2 | Permissões de /etc/issue (0644 root) | WARN | — |
-| `LNX-1.7.3` | 1.7.3 | Permissões de /etc/issue.net (0644 root) | WARN | — |
-| `LNX-2.1.1` | 2.1.1 | Serviços de acesso remoto inseguros ausentes | WARN | — |
-| `LNX-2.1.3` | 2.1.3 | Relógio sincronizado (NTP) | WARN | — |
-| `LNX-2.1.22` | 2.1.22 | Somente portas de escuta previstas | WARN | sim |
-| `LNX-3.1.1` | 3.1.1 | Kernel: Redirecionamentos ICMP rejeitados (IPv4/IPv6) | WARN | — |
-| `LNX-3.2.1` | 3.2.1 | Kernel: Roteamento de origem rejeitado (IPv4/IPv6) | WARN | — |
-| `LNX-3.2.2` | 3.2.2 | Kernel: Redirecionamentos ICMP não enviados | WARN | — |
-| `LNX-3.2.7` | 3.2.7 | Kernel: Reverse path filtering ativo (rp_filter) | WARN | — |
-| `LNX-3.2.8` | 3.2.8 | Kernel: Proteção SYN flood (tcp_syncookies) | WARN | — |
-| `LNX-3.3.4` | 3.3.4 | Kernel: Pacotes suspeitos registrados (log_martians) | WARN | — |
-| `LNX-3.3.5` | 3.3.5 | Kernel: ICMP broadcast ignorado | WARN | — |
-| `LNX-3.3.6` | 3.3.6 | Kernel: ICMP inválido ignorado | WARN | — |
-| `LNX-4.1.1.1` | 4.1.1 | auditd instalado e ativo | WARN | — |
-| `LNX-4.2.1.3` | 4.2.1 | Journal do systemd persistente | WARN | — |
-| `LNX-5.1.1` | 5.1.1 | SSH: autenticação por senha desativada | WARN | — |
-| `LNX-5.1.6` | 5.1.6 | SSH: login direto de root restrito | CRIT | — |
-| `LNX-5.1.7` | 5.1.7 | SSH: senhas vazias proibidas | CRIT | — |
-| `LNX-5.1.8` | 5.1.8 | SSH: X11Forwarding desativado | WARN | — |
-| `LNX-5.1.9` | 5.1.9 | SSH: MaxAuthTries <= 4 | WARN | — |
-| `LNX-5.1.10` | 5.1.10 | SSH: IgnoreRhosts habilitado | WARN | — |
-| `LNX-5.1.11` | 5.1.11 | SSH: HostbasedAuthentication desativado | WARN | — |
-| `LNX-5.1.12` | 5.1.12 | SSH: PermitUserEnvironment desativado | WARN | — |
-| `LNX-5.1.13` | 5.1.13 | SSH: LogLevel INFO ou VERBOSE | WARN | — |
-| `LNX-5.1.14` | 5.1.14 | SSH: ClientAliveInterval entre 1 e 300 | WARN | — |
-| `LNX-5.4.1.1` | 5.4.1 | Qualidade de senha (pwquality) conforme CIS | WARN | — |
-| `LNX-5.4.1.2` | 5.4.1 | Bloqueio de conta após tentativas inválidas | WARN | — |
-| `LNX-5.4.1.4` | 5.4.1 | Reutilização de senha limitada | WARN | — |
-| `LNX-5.4.2` | 5.4.2 | Contas de sistema sem shell de login | WARN | — |
-| `LNX-5.4.3.1` | 5.4.3 | Somente root com UID 0 | CRIT | — |
-| `LNX-5.4.3.2` | 5.4.3 | Sem UID duplicados entre usuários | WARN | — |
-| `LNX-5.4.4` | 5.4.4 | Nenhuma conta com senha vazia | CRIT | — |
-| `LNX-5.5.1.1` | 5.5.1 | Política de expiração de senha (login.defs) | WARN | — |
-| `LNX-5.5.1.4` | 5.5.1 | UMASK padrão 027 ou mais restritivo | WARN | — |
-| `LNX-6.1.1` | 6.1.1 | Permissões de /etc/passwd e /etc/group (0644 root) | WARN | — |
-| `LNX-6.1.2` | 6.1.2 | Nenhum arquivo gravável por todos em /etc sem sticky | WARN | — |
-| `LNX-6.1.3` | 6.1.3 | Permissões de /etc/shadow e /etc/gshadow (0000 ou 0640) | WARN | — |
-| `LNX-6.1.4` | 6.1.4 | Permissões dos arquivos de backup de passwd/group/shadow | WARN | — |
-| `LNX-6.1.7` | 6.1.7 | Permissões de /etc/crontab (0600 root) | WARN | — |
-| `LNX-6.1.8` | 6.1.8 | Permissões de /etc/cron.d e spool de cron (sem escrita para grupo/outros) | WARN | — |
-| `LNX-6.1.8b` | 6.1.8 | Permissões de /etc/cron.hourly/daily/weekly/monthly (sem escrita para grupo/outros) | WARN | — |
-| `LNX-6.1.9` | 6.1.9 | Arquivos com SUID fora da lista padrão | WARN | sim |
-| `LNX-6.1.10` | 6.1.10 | Arquivos com SGID fora da lista padrão | WARN | sim |
-| `LNX-6.2.7` | 6.2.7 | Diretórios home dos usuários restritos ao dono | WARN | sim |
-
-### Windows 10, Windows 11 e Windows Server 2016 ou superior — 16 regras
-
-Benchmark de referência: CIS Microsoft Windows Server / Windows 10 Enterprise Benchmark — Level 1 (Nível 1).
-
-| ID | Item CIS | Verificação | Em falha | Aprendível |
-|---|---|---|---|---|
-| `WIN-1.1.1` | 1.1.1 | Comprimento mínimo de senha de 14 caracteres | WARN | — |
-| `WIN-1.1.26` | 1.1.26 | Mensagem de aviso legal antes do logon | WARN | — |
-| `WIN-1.2.1` | 1.2 | Bloqueio de conta (limite, duração e janela) | WARN | — |
-| `WIN-2.3.0` | 2.3 | Sem contas locais extras com privilégio de administrador | WARN | sim |
-| `WIN-2.3.1` | 2.3.1 | Conta Guest desabilitada | WARN | — |
-| `WIN-2.3.2.1` | 2.3.2.1 | Sessões anônimas e SAM restritas | WARN | — |
-| `WIN-2.3.2.5` | 2.3.2.5 | LLMNR desativado | WARN | — |
-| `WIN-2.3.10` | 2.3.10 | Área de Trabalho Remota desativada quando não necessária | WARN | — |
-| `WIN-2.3.10.7` | 2.3.10.7 | RDP exige NLA (quando o RDP está habilitado) | WARN | — |
-| `WIN-2.3.11` | 2.3.11 | SMBv1 desativado | CRIT | — |
-| `WIN-2.3.17` | 2.3.17 | Controle de Conta de Usuário (UAC) ativo com consentimento seguro | CRIT | — |
-| `WIN-5.19` | 5.19 | Serviços inseguros desativados (Telnet, Registro Remoto) | WARN | — |
-| `WIN-9.1.1` | 9.1 | Firewall dos perfis Domínio, Particular e Público ativo | WARN | — |
-| `WIN-18.10.1` | 18.10.1 | Defender ativo com assinaturas com até 7 dias | WARN | — |
-| `WIN-18.10.20` | 18.10.20 | BitLocker ativo na unidade do sistema (C:) | WARN | — |
-| `WIN-18.10.42.1` | 18.10.42 | Microsoft Defender: proteção em tempo real, comportamento e scripts | CRIT | — |
-
-
-## Regras aprendíveis
-
-| SO | Regras aprendíveis |
-|---|---|
-| Linux | `LNX-2.1.22` (portas de escuta), `LNX-6.1.9` (SUID), `LNX-6.1.10` (SGID), `LNX-6.2.7` (diretórios home) |
-| Windows | `WIN-2.3.0` (contas locais administrador) |
-
-Todas as demais regras representam risco direto e só ficam OK com reconhecimento ou exceção explícitos.
+| Nenhum item `SCA …` aparece | SCA desativado, SO sem perfil (FreeBSD, macOS), nenhum perfil aplicável à categoria ou agente anterior a 1.3.0 | Ativar, revisar Perfis de verificação, atualizar o agente. |
+| Item sem prefixo de perfil | Modo legado (nenhum perfil selecionado) | Esperado: CIS Nível 1 do SO. |
+| Perfil novo não chega ao agente | Versão pendente de aprovação | Aprovar em **Catálogos e atualizações**. |
+| "Fonte oficial com versão nova" | Nova *release* do SSG/HK | Instalar novo pacote do Synapse e aprovar as versões pendentes. |
+| Feed falhou | URL inválida (não HTTPS, IP privado) ou offline | Verificar URL; o servidor tenta de novo no próximo ciclo mensal. |
+| Nenhum item `VULN …` | Inventário desativado, distribuição sem base OSV ou agente antigo | Ativar em **Vulnerabilidades (CVE)**, atualizar o agente. |
+| Alerta "Sem resultado SCA há mais de 36 h" | Agente sem SCA (antigo, recém-ativado ou falha no verificador) | Atualizar o agente; rodar `synapse-agent sca run` na máquina. |
+| Política não aplicada | O agente ainda não recebeu a nova telemetria | Aguardar o próximo ciclo (`synapse-agent status`). |

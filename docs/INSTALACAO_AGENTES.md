@@ -2,6 +2,8 @@
 
 O **Synapse Agent** é o agente oficial multiplataforma do Synapse Admin, escrito em **Go** e compilado como um **binário estático único (`CGO_ENABLED=0`)**. Ele opera em modo **push**: o agente sempre inicia a conexão de saída para a API do servidor Synapse Admin (porta padrão `8766`), usando criptografia assimétrica individual por máquina (`X25519 + Ed25519 + HKDF-SHA256 + AES-256-GCM`) e autenticação mútua.
 
+> **Versão 1.4.0.** Esta versão traz o SCA com múltiplos perfis (CIS, SSG, STIG e HardeningKitty selecionados pelo servidor conforme o sistema operacional e a categoria da máquina), política SCA com hash (`unchanged` evita reenvio de regras), inventário somente leitura de pacotes (`dpkg`, `rpm`, `apk`) para detecção de vulnerabilidades conhecidas (CVE) e os comandos `synapse-agent sca results|rules|run`. As máquinas devem ser atualizadas por **Solicitar atualização segura** ou **Atualizar todos os agentes** para receber as novas verificações.
+
 ---
 
 ## 1. Pré-requisitos de software na máquina cliente

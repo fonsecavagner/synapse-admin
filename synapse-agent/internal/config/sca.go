@@ -26,12 +26,41 @@ type SCARule struct {
 
 // SCAPolicy é a política de avaliação ativa no agente.
 type SCAPolicy struct {
-	Profile         string    `json:"profile"` // ex.: linux-cis-l1
-	Benchmark       string    `json:"benchmark,omitempty"`
-	RulesHash       string    `json:"rules_hash"`
-	IntervalSeconds int       `json:"interval_seconds"` // 21600 (4x/dia) .. 86400 (1x/dia)
-	Learning        bool      `json:"learning"`
-	Rules           []SCARule `json:"rules"`
+	Profile         string         `json:"profile"` // ex.: linux-cis-l1 ou "linux-cis-l1+ssg-ubuntu2404-cis-l2"
+	Profiles        []string       `json:"profiles,omitempty"`
+	Benchmark       string         `json:"benchmark,omitempty"`
+	Category        string         `json:"category,omitempty"`
+	RulesHash       string         `json:"rules_hash"`
+	IntervalSeconds int            `json:"interval_seconds"` // 21600 (4x/dia) .. 86400 (1x/dia)
+	Learning        bool           `json:"learning"`
+	Rules           []SCARule      `json:"rules"`
+	Unchanged       bool           `json:"unchanged,omitempty"` // servidor confirma que as regras já estão aplicadas
+	Vuln            *SCAVulnPolicy `json:"vuln,omitempty"`
+}
+
+// SCAVulnPolicy ativa o inventário de pacotes (vulnerabilidades conhecidas). O
+// servidor compara o inventário com a base OSV; nada é instalado na máquina.
+type SCAVulnPolicy struct {
+	Enabled         bool `json:"enabled"`
+	IntervalSeconds int  `json:"interval_seconds,omitempty"`
+}
+
+// VulnPackage é um pacote instalado (nome de origem quando disponível).
+type VulnPackage struct {
+	Name          string `json:"n"`
+	Version       string `json:"v"`
+	Source        string `json:"src,omitempty"`
+	SourceVersion string `json:"sv,omitempty"`
+}
+
+// VulnInventory é o inventário enviado no campo "vuln" da telemetria.
+type VulnInventory struct {
+	Distro      string        `json:"distro"`
+	Release     string        `json:"release"`
+	CollectedAt string        `json:"collected_at"`
+	Truncated   bool          `json:"truncated,omitempty"`
+	Error       string        `json:"error,omitempty"`
+	Packages    []VulnPackage `json:"packages"`
 }
 
 // SCAItemResult é o resultado de uma regra para a máquina.
@@ -49,11 +78,14 @@ type SCAItemResult struct {
 // SCARun é a última execução do coletor, persistida no config.json e enviada
 // no campo "sca" da telemetria (separado dos plugins locais).
 type SCARun struct {
-	Profile     string          `json:"profile"`
-	PolicyHash  string          `json:"policy_hash"`
-	EvaluatedAt string          `json:"evaluated_at"`
-	DurationMs  int64           `json:"duration_ms"`
-	Overall     string          `json:"overall"`
-	Error       string          `json:"error,omitempty"`
-	Results     []SCAItemResult `json:"results"`
+	Profile  string   `json:"profile"`
+	Profiles []string `json:"profiles,omitempty"`
+	// SupportsDelta sinaliza que o agente aceita "unchanged" (regras já aplicadas).
+	SupportsDelta bool            `json:"supports_delta,omitempty"`
+	PolicyHash    string          `json:"policy_hash"`
+	EvaluatedAt   string          `json:"evaluated_at"`
+	DurationMs    int64           `json:"duration_ms"`
+	Overall       string          `json:"overall"`
+	Error         string          `json:"error,omitempty"`
+	Results       []SCAItemResult `json:"results"`
 }

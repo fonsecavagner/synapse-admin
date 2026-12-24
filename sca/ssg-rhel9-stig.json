@@ -1,0 +1,1310 @@
+{
+  "profile": "ssg-rhel9-stig",
+  "os": "linux",
+  "categories": [
+    "server",
+    "desktop"
+  ],
+  "family": "stig",
+  "benchmark": "SCAP Security Guide · RHEL9 · Red Hat Enterprise Linux 9 Security Technical Implementation Guide",
+  "upstream_version": "V2R10",
+  "source": {
+    "url": "https://github.com/ComplianceAsCode/content",
+    "commit": "d03edcc05eb4fb81034d358a657045283486d40d",
+    "retrieved_at": "2026-12-24"
+  },
+  "description": "Avaliação somente leitura de configuração de segurança. Só critérios integralmente representáveis pelos kinds do Synapse são incluídos.",
+  "version": 1,
+  "rules": [
+    {
+      "id": "R9-STIG-RHEL-09-255040",
+      "cis": "",
+      "title": "PermitEmptyPasswords em ['no'] — Desativar o acesso SSH por meio de senhas vazias | O SSHD do RHEL 9 não deve permitir senhas em branco.",
+      "description": "PermitEmptyPasswords em ['no'] — Desativar o acesso SSH por meio de senhas vazias | O SSHD do RHEL 9 não deve permitir senhas em branco.",
+      "severity": "high",
+      "source_title": "Disable SSH Access via Empty Passwords | RHEL 9 SSHD must not allow blank passwords.",
+      "on_fail": "CRIT",
+      "learnable": false,
+      "kind": "sshd_value",
+      "args": {
+        "keys": {
+          "PermitEmptyPasswords": [
+            "no"
+          ]
+        },
+        "defaults": {
+          "PermitEmptyPasswords": "no"
+        }
+      },
+      "remediation": "printf '%s\\n' 'PermitEmptyPasswords no' > /etc/ssh/sshd_config.d/50-synapse.conf && sshd -t && systemctl reload ssh",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "R9-STIG-RHEL-09-213020",
+      "cis": "",
+      "title": "kernel.kexec_load_disabled = 1 — Desativar o carregamento de imagens do kernel | O RHEL 9 deve impedir o carregamento de um novo kernel para execução posterior.",
+      "description": "kernel.kexec_load_disabled = 1 — Desativar o carregamento de imagens do kernel | O RHEL 9 deve impedir o carregamento de um novo kernel para execução posterior.",
+      "severity": "medium",
+      "source_title": "Disable Kernel Image Loading | RHEL 9 must prevent the loading of a new kernel for later execution.",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "sysctl",
+      "args": {
+        "values": [
+          {
+            "key": "kernel.kexec_load_disabled",
+            "expect": [
+              "1"
+            ]
+          }
+        ]
+      },
+      "remediation": "printf '%s\\n' 'kernel.kexec_load_disabled = 1' > /etc/sysctl.d/90-synapse.conf && sysctl -w kernel.kexec_load_disabled=1",
+      "controls": [
+        "4.8",
+        "4.4"
+      ]
+    },
+    {
+      "id": "R9-STIG-RHEL-09-213030",
+      "cis": "",
+      "title": "fs.protected_hardlinks = 1 — Habilitar parâmetro do kernel para impor o DAC em hardlinks | RHEL 9 deve habilitar parâmetros do kernel para impor o controle de acesso discricionário",
+      "description": "fs.protected_hardlinks = 1 — Habilitar parâmetro do kernel para impor o DAC em hardlinks | RHEL 9 deve habilitar parâmetros do kernel para impor o controle de acesso discricionário",
+      "severity": "medium",
+      "source_title": "Enable Kernel Parameter to Enforce DAC on Hardlinks | RHEL 9 must enable kernel parameters to enforce discretionary access control on hardlinks.",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "sysctl",
+      "args": {
+        "values": [
+          {
+            "key": "fs.protected_hardlinks",
+            "expect": [
+              "1"
+            ]
+          }
+        ]
+      },
+      "remediation": "printf '%s\\n' 'fs.protected_hardlinks = 1' > /etc/sysctl.d/90-synapse.conf && sysctl -w fs.protected_hardlinks=1",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "R9-STIG-RHEL-09-213035",
+      "cis": "",
+      "title": "fs.protected_symlinks = 1 — Habilitar parâmetro do kernel para impor o DAC em symlinks | RHEL 9 deve habilitar parâmetros do kernel para impor o controle de acesso discricionário e",
+      "description": "fs.protected_symlinks = 1 — Habilitar parâmetro do kernel para impor o DAC em symlinks | RHEL 9 deve habilitar parâmetros do kernel para impor o controle de acesso discricionário e",
+      "severity": "medium",
+      "source_title": "Enable Kernel Parameter to Enforce DAC on Symlinks | RHEL 9 must enable kernel parameters to enforce discretionary access control on symlinks.",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "sysctl",
+      "args": {
+        "values": [
+          {
+            "key": "fs.protected_symlinks",
+            "expect": [
+              "1"
+            ]
+          }
+        ]
+      },
+      "remediation": "printf '%s\\n' 'fs.protected_symlinks = 1' > /etc/sysctl.d/90-synapse.conf && sysctl -w fs.protected_symlinks=1",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "R9-STIG-RHEL-09-213070",
+      "cis": "",
+      "title": "kernel.randomize_va_space = 2 — Habilitar a randomização do layout do espaço de endereçamento virtual | RHEL 9 deve implementar a randomização do layout do espaço de endereçamento ",
+      "description": "kernel.randomize_va_space = 2 — Habilitar a randomização do layout do espaço de endereçamento virtual | RHEL 9 deve implementar a randomização do layout do espaço de endereçamento ",
+      "severity": "medium",
+      "source_title": "Enable Randomized Layout of Virtual Address Space | RHEL 9 must implement address space layout randomization (ASLR) to protect its memory from unauthorized code execution.",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "sysctl",
+      "args": {
+        "values": [
+          {
+            "key": "kernel.randomize_va_space",
+            "expect": [
+              "2"
+            ]
+          }
+        ]
+      },
+      "remediation": "printf '%s\\n' 'kernel.randomize_va_space = 2' > /etc/sysctl.d/90-synapse.conf && sysctl -w kernel.randomize_va_space=2",
+      "controls": [
+        "4.8",
+        "4.4"
+      ]
+    },
+    {
+      "id": "R9-STIG-RHEL-09-213075",
+      "cis": "",
+      "title": "kernel.unprivileged_bpf_disabled = 1 — Desativar o acesso à chamada de sistema de rede bpf() por processos sem privilégios | O RHEL 9 deve desativar o acesso à chamada de sistema d",
+      "description": "kernel.unprivileged_bpf_disabled = 1 — Desativar o acesso à chamada de sistema de rede bpf() por processos sem privilégios | O RHEL 9 deve desativar o acesso à chamada de sistema d",
+      "severity": "medium",
+      "source_title": "Disable Access to Network bpf() Syscall From Unprivileged Processes | RHEL 9 must disable access to network bpf system call from nonprivileged processes.",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "sysctl",
+      "args": {
+        "values": [
+          {
+            "key": "kernel.unprivileged_bpf_disabled",
+            "expect": [
+              "1"
+            ]
+          }
+        ]
+      },
+      "remediation": "printf '%s\\n' 'kernel.unprivileged_bpf_disabled = 1' > /etc/sysctl.d/90-synapse.conf && sysctl -w kernel.unprivileged_bpf_disabled=1",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "R9-STIG-RHEL-09-213080",
+      "cis": "",
+      "title": "kernel.yama.ptrace_scope = 1 — Restringir o uso de ptrace a processos descendentes | RHEL 9 deve restringir o uso de ptrace a processos descendentes.",
+      "description": "kernel.yama.ptrace_scope = 1 — Restringir o uso de ptrace a processos descendentes | RHEL 9 deve restringir o uso de ptrace a processos descendentes.",
+      "severity": "medium",
+      "source_title": "Restrict usage of ptrace to descendant processes | RHEL 9 must restrict usage of ptrace to descendant processes.",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "sysctl",
+      "args": {
+        "values": [
+          {
+            "key": "kernel.yama.ptrace_scope",
+            "expect": [
+              "1"
+            ]
+          }
+        ]
+      },
+      "remediation": "printf '%s\\n' 'kernel.yama.ptrace_scope = 1' > /etc/sysctl.d/90-synapse.conf && sysctl -w kernel.yama.ptrace_scope=1",
+      "controls": [
+        "4.8",
+        "4.4"
+      ]
+    },
+    {
+      "id": "R9-STIG-RHEL-09-213105",
+      "cis": "",
+      "title": "user.max_user_namespaces = 0 — Desativar o uso de namespaces de usuário | RHEL 9 deve desativar o uso de namespaces de usuário.",
+      "description": "user.max_user_namespaces = 0 — Desativar o uso de namespaces de usuário | RHEL 9 deve desativar o uso de namespaces de usuário.",
+      "severity": "medium",
+      "source_title": "Disable the use of user namespaces | RHEL 9 must disable the use of user namespaces.",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "sysctl",
+      "args": {
+        "values": [
+          {
+            "key": "user.max_user_namespaces",
+            "expect": [
+              "0"
+            ]
+          }
+        ]
+      },
+      "remediation": "printf '%s\\n' 'user.max_user_namespaces = 0' > /etc/sysctl.d/90-synapse.conf && sysctl -w user.max_user_namespaces=0",
+      "controls": [
+        "4.8",
+        "4.4"
+      ]
+    },
+    {
+      "id": "R9-STIG-RHEL-09-232055",
+      "cis": "",
+      "title": "/etc/group: modo 644, usuário root — Verificar permissões no arquivo group | O arquivo /etc/group do RHEL 9 deve ter o modo 0644 ou menos permissivo para impedir o acesso não autor",
+      "description": "/etc/group: modo 644, usuário root — Verificar permissões no arquivo group | O arquivo /etc/group do RHEL 9 deve ter o modo 0644 ou menos permissivo para impedir o acesso não autor",
+      "severity": "medium",
+      "source_title": "Verify Permissions on group File | RHEL 9 /etc/group file must have mode 0644 or less permissive to prevent unauthorized access.",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "file_perm",
+      "args": {
+        "paths": [
+          {
+            "path": "/etc/group",
+            "mode": "644",
+            "owner": "root",
+            "optional": false
+          }
+        ]
+      },
+      "remediation": "chmod 644 /etc/group && chown root:root /etc/group",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "R9-STIG-RHEL-09-232060",
+      "cis": "",
+      "title": "/etc/group-: modo 644, usuário root — Verificar permissões no arquivo group de backup | O arquivo /etc/group- do RHEL 9 deve ter o modo 0644 ou menos permissivo para impedir o aces",
+      "description": "/etc/group-: modo 644, usuário root — Verificar permissões no arquivo group de backup | O arquivo /etc/group- do RHEL 9 deve ter o modo 0644 ou menos permissivo para impedir o aces",
+      "severity": "medium",
+      "source_title": "Verify Permissions on Backup group File | RHEL 9 /etc/group- file must have mode 0644 or less permissive to prevent unauthorized access.",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "file_perm",
+      "args": {
+        "paths": [
+          {
+            "path": "/etc/group-",
+            "mode": "644",
+            "owner": "root",
+            "optional": false
+          }
+        ]
+      },
+      "remediation": "chmod 644 /etc/group- && chown root:root /etc/group-",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "R9-STIG-RHEL-09-232065",
+      "cis": "",
+      "title": "/etc/gshadow: modo 000, usuário root — Verificar permissões no arquivo gshadow | O arquivo /etc/gshadow do RHEL 9 deve ter o modo 0000 ou menos permissivo para impedir o acesso não",
+      "description": "/etc/gshadow: modo 000, usuário root — Verificar permissões no arquivo gshadow | O arquivo /etc/gshadow do RHEL 9 deve ter o modo 0000 ou menos permissivo para impedir o acesso não",
+      "severity": "medium",
+      "source_title": "Verify Permissions on gshadow File | RHEL 9 /etc/gshadow file must have mode 0000 or less permissive to prevent unauthorized access.",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "file_perm",
+      "args": {
+        "paths": [
+          {
+            "path": "/etc/gshadow",
+            "mode": "000",
+            "owner": "root",
+            "optional": false
+          }
+        ]
+      },
+      "remediation": "chmod 000 /etc/gshadow && chown root:root /etc/gshadow",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "R9-STIG-RHEL-09-232070",
+      "cis": "",
+      "title": "/etc/gshadow-: modo 000, usuário root — Verificar permissões no arquivo gshadow de backup | O arquivo /etc/gshadow- do RHEL 9 deve ter o modo 0000 ou menos permissivo para impedir ",
+      "description": "/etc/gshadow-: modo 000, usuário root — Verificar permissões no arquivo gshadow de backup | O arquivo /etc/gshadow- do RHEL 9 deve ter o modo 0000 ou menos permissivo para impedir ",
+      "severity": "medium",
+      "source_title": "Verify Permissions on Backup gshadow File | RHEL 9 /etc/gshadow- file must have mode 0000 or less permissive to prevent unauthorized access.",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "file_perm",
+      "args": {
+        "paths": [
+          {
+            "path": "/etc/gshadow-",
+            "mode": "000",
+            "owner": "root",
+            "optional": false
+          }
+        ]
+      },
+      "remediation": "chmod 000 /etc/gshadow- && chown root:root /etc/gshadow-",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "R9-STIG-RHEL-09-232075",
+      "cis": "",
+      "title": "/etc/passwd: modo 644, usuário root — Verificar permissões no arquivo passwd | O arquivo /etc/passwd do RHEL 9 deve ter o modo 0644 ou menos permissivo para impedir o acesso não au",
+      "description": "/etc/passwd: modo 644, usuário root — Verificar permissões no arquivo passwd | O arquivo /etc/passwd do RHEL 9 deve ter o modo 0644 ou menos permissivo para impedir o acesso não au",
+      "severity": "medium",
+      "source_title": "Verify Permissions on passwd File | RHEL 9 /etc/passwd file must have mode 0644 or less permissive to prevent unauthorized access.",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "file_perm",
+      "args": {
+        "paths": [
+          {
+            "path": "/etc/passwd",
+            "mode": "644",
+            "owner": "root",
+            "optional": false
+          }
+        ]
+      },
+      "remediation": "chmod 644 /etc/passwd && chown root:root /etc/passwd",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "R9-STIG-RHEL-09-232080",
+      "cis": "",
+      "title": "/etc/passwd-: modo 644, usuário root — Verificar permissões no arquivo passwd de backup | O arquivo /etc/passwd- do RHEL 9 deve ter o modo 0644 ou menos permissivo para impedir o a",
+      "description": "/etc/passwd-: modo 644, usuário root — Verificar permissões no arquivo passwd de backup | O arquivo /etc/passwd- do RHEL 9 deve ter o modo 0644 ou menos permissivo para impedir o a",
+      "severity": "medium",
+      "source_title": "Verify Permissions on Backup passwd File | RHEL 9 /etc/passwd- file must have mode 0644 or less permissive to prevent unauthorized access.",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "file_perm",
+      "args": {
+        "paths": [
+          {
+            "path": "/etc/passwd-",
+            "mode": "644",
+            "owner": "root",
+            "optional": false
+          }
+        ]
+      },
+      "remediation": "chmod 644 /etc/passwd- && chown root:root /etc/passwd-",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "R9-STIG-RHEL-09-232085",
+      "cis": "",
+      "title": "/etc/shadow-: modo 000, usuário root — Verificar permissões no arquivo shadow de backup | O arquivo /etc/shadow- do RHEL 9 deve ter o modo 0000 ou menos permissivo para impedir o a",
+      "description": "/etc/shadow-: modo 000, usuário root — Verificar permissões no arquivo shadow de backup | O arquivo /etc/shadow- do RHEL 9 deve ter o modo 0000 ou menos permissivo para impedir o a",
+      "severity": "medium",
+      "source_title": "Verify Permissions on Backup shadow File | RHEL 9 /etc/shadow- file must have mode 0000 or less permissive to prevent unauthorized access.",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "file_perm",
+      "args": {
+        "paths": [
+          {
+            "path": "/etc/shadow-",
+            "mode": "000",
+            "owner": "root",
+            "optional": false
+          }
+        ]
+      },
+      "remediation": "chmod 000 /etc/shadow- && chown root:root /etc/shadow-",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "R9-STIG-RHEL-09-232270",
+      "cis": "",
+      "title": "/etc/shadow: modo 000, usuário root — Verificar as permissões do arquivo shadow | O arquivo /etc/shadow do RHEL 9 deve ter o modo 0000 para impedir o acesso não autorizado.",
+      "description": "/etc/shadow: modo 000, usuário root — Verificar as permissões do arquivo shadow | O arquivo /etc/shadow do RHEL 9 deve ter o modo 0000 para impedir o acesso não autorizado.",
+      "severity": "medium",
+      "source_title": "Verify Permissions on shadow File | RHEL 9 /etc/shadow file must have mode 0000 to prevent unauthorized access.",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "file_perm",
+      "args": {
+        "paths": [
+          {
+            "path": "/etc/shadow",
+            "mode": "000",
+            "owner": "root",
+            "optional": false
+          }
+        ]
+      },
+      "remediation": "chmod 000 /etc/shadow && chown root:root /etc/shadow",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "R9-STIG-RHEL-09-251045",
+      "cis": "",
+      "title": "net.core.bpf_jit_harden = 2 — Reforçar a operação do compilador just-in-time do BPF | RHEL 9 deve habilitar o reforço de segurança do compilador just-in-time do Berkeley Packet Fil",
+      "description": "net.core.bpf_jit_harden = 2 — Reforçar a operação do compilador just-in-time do BPF | RHEL 9 deve habilitar o reforço de segurança do compilador just-in-time do Berkeley Packet Fil",
+      "severity": "medium",
+      "source_title": "Harden the operation of the BPF just-in-time compiler | RHEL 9 must enable hardening for the Berkeley Packet Filter just-in-time compiler.",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "sysctl",
+      "args": {
+        "values": [
+          {
+            "key": "net.core.bpf_jit_harden",
+            "expect": [
+              "2"
+            ]
+          }
+        ]
+      },
+      "remediation": "printf '%s\\n' 'net.core.bpf_jit_harden = 2' > /etc/sysctl.d/90-synapse.conf && sysctl -w net.core.bpf_jit_harden=2",
+      "controls": [
+        "4.8",
+        "4.4"
+      ]
+    },
+    {
+      "id": "R9-STIG-RHEL-09-253065",
+      "cis": "",
+      "title": "net.ipv4.conf.all.send_redirects = 0 — Desativar o parâmetro do kernel para envio de redirecionamentos ICMP em todas as interfaces IPv4 | O RHEL 9 não deve enviar redirecionamentos",
+      "description": "net.ipv4.conf.all.send_redirects = 0 — Desativar o parâmetro do kernel para envio de redirecionamentos ICMP em todas as interfaces IPv4 | O RHEL 9 não deve enviar redirecionamentos",
+      "severity": "medium",
+      "source_title": "Disable Kernel Parameter for Sending ICMP Redirects on all IPv4 Interfaces | RHEL 9 must not send Internet Control Message Protocol (ICMP) redirects.",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "sysctl",
+      "args": {
+        "values": [
+          {
+            "key": "net.ipv4.conf.all.send_redirects",
+            "expect": [
+              "0"
+            ]
+          }
+        ]
+      },
+      "remediation": "printf '%s\\n' 'net.ipv4.conf.all.send_redirects = 0' > /etc/sysctl.d/90-synapse.conf && sysctl -w net.ipv4.conf.all.send_redirects=0",
+      "controls": [
+        "4.8",
+        "4.4"
+      ]
+    },
+    {
+      "id": "R9-STIG-RHEL-09-253070",
+      "cis": "",
+      "title": "net.ipv4.conf.default.send_redirects = 0 — Desativar o parâmetro do kernel para envio de redirecionamentos ICMP em todas as interfaces IPv4 por padrão | O RHEL 9 não deve permitir ",
+      "description": "net.ipv4.conf.default.send_redirects = 0 — Desativar o parâmetro do kernel para envio de redirecionamentos ICMP em todas as interfaces IPv4 por padrão | O RHEL 9 não deve permitir ",
+      "severity": "medium",
+      "source_title": "Disable Kernel Parameter for Sending ICMP Redirects on all IPv4 Interfaces by Default | RHEL 9 must not allow interfaces to perform Internet Control Message Protocol (ICMP) redirects by default.",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "sysctl",
+      "args": {
+        "values": [
+          {
+            "key": "net.ipv4.conf.default.send_redirects",
+            "expect": [
+              "0"
+            ]
+          }
+        ]
+      },
+      "remediation": "printf '%s\\n' 'net.ipv4.conf.default.send_redirects = 0' > /etc/sysctl.d/90-synapse.conf && sysctl -w net.ipv4.conf.default.send_redirects=0",
+      "controls": [
+        "4.8",
+        "4.4"
+      ]
+    },
+    {
+      "id": "R9-STIG-RHEL-09-255025",
+      "cis": "",
+      "title": "Banner em ['/etc/issue'] — Habilitar o banner de aviso SSH | RHEL 9 deve exibir o Aviso Padrão Obrigatório do DOD sobre Notificação e Consentimento antes de conceder acesso local o",
+      "description": "Banner em ['/etc/issue'] — Habilitar o banner de aviso SSH | RHEL 9 deve exibir o Aviso Padrão Obrigatório do DOD sobre Notificação e Consentimento antes de conceder acesso local o",
+      "severity": "medium",
+      "source_title": "Enable SSH Warning Banner | RHEL 9 must display the Standard Mandatory DOD Notice and Consent Banner before granting local or remote access to the system via a SSH logon.",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "sshd_value",
+      "args": {
+        "keys": {
+          "Banner": [
+            "/etc/issue"
+          ]
+        },
+        "defaults": {
+          "Banner": "/etc/issue"
+        }
+      },
+      "remediation": "printf '%s\\n' 'Banner /etc/issue' > /etc/ssh/sshd_config.d/50-synapse.conf && sshd -t && systemctl reload ssh",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "R9-STIG-RHEL-09-255030",
+      "cis": "",
+      "title": "LogLevel em ['VERBOSE'] — Definir o LogLevel do daemon SSH como VERBOSE | RHEL 9 deve registrar as tentativas de conexão SSH e as falhas no servidor.",
+      "description": "LogLevel em ['VERBOSE'] — Definir o LogLevel do daemon SSH como VERBOSE | RHEL 9 deve registrar as tentativas de conexão SSH e as falhas no servidor.",
+      "severity": "medium",
+      "source_title": "Set SSH Daemon LogLevel to VERBOSE | RHEL 9 must log SSH connection attempts and failures to the server.",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "sshd_value",
+      "args": {
+        "keys": {
+          "LogLevel": [
+            "VERBOSE"
+          ]
+        },
+        "defaults": {
+          "LogLevel": "VERBOSE"
+        }
+      },
+      "remediation": "printf '%s\\n' 'LogLevel VERBOSE' > /etc/ssh/sshd_config.d/50-synapse.conf && sshd -t && systemctl reload ssh",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "R9-STIG-RHEL-09-255035",
+      "cis": "",
+      "title": "PubkeyAuthentication em ['yes'] — Habilitar autenticação por chave pública | SSHD do RHEL 9 deve aceitar autenticação por chave pública.",
+      "description": "PubkeyAuthentication em ['yes'] — Habilitar autenticação por chave pública | SSHD do RHEL 9 deve aceitar autenticação por chave pública.",
+      "severity": "medium",
+      "source_title": "Enable Public Key Authentication | RHEL 9 SSHD must accept public key authentication.",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "sshd_value",
+      "args": {
+        "keys": {
+          "PubkeyAuthentication": [
+            "yes"
+          ]
+        },
+        "defaults": {
+          "PubkeyAuthentication": "yes"
+        }
+      },
+      "remediation": "printf '%s\\n' 'PubkeyAuthentication yes' > /etc/ssh/sshd_config.d/50-synapse.conf && sshd -t && systemctl reload ssh",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "R9-STIG-RHEL-09-255045",
+      "cis": "",
+      "title": "PermitRootLogin em ['no'] — Desativar o login SSH do root | O RHEL 9 não deve permitir logons diretos na conta root por acesso remoto via SSH.",
+      "description": "PermitRootLogin em ['no'] — Desativar o login SSH do root | O RHEL 9 não deve permitir logons diretos na conta root por acesso remoto via SSH.",
+      "severity": "medium",
+      "source_title": "Disable SSH Root Login | RHEL 9 must not permit direct logons to the root account using remote access via SSH.",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "sshd_value",
+      "args": {
+        "keys": {
+          "PermitRootLogin": [
+            "no"
+          ]
+        },
+        "defaults": {
+          "PermitRootLogin": "no"
+        }
+      },
+      "remediation": "printf '%s\\n' 'PermitRootLogin no' > /etc/ssh/sshd_config.d/50-synapse.conf && sshd -t && systemctl reload ssh",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "R9-STIG-RHEL-09-255050",
+      "cis": "",
+      "title": "UsePAM em ['yes'] — Habilitar PAM | RHEL 9 deve habilitar a interface do módulo de autenticação conectável (PAM) para SSHD.",
+      "description": "UsePAM em ['yes'] — Habilitar PAM | RHEL 9 deve habilitar a interface do módulo de autenticação conectável (PAM) para SSHD.",
+      "severity": "medium",
+      "source_title": "Enable PAM | RHEL 9 must enable the Pluggable Authentication Module (PAM) interface for SSHD.",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "sshd_value",
+      "args": {
+        "keys": {
+          "UsePAM": [
+            "yes"
+          ]
+        },
+        "defaults": {
+          "UsePAM": "yes"
+        }
+      },
+      "remediation": "printf '%s\\n' 'UsePAM yes' > /etc/ssh/sshd_config.d/50-synapse.conf && sshd -t && systemctl reload ssh",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "R9-STIG-RHEL-09-255080",
+      "cis": "",
+      "title": "HostbasedAuthentication em ['no'] — Desativar a autenticação baseada em host | O RHEL 9 não deve permitir logon no sistema via SSH a partir de um host confiável não certificado.",
+      "description": "HostbasedAuthentication em ['no'] — Desativar a autenticação baseada em host | O RHEL 9 não deve permitir logon no sistema via SSH a partir de um host confiável não certificado.",
+      "severity": "medium",
+      "source_title": "Disable Host-Based Authentication | RHEL 9 must not allow a noncertificate trusted host SSH logon to the system.",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "sshd_value",
+      "args": {
+        "keys": {
+          "HostbasedAuthentication": [
+            "no"
+          ]
+        },
+        "defaults": {
+          "HostbasedAuthentication": "no"
+        }
+      },
+      "remediation": "printf '%s\\n' 'HostbasedAuthentication no' > /etc/ssh/sshd_config.d/50-synapse.conf && sshd -t && systemctl reload ssh",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "R9-STIG-RHEL-09-255085",
+      "cis": "",
+      "title": "PermitUserEnvironment em ['no'] — Não permitir opções de ambiente SSH | RHEL 9 não deve permitir que os usuários substituam variáveis de ambiente SSH.",
+      "description": "PermitUserEnvironment em ['no'] — Não permitir opções de ambiente SSH | RHEL 9 não deve permitir que os usuários substituam variáveis de ambiente SSH.",
+      "severity": "medium",
+      "source_title": "Do Not Allow SSH Environment Options | RHEL 9 must not allow users to override SSH environment variables.",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "sshd_value",
+      "args": {
+        "keys": {
+          "PermitUserEnvironment": [
+            "no"
+          ]
+        },
+        "defaults": {
+          "PermitUserEnvironment": "no"
+        }
+      },
+      "remediation": "printf '%s\\n' 'PermitUserEnvironment no' > /etc/ssh/sshd_config.d/50-synapse.conf && sshd -t && systemctl reload ssh",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "R9-STIG-RHEL-09-255135",
+      "cis": "",
+      "title": "GSSAPIAuthentication em ['no'] — Desativar a autenticação GSSAPI | O daemon SSH do RHEL 9 não deve permitir autenticação GSSAPI.",
+      "description": "GSSAPIAuthentication em ['no'] — Desativar a autenticação GSSAPI | O daemon SSH do RHEL 9 não deve permitir autenticação GSSAPI.",
+      "severity": "medium",
+      "source_title": "Disable GSSAPI Authentication | RHEL 9 SSH daemon must not allow GSSAPI authentication.",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "sshd_value",
+      "args": {
+        "keys": {
+          "GSSAPIAuthentication": [
+            "no"
+          ]
+        },
+        "defaults": {
+          "GSSAPIAuthentication": "no"
+        }
+      },
+      "remediation": "printf '%s\\n' 'GSSAPIAuthentication no' > /etc/ssh/sshd_config.d/50-synapse.conf && sshd -t && systemctl reload ssh",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "R9-STIG-RHEL-09-255140",
+      "cis": "",
+      "title": "KerberosAuthentication em ['no'] — Desativar a autenticação Kerberos | O daemon SSH do RHEL 9 não deve permitir autenticação Kerberos.",
+      "description": "KerberosAuthentication em ['no'] — Desativar a autenticação Kerberos | O daemon SSH do RHEL 9 não deve permitir autenticação Kerberos.",
+      "severity": "medium",
+      "source_title": "Disable Kerberos Authentication | RHEL 9 SSH daemon must not allow Kerberos authentication.",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "sshd_value",
+      "args": {
+        "keys": {
+          "KerberosAuthentication": [
+            "no"
+          ]
+        },
+        "defaults": {
+          "KerberosAuthentication": "no"
+        }
+      },
+      "remediation": "printf '%s\\n' 'KerberosAuthentication no' > /etc/ssh/sshd_config.d/50-synapse.conf && sshd -t && systemctl reload ssh",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "R9-STIG-RHEL-09-255145",
+      "cis": "",
+      "title": "IgnoreRhosts em ['yes'] — Desativar o suporte SSH a arquivos .rhosts | O daemon SSH do RHEL 9 não deve permitir autenticação rhosts.",
+      "description": "IgnoreRhosts em ['yes'] — Desativar o suporte SSH a arquivos .rhosts | O daemon SSH do RHEL 9 não deve permitir autenticação rhosts.",
+      "severity": "medium",
+      "source_title": "Disable SSH Support for .rhosts Files | RHEL 9 SSH daemon must not allow rhosts authentication.",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "sshd_value",
+      "args": {
+        "keys": {
+          "IgnoreRhosts": [
+            "yes"
+          ]
+        },
+        "defaults": {
+          "IgnoreRhosts": "yes"
+        }
+      },
+      "remediation": "printf '%s\\n' 'IgnoreRhosts yes' > /etc/ssh/sshd_config.d/50-synapse.conf && sshd -t && systemctl reload ssh",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "R9-STIG-RHEL-09-255150",
+      "cis": "",
+      "title": "IgnoreUserKnownHosts em ['yes'] — Desativar o suporte SSH a hosts conhecidos do usuário | O daemon SSH do RHEL 9 não deve permitir autenticação por hosts conhecidos.",
+      "description": "IgnoreUserKnownHosts em ['yes'] — Desativar o suporte SSH a hosts conhecidos do usuário | O daemon SSH do RHEL 9 não deve permitir autenticação por hosts conhecidos.",
+      "severity": "medium",
+      "source_title": "Disable SSH Support for User Known Hosts | RHEL 9 SSH daemon must not allow known hosts authentication.",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "sshd_value",
+      "args": {
+        "keys": {
+          "IgnoreUserKnownHosts": [
+            "yes"
+          ]
+        },
+        "defaults": {
+          "IgnoreUserKnownHosts": "yes"
+        }
+      },
+      "remediation": "printf '%s\\n' 'IgnoreUserKnownHosts yes' > /etc/ssh/sshd_config.d/50-synapse.conf && sshd -t && systemctl reload ssh",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "R9-STIG-RHEL-09-255155",
+      "cis": "",
+      "title": "X11Forwarding em ['no'] — Desativar o encaminhamento X11 | O daemon SSH do RHEL 9 deve desativar conexões X remotas para usuários interativos.",
+      "description": "X11Forwarding em ['no'] — Desativar o encaminhamento X11 | O daemon SSH do RHEL 9 deve desativar conexões X remotas para usuários interativos.",
+      "severity": "medium",
+      "source_title": "Disable X11 Forwarding | RHEL 9 SSH daemon must disable remote X connections for interactive users.",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "sshd_value",
+      "args": {
+        "keys": {
+          "X11Forwarding": [
+            "no"
+          ]
+        },
+        "defaults": {
+          "X11Forwarding": "no"
+        }
+      },
+      "remediation": "printf '%s\\n' 'X11Forwarding no' > /etc/ssh/sshd_config.d/50-synapse.conf && sshd -t && systemctl reload ssh",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "R9-STIG-RHEL-09-255160",
+      "cis": "",
+      "title": "StrictModes em ['yes'] — Habilitar a verificação de modo estrito | O daemon SSH do RHEL 9 deve realizar a verificação de modo estrito dos arquivos de configuração do diretório pess",
+      "description": "StrictModes em ['yes'] — Habilitar a verificação de modo estrito | O daemon SSH do RHEL 9 deve realizar a verificação de modo estrito dos arquivos de configuração do diretório pess",
+      "severity": "medium",
+      "source_title": "Enable Use of Strict Mode Checking | RHEL 9 SSH daemon must perform strict mode checking of home directory configuration files.",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "sshd_value",
+      "args": {
+        "keys": {
+          "StrictModes": [
+            "yes"
+          ]
+        },
+        "defaults": {
+          "StrictModes": "yes"
+        }
+      },
+      "remediation": "printf '%s\\n' 'StrictModes yes' > /etc/ssh/sshd_config.d/50-synapse.conf && sshd -t && systemctl reload ssh",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "R9-STIG-RHEL-09-255165",
+      "cis": "",
+      "title": "PrintLastLog em ['yes'] — Habilitar a exibição do último login SSH | O daemon SSH do RHEL 9 deve exibir a data e a hora do último login bem-sucedido da conta após um login SSH.",
+      "description": "PrintLastLog em ['yes'] — Habilitar a exibição do último login SSH | O daemon SSH do RHEL 9 deve exibir a data e a hora do último login bem-sucedido da conta após um login SSH.",
+      "severity": "medium",
+      "source_title": "Enable SSH Print Last Log | RHEL 9 SSH daemon must display the date and time of the last successful account logon upon an SSH logon.",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "sshd_value",
+      "args": {
+        "keys": {
+          "PrintLastLog": [
+            "yes"
+          ]
+        },
+        "defaults": {
+          "PrintLastLog": "yes"
+        }
+      },
+      "remediation": "printf '%s\\n' 'PrintLastLog yes' > /etc/ssh/sshd_config.d/50-synapse.conf && sshd -t && systemctl reload ssh",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "R9-STIG-RHEL-09-255175",
+      "cis": "",
+      "title": "X11UseLocalhost em ['yes'] — Impedir que hosts remotos se conectem ao monitor de exibição proxy | O daemon SSH do RHEL 9 deve impedir que hosts remotos se conectem ao monitor de ex",
+      "description": "X11UseLocalhost em ['yes'] — Impedir que hosts remotos se conectem ao monitor de exibição proxy | O daemon SSH do RHEL 9 deve impedir que hosts remotos se conectem ao monitor de ex",
+      "severity": "medium",
+      "source_title": "Prevent remote hosts from connecting to the proxy display | RHEL 9 SSH daemon must prevent remote hosts from connecting to the proxy display.",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "sshd_value",
+      "args": {
+        "keys": {
+          "X11UseLocalhost": [
+            "yes"
+          ]
+        },
+        "defaults": {
+          "X11UseLocalhost": "yes"
+        }
+      },
+      "remediation": "printf '%s\\n' 'X11UseLocalhost yes' > /etc/ssh/sshd_config.d/50-synapse.conf && sshd -t && systemctl reload ssh",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "R9-STIG-RHEL-09-611010",
+      "cis": "",
+      "title": "/etc/security/pwquality.conf; retry le 3 — Garantir que PAM imponha os requisitos de senha - Permitir até {{{ pwquality_path }}} tentativas de autenticação por sessão | RHEL 9 deve",
+      "description": "/etc/security/pwquality.conf; retry le 3 — Garantir que PAM imponha os requisitos de senha - Permitir até {{{ pwquality_path }}} tentativas de autenticação por sessão | RHEL 9 deve",
+      "severity": "medium",
+      "source_title": "Ensure PAM Enforces Password Requirements - Authentication Retry Prompts Permitted Per-Session in {{{ pwquality_path }}} | RHEL 9 must ensure the password complexity module in the system-auth file is configured for three retries or less.",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "keyfile",
+      "args": {
+        "file": "/etc/security/pwquality.conf",
+        "values": [
+          {
+            "key": "retry",
+            "op": "le",
+            "value": "3"
+          }
+        ]
+      },
+      "remediation": "grep -q '^[[:space:]]*retry' /etc/security/pwquality.conf && sed -i -E 's/^[[:space:]]*retry[[:space:]]*=.*/retry = 3/' /etc/security/pwquality.conf || printf '%s\\n' 'retry = 3' >> /etc/security/pwquality.conf",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "R9-STIG-RHEL-09-611065",
+      "cis": "",
+      "title": "/etc/security/pwquality.conf; lcredit le 1 — Garantir que o PAM imponha os requisitos de senha - Número mínimo de caracteres minúsculos | O RHEL 9 deve impor a complexidade da senh",
+      "description": "/etc/security/pwquality.conf; lcredit le 1 — Garantir que o PAM imponha os requisitos de senha - Número mínimo de caracteres minúsculos | O RHEL 9 deve impor a complexidade da senh",
+      "severity": "medium",
+      "source_title": "Ensure PAM Enforces Password Requirements - Minimum Lowercase Characters | RHEL 9 must enforce password complexity by requiring that at least one lowercase character be used.",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "keyfile",
+      "args": {
+        "file": "/etc/security/pwquality.conf",
+        "values": [
+          {
+            "key": "lcredit",
+            "op": "le",
+            "value": "1"
+          }
+        ]
+      },
+      "remediation": "grep -q '^[[:space:]]*lcredit' /etc/security/pwquality.conf && sed -i -E 's/^[[:space:]]*lcredit[[:space:]]*=.*/lcredit = 1/' /etc/security/pwquality.conf || printf '%s\\n' 'lcredit = 1' >> /etc/security/pwquality.conf",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "R9-STIG-RHEL-09-611070",
+      "cis": "",
+      "title": "/etc/security/pwquality.conf; dcredit le 1 — Garantir que o PAM imponha os requisitos de senha - Número mínimo de caracteres numéricos | O RHEL 9 deve impor a complexidade da senha",
+      "description": "/etc/security/pwquality.conf; dcredit le 1 — Garantir que o PAM imponha os requisitos de senha - Número mínimo de caracteres numéricos | O RHEL 9 deve impor a complexidade da senha",
+      "severity": "medium",
+      "source_title": "Ensure PAM Enforces Password Requirements - Minimum Digit Characters | RHEL 9 must enforce password complexity by requiring that at least one numeric character be used.",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "keyfile",
+      "args": {
+        "file": "/etc/security/pwquality.conf",
+        "values": [
+          {
+            "key": "dcredit",
+            "op": "le",
+            "value": "1"
+          }
+        ]
+      },
+      "remediation": "grep -q '^[[:space:]]*dcredit' /etc/security/pwquality.conf && sed -i -E 's/^[[:space:]]*dcredit[[:space:]]*=.*/dcredit = 1/' /etc/security/pwquality.conf || printf '%s\\n' 'dcredit = 1' >> /etc/security/pwquality.conf",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "R9-STIG-RHEL-09-611090",
+      "cis": "",
+      "title": "/etc/security/pwquality.conf; minlen ge 15 — Garantir que o PAM imponha os requisitos de senha - Comprimento mínimo | As senhas do RHEL 9 devem ser criadas com no mínimo 15 caracte",
+      "description": "/etc/security/pwquality.conf; minlen ge 15 — Garantir que o PAM imponha os requisitos de senha - Comprimento mínimo | As senhas do RHEL 9 devem ser criadas com no mínimo 15 caracte",
+      "severity": "medium",
+      "source_title": "Ensure PAM Enforces Password Requirements - Minimum Length | RHEL 9 passwords must be created with a minimum of 15 characters.",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "keyfile",
+      "args": {
+        "file": "/etc/security/pwquality.conf",
+        "values": [
+          {
+            "key": "minlen",
+            "op": "ge",
+            "value": "15"
+          }
+        ]
+      },
+      "remediation": "grep -q '^[[:space:]]*minlen' /etc/security/pwquality.conf && sed -i -E 's/^[[:space:]]*minlen[[:space:]]*=.*/minlen = 15/' /etc/security/pwquality.conf || printf '%s\\n' 'minlen = 15' >> /etc/security/pwquality.conf",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "R9-STIG-RHEL-09-611100",
+      "cis": "",
+      "title": "/etc/security/pwquality.conf; ocredit le 1 — Garantir que o PAM imponha os requisitos de senha - Número mínimo de caracteres especiais | O RHEL 9 deve impor a complexidade da senha",
+      "description": "/etc/security/pwquality.conf; ocredit le 1 — Garantir que o PAM imponha os requisitos de senha - Número mínimo de caracteres especiais | O RHEL 9 deve impor a complexidade da senha",
+      "severity": "medium",
+      "source_title": "Ensure PAM Enforces Password Requirements - Minimum Special Characters | RHEL 9 must enforce password complexity by requiring that at least one special character be used.",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "keyfile",
+      "args": {
+        "file": "/etc/security/pwquality.conf",
+        "values": [
+          {
+            "key": "ocredit",
+            "op": "le",
+            "value": "1"
+          }
+        ]
+      },
+      "remediation": "grep -q '^[[:space:]]*ocredit' /etc/security/pwquality.conf && sed -i -E 's/^[[:space:]]*ocredit[[:space:]]*=.*/ocredit = 1/' /etc/security/pwquality.conf || printf '%s\\n' 'ocredit = 1' >> /etc/security/pwquality.conf",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "R9-STIG-RHEL-09-611105",
+      "cis": "",
+      "title": "/etc/security/pwquality.conf; dictcheck eq 1 — Garantir que o PAM aplique os requisitos de senha - Impedir o uso de palavras de dicionário | RHEL 9 deve impedir o uso de palavras d",
+      "description": "/etc/security/pwquality.conf; dictcheck eq 1 — Garantir que o PAM aplique os requisitos de senha - Impedir o uso de palavras de dicionário | RHEL 9 deve impedir o uso de palavras d",
+      "severity": "medium",
+      "source_title": "Ensure PAM Enforces Password Requirements - Prevent the Use of Dictionary Words | RHEL 9 must prevent the use of dictionary words for passwords.",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "keyfile",
+      "args": {
+        "file": "/etc/security/pwquality.conf",
+        "values": [
+          {
+            "key": "dictcheck",
+            "op": "eq",
+            "value": "1"
+          }
+        ]
+      },
+      "remediation": "grep -q '^[[:space:]]*dictcheck' /etc/security/pwquality.conf && sed -i -E 's/^[[:space:]]*dictcheck[[:space:]]*=.*/dictcheck = 1/' /etc/security/pwquality.conf || printf '%s\\n' 'dictcheck = 1' >> /etc/security/pwquality.conf",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "R9-STIG-RHEL-09-611110",
+      "cis": "",
+      "title": "/etc/security/pwquality.conf; ucredit le 1 — Garantir que o PAM imponha os requisitos de senha - Número mínimo de caracteres maiúsculos | O RHEL 9 deve impor a complexidade da senh",
+      "description": "/etc/security/pwquality.conf; ucredit le 1 — Garantir que o PAM imponha os requisitos de senha - Número mínimo de caracteres maiúsculos | O RHEL 9 deve impor a complexidade da senh",
+      "severity": "medium",
+      "source_title": "Ensure PAM Enforces Password Requirements - Minimum Uppercase Characters | RHEL 9 must enforce password complexity by requiring that at least one uppercase character be used.",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "keyfile",
+      "args": {
+        "file": "/etc/security/pwquality.conf",
+        "values": [
+          {
+            "key": "ucredit",
+            "op": "le",
+            "value": "1"
+          }
+        ]
+      },
+      "remediation": "grep -q '^[[:space:]]*ucredit' /etc/security/pwquality.conf && sed -i -E 's/^[[:space:]]*ucredit[[:space:]]*=.*/ucredit = 1/' /etc/security/pwquality.conf || printf '%s\\n' 'ucredit = 1' >> /etc/security/pwquality.conf",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "R9-STIG-RHEL-09-611115",
+      "cis": "",
+      "title": "/etc/security/pwquality.conf; difok ge 8 — Garantir que o PAM imponha os requisitos de senha - Número mínimo de caracteres diferentes | O RHEL 9 deve exigir a alteração de pelo men",
+      "description": "/etc/security/pwquality.conf; difok ge 8 — Garantir que o PAM imponha os requisitos de senha - Número mínimo de caracteres diferentes | O RHEL 9 deve exigir a alteração de pelo men",
+      "severity": "medium",
+      "source_title": "Ensure PAM Enforces Password Requirements - Minimum Different Characters | RHEL 9 must require the change of at least eight characters when passwords are changed.",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "keyfile",
+      "args": {
+        "file": "/etc/security/pwquality.conf",
+        "values": [
+          {
+            "key": "difok",
+            "op": "ge",
+            "value": "8"
+          }
+        ]
+      },
+      "remediation": "grep -q '^[[:space:]]*difok' /etc/security/pwquality.conf && sed -i -E 's/^[[:space:]]*difok[[:space:]]*=.*/difok = 8/' /etc/security/pwquality.conf || printf '%s\\n' 'difok = 8' >> /etc/security/pwquality.conf",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "R9-STIG-RHEL-09-611120",
+      "cis": "",
+      "title": "/etc/security/pwquality.conf; maxclassrepeat le 4 — Garantir que o PAM imponha os requisitos de senha - Máximo de caracteres consecutivos repetidos da mesma classe de caracteres | ",
+      "description": "/etc/security/pwquality.conf; maxclassrepeat le 4 — Garantir que o PAM imponha os requisitos de senha - Máximo de caracteres consecutivos repetidos da mesma classe de caracteres | ",
+      "severity": "medium",
+      "source_title": "Ensure PAM Enforces Password Requirements - Maximum Consecutive Repeating Characters from Same Character Class | RHEL 9 must require the maximum number of repeating characters of the same character class be limited to four when passwords are changed.",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "keyfile",
+      "args": {
+        "file": "/etc/security/pwquality.conf",
+        "values": [
+          {
+            "key": "maxclassrepeat",
+            "op": "le",
+            "value": "4"
+          }
+        ]
+      },
+      "remediation": "grep -q '^[[:space:]]*maxclassrepeat' /etc/security/pwquality.conf && sed -i -E 's/^[[:space:]]*maxclassrepeat[[:space:]]*=.*/maxclassrepeat = 4/' /etc/security/pwquality.conf || printf '%s\\n' 'maxclassrepeat = 4' >> /etc/security/pwquality.conf",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "R9-STIG-RHEL-09-611125",
+      "cis": "",
+      "title": "/etc/security/pwquality.conf; maxrepeat le 3 — Definir o número máximo de caracteres consecutivos repetidos na senha | RHEL 9 deve exigir que o número máximo de caracteres repetido",
+      "description": "/etc/security/pwquality.conf; maxrepeat le 3 — Definir o número máximo de caracteres consecutivos repetidos na senha | RHEL 9 deve exigir que o número máximo de caracteres repetido",
+      "severity": "medium",
+      "source_title": "Set Password Maximum Consecutive Repeating Characters | RHEL 9 must require the maximum number of repeating characters be limited to three when passwords are changed.",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "keyfile",
+      "args": {
+        "file": "/etc/security/pwquality.conf",
+        "values": [
+          {
+            "key": "maxrepeat",
+            "op": "le",
+            "value": "3"
+          }
+        ]
+      },
+      "remediation": "grep -q '^[[:space:]]*maxrepeat' /etc/security/pwquality.conf && sed -i -E 's/^[[:space:]]*maxrepeat[[:space:]]*=.*/maxrepeat = 3/' /etc/security/pwquality.conf || printf '%s\\n' 'maxrepeat = 3' >> /etc/security/pwquality.conf",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "R9-STIG-RHEL-09-611130",
+      "cis": "",
+      "title": "/etc/security/pwquality.conf; minclass ge 4 — Garantir que o PAM imponha os requisitos de senha - Número mínimo de categorias diferentes | O RHEL 9 deve exigir a alteração de pelo ",
+      "description": "/etc/security/pwquality.conf; minclass ge 4 — Garantir que o PAM imponha os requisitos de senha - Número mínimo de categorias diferentes | O RHEL 9 deve exigir a alteração de pelo ",
+      "severity": "medium",
+      "source_title": "Ensure PAM Enforces Password Requirements - Minimum Different Categories | RHEL 9 must require the change of at least four character classes when passwords are changed.",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "keyfile",
+      "args": {
+        "file": "/etc/security/pwquality.conf",
+        "values": [
+          {
+            "key": "minclass",
+            "op": "ge",
+            "value": "4"
+          }
+        ]
+      },
+      "remediation": "grep -q '^[[:space:]]*minclass' /etc/security/pwquality.conf && sed -i -E 's/^[[:space:]]*minclass[[:space:]]*=.*/minclass = 4/' /etc/security/pwquality.conf || printf '%s\\n' 'minclass = 4' >> /etc/security/pwquality.conf",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "R9-STIG-RHEL-09-213010",
+      "cis": "",
+      "title": "kernel.dmesg_restrict = 1 — Restringir o acesso ao buffer de mensagens do kernel | RHEL 9 deve restringir o acesso ao buffer de mensagens do kernel.",
+      "description": "kernel.dmesg_restrict = 1 — Restringir o acesso ao buffer de mensagens do kernel | RHEL 9 deve restringir o acesso ao buffer de mensagens do kernel.",
+      "severity": "low",
+      "source_title": "Restrict Access to Kernel Message Buffer | RHEL 9 must restrict access to the kernel message buffer.",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "sysctl",
+      "args": {
+        "values": [
+          {
+            "key": "kernel.dmesg_restrict",
+            "expect": [
+              "1"
+            ]
+          }
+        ]
+      },
+      "remediation": "printf '%s\\n' 'kernel.dmesg_restrict = 1' > /etc/sysctl.d/90-synapse.conf && sysctl -w kernel.dmesg_restrict=1",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    },
+    {
+      "id": "R9-STIG-RHEL-09-213015",
+      "cis": "",
+      "title": "kernel.perf_event_paranoid = 2 — Impedir a criação de perfis do kernel por usuários sem privilégios | RHEL 9 deve impedir a criação de perfis do kernel por usuários sem privilégios",
+      "description": "kernel.perf_event_paranoid = 2 — Impedir a criação de perfis do kernel por usuários sem privilégios | RHEL 9 deve impedir a criação de perfis do kernel por usuários sem privilégios",
+      "severity": "low",
+      "source_title": "Disallow kernel profiling by unprivileged users | RHEL 9 must prevent kernel profiling by nonprivileged users.",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "sysctl",
+      "args": {
+        "values": [
+          {
+            "key": "kernel.perf_event_paranoid",
+            "expect": [
+              "2"
+            ]
+          }
+        ]
+      },
+      "remediation": "printf '%s\\n' 'kernel.perf_event_paranoid = 2' > /etc/sysctl.d/90-synapse.conf && sysctl -w kernel.perf_event_paranoid=2",
+      "controls": [
+        "5.4",
+        "4.7",
+        "4.3"
+      ]
+    }
+  ],
+  "coverage": {
+    "upstream_rules": 481,
+    "converted": 47,
+    "discarded": {
+      "template/checagem sem mapeamento integral de leitura": 221,
+      "critério não representável/efeito de serviço ou arquivo composto": 176,
+      "sysctl sem valor numérico fixo": 3,
+      "sysctl sem variável/template e sem valor explícito verificável": 2,
+      "variáveis upstream não resolvidas": 19,
+      "arquivo/diretório com variável ou glob não representável": 6,
+      "verificação recursiva/exceções de ownership não mapeadas": 2,
+      "valor esperado não resolvido": 5
+    },
+    "duplicates": 0,
+    "selection_limit_discarded": 0,
+    "control_document": "upstream/content/products/rhel9/controls/stig_rhel9.yml",
+    "cis_control_version": "V2R10"
+  },
+  "metadata_discarded": [
+    "template/checagem sem mapeamento integral de leitura",
+    "critério não representável/efeito de serviço ou arquivo composto",
+    "sysctl sem valor numérico fixo",
+    "sysctl sem variável/template e sem valor explícito verificável",
+    "variáveis upstream não resolvidas",
+    "arquivo/diretório com variável ou glob não representável",
+    "verificação recursiva/exceções de ownership não mapeadas",
+    "valor esperado não resolvido"
+  ]
+}

@@ -48,10 +48,10 @@ def _reg(os_name="linux", client_id=7, machine_id=42):
 
 def test_catalog_profiles_load_and_match_embedded_agent_copy():
     profiles = sca_catalog.all_profiles()
-    assert profiles == ["linux-cis-l1", "windows-cis-l1"]
+    assert {"linux-cis-l1", "windows-cis-l1"} <= set(profiles)
     for name in profiles:
-        profile = sca_catalog.load_sca_profile(name)
-        assert "Nível 1" in profile["benchmark"]
+        profile = sca_catalog.validate_profile_doc(sca_catalog.load_sca_profile(name), expected_name=name)
+        assert profile["rules"] and profile["categories"]
         assert profile["rules"]
         ids = [rule["id"] for rule in profile["rules"]]
         assert len(ids) == len(set(ids))
@@ -290,3 +290,37 @@ def test_sca_alerts_move_from_general_boxes_into_sca_menu():
     # The "Criar exceção manual" popover inside the machine body needs the db context factory.
     assert "sca_alerts=sca_alerts, db_ctx=db_ctx," in sca_source
     assert "    db_ctx=None,\n" in sca_source
+
+
+def test_rule_controls_prefers_catalog_and_falls_back_to_kind():
+    rule = {"id": "LNX-5.1.6", "kind": "sshd_value", "controls": ["4.2", "5.4"]}
+    assert sca.rule_controls(rule) == ["4.2", "5.4"]
+    assert sca.rule_controls({"id": "X", "kind": "auditd_enabled"}) == ["8.1", "8.2"]
+    assert sca.rule_controls({"id": "Y", "kind": "desconhecido"}) == []
+
+
+def test_cis_controls_v8_catalog_covers_one_to_eighteen():
+    assert sorted(int(key) for key in sca.CIS_CONTROLS_V8) == list(range(1, 19))
+    for name in ("linux-cis-l1", "windows-cis-l1"):
+        profile = sca_catalog.load_sca_profile(name)
+        assert all(rule["controls"] for rule in profile["rules"])
+        assert all(sca.rule_controls(rule) for rule in profile["rules"])
+
+
+def test_every_bundled_profile_validates_and_has_unique_ids():
+    files = sorted((ROOT / "sca").glob("*.json"))
+    assert len(files) >= 15
+    names = set()
+    for path in files:
+        import json
+
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        assert doc["profile"] == path.stem
+        validated = sca_catalog.validate_profile_doc(doc, expected_name=path.stem)
+        rules = validated.get("rules", validated) if isinstance(validated, dict) else validated
+        ids = [rule["id"] for rule in rules]
+        assert ids and len(ids) == len(set(ids)), path.stem
+        assert path.stem not in names
+        names.add(path.stem)
+        assert sca_catalog.profile_platform(doc)
+    assert {"linux-cis-l1", "windows-cis-l1", "ssg-rhel9-stig", "hardeningkitty-ms-baseline"} <= names

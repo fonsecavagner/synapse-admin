@@ -31,7 +31,11 @@
      ]
     }
    },
-   "remediation": "Política/Intune: 'Turn off real-time protection' = Disabled; 'Allow behavior monitoring' = Enabled; PUA = Block"
+   "remediation": "Política/Intune: 'Turn off real-time protection' = Disabled; 'Allow behavior monitoring' = Enabled; PUA = Block",
+   "controls": [
+    "10.1",
+    "10.7"
+   ]
   },
   {
    "id": "WIN-18.10.1",
@@ -49,7 +53,11 @@
      ]
     }
    },
-   "remediation": "Update-MpSignature; garantir atualização automática de definições"
+   "remediation": "Update-MpSignature; garantir atualização automática de definições",
+   "controls": [
+    "10.1",
+    "10.7"
+   ]
   },
   {
    "id": "WIN-9.1.1",
@@ -73,7 +81,11 @@
      ]
     }
    },
-   "remediation": "netsh advfirewall set allprofiles state on"
+   "remediation": "netsh advfirewall set allprofiles state on",
+   "controls": [
+    "4.4",
+    "4.5"
+   ]
   },
   {
    "id": "WIN-2.3.11",
@@ -91,7 +103,10 @@
      ]
     }
    },
-   "remediation": "Disable-WindowsOptionalFeature -Online -FeatureName SMB1Protocol; Set-SmbServerConfiguration -EnableSMB1Protocol $false"
+   "remediation": "Disable-WindowsOptionalFeature -Online -FeatureName SMB1Protocol; Set-SmbServerConfiguration -EnableSMB1Protocol $false",
+   "controls": [
+    "4.8"
+   ]
   },
   {
    "id": "WIN-2.3.10",
@@ -109,7 +124,11 @@
      ]
     }
    },
-   "remediation": "Se o RDP não for necessário: HKLM\\SYSTEM\\CurrentControlSet\\Control\\Terminal Server fDenyTSConnections=1. Se for necessário, cadastre exceção."
+   "remediation": "Se o RDP não for necessário: HKLM\\SYSTEM\\CurrentControlSet\\Control\\Terminal Server fDenyTSConnections=1. Se for necessário, cadastre exceção.",
+   "controls": [
+    "4.8",
+    "12.7"
+   ]
   },
   {
    "id": "WIN-2.3.10.7",
@@ -127,7 +146,11 @@
      ]
     }
    },
-   "remediation": "RDP-Tcp UserAuthentication=1 (NLA) no Registro ou em Políticas do Sistema > Acesso remoto"
+   "remediation": "RDP-Tcp UserAuthentication=1 (NLA) no Registro ou em Políticas do Sistema > Acesso remoto",
+   "controls": [
+    "4.2",
+    "4.8"
+   ]
   },
   {
    "id": "WIN-2.3.1",
@@ -141,7 +164,10 @@
    "args": {
     "keys": {}
    },
-   "remediation": "net user Guest /active:no"
+   "remediation": "net user Guest /active:no",
+   "controls": [
+    "5.2"
+   ]
   },
   {
    "id": "WIN-1.1.1",
@@ -159,7 +185,11 @@
      ]
     }
    },
-   "remediation": "Políticas Locais > Política de Senha > Comprimento mínimo = 14"
+   "remediation": "Políticas Locais > Política de Senha > Comprimento mínimo = 14",
+   "controls": [
+    "5.2",
+    "5.4"
+   ]
   },
   {
    "id": "WIN-1.2.1",
@@ -183,7 +213,11 @@
      ]
     }
    },
-   "remediation": "Políticas Locais > Política de Bloqueio: limite 5, duração 15 min, janela 15 min"
+   "remediation": "Políticas Locais > Política de Bloqueio: limite 5, duração 15 min, janela 15 min",
+   "controls": [
+    "4.1",
+    "5.2"
+   ]
   },
   {
    "id": "WIN-2.3.17",
@@ -205,7 +239,11 @@
      ]
     }
    },
-   "remediation": "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System: EnableLUA=1"
+   "remediation": "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System: EnableLUA=1",
+   "controls": [
+    "5.4",
+    "6.8"
+   ]
   },
   {
    "id": "WIN-18.10.20",
@@ -219,7 +257,11 @@
    "args": {
     "keys": {}
    },
-   "remediation": "Enable-BitLocker -MountPoint C: -EncryptionMethod XtsAes256 (requer TPM)"
+   "remediation": "Enable-BitLocker -MountPoint C: -EncryptionMethod XtsAes256 (requer TPM)",
+   "controls": [
+    "3.6",
+    "3.10"
+   ]
   },
   {
    "id": "WIN-2.3.0",
@@ -233,7 +275,10 @@
    "args": {
     "keys": {}
    },
-   "remediation": "net localgroup Administradores <conta> /delete (ou manter via exceção/aprendizado se for intencional)"
+   "remediation": "net localgroup Administradores <conta> /delete (ou manter via exceção/aprendizado se for intencional)",
+   "controls": [
+    "5.4"
+   ]
   },
   {
    "id": "WIN-2.3.2.1",
@@ -254,7 +299,10 @@
      ]
     }
    },
-   "remediation": "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Lsa: RestrictAnonymous=1, RestrictAnonymousSAM=1"
+   "remediation": "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Lsa: RestrictAnonymous=1, RestrictAnonymousSAM=1",
+   "controls": [
+    "4.8"
+   ]
   },
   {
    "id": "WIN-2.3.2.5",
@@ -272,7 +320,10 @@
      ]
     }
    },
-   "remediation": "GPO: Desativar LLMNR — HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\DNSClient EnableMulticast=0"
+   "remediation": "GPO: Desativar LLMNR — HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\DNSClient EnableMulticast=0",
+   "controls": [
+    "4.8"
+   ]
   },
   {
    "id": "WIN-1.1.26",
@@ -293,7 +344,10 @@
      ]
     }
    },
-   "remediation": "Políticas Locais > Opções de Segurança > Legenda/Texto da mensagem para usuários tentando fazer logon"
+   "remediation": "Políticas Locais > Opções de Segurança > Legenda/Texto da mensagem para usuários tentando fazer logon",
+   "controls": [
+    "14.1"
+   ]
   },
   {
    "id": "WIN-5.19",
@@ -315,7 +369,11 @@
      ]
     }
    },
-   "remediation": "Set-Service TlntSvr -StartupType Disabled; Set-Service RemoteRegistry -StartupType Disabled"
+   "remediation": "Set-Service TlntSvr -StartupType Disabled; Set-Service RemoteRegistry -StartupType Disabled",
+   "controls": [
+    "2.10",
+    "4.8"
+   ]
   }
  ]
 }
