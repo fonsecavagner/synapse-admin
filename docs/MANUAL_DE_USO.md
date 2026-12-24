@@ -288,7 +288,7 @@ Crie **backup PostgreSQL criptografado** com senha dedicada e limite de armazena
 
 ### Personalizar Interface e Licenças
 
-**Configurações → Personalizar Interface** permite **Tema** e **Paleta de cores**. **Salvar personalização no meu perfil** persiste a preferência. Não concede direitos nem altera cadastros.
+**Configurações → Personalizar Interface** permite **Tema** e **Paleta de cores**. A interface usa fonte base 10% maior (17,6 px) para leitura. Nos temas escuros, os botões de destaque (botão ativo do menu, **Cadastrar**, **Salvar** e demais ações primárias) usam um tom próprio de fundo com texto branco e contraste mínimo de 4,5:1 (WCAG AA) em todas as paletas; hover escurece o tom em 15%. **Salvar personalização no meu perfil** persiste a preferência. Não concede direitos nem altera cadastros.
 
 Operadores e visualizadores (inclusive o visualizador de painéis) veem no menu **Configurações** apenas **Personalizar Interface** e **Licenças**; os demais itens, incluindo campos e respostas dos chamados, ficam restritos ao administrador.
 

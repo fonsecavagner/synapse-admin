@@ -148,12 +148,12 @@ AUTH_COOKIE_CONTROLLER_KEY = "controle_clientes_cookie_controller"
 BACKUP_KDF_ITERATIONS = 600_000
 INTERFACE_PALETTES = {
     "Escuro": {
-        "Azul ártico": {"background": "#0E1117", "surface": "#161B22", "text": "#E6EDF3", "muted": "#A7B3C2", "accent": "#55C2E8", "border": "#303B49"},
-        "Violeta noturno": {"background": "#100D18", "surface": "#1A1625", "text": "#F0EAF8", "muted": "#B7ACC8", "accent": "#B79CFF", "border": "#3A304A"},
-        "Verde profundo": {"background": "#0C1512", "surface": "#14221C", "text": "#E5F3EA", "muted": "#A7C0B0", "accent": "#53D69A", "border": "#2B4638"},
-        "Rubi": {"background": "#111015", "surface": "#1D1920", "text": "#F4EDF0", "muted": "#C1AAB2", "accent": "#F27A92", "border": "#45313A"},
-        "Âmbar noturno": {"background": "#14110B", "surface": "#201B10", "text": "#F5EFDE", "muted": "#C7B98F", "accent": "#E5B94B", "border": "#49402A"},
-        "Oceano": {"background": "#07151A", "surface": "#10242C", "text": "#E3F5FA", "muted": "#A6C4CE", "accent": "#48D7E8", "border": "#24424B"},
+        "Azul ártico": {"background": "#0E1117", "surface": "#161B22", "text": "#E6EDF3", "muted": "#A7B3C2", "accent": "#55C2E8", "button": "#1C6EA4", "border": "#303B49"},
+        "Violeta noturno": {"background": "#100D18", "surface": "#1A1625", "text": "#F0EAF8", "muted": "#B7ACC8", "accent": "#B79CFF", "button": "#6A4FC8", "border": "#3A304A"},
+        "Verde profundo": {"background": "#0C1512", "surface": "#14221C", "text": "#E5F3EA", "muted": "#A7C0B0", "accent": "#53D69A", "button": "#1C7F55", "border": "#2B4638"},
+        "Rubi": {"background": "#111015", "surface": "#1D1920", "text": "#F4EDF0", "muted": "#C1AAB2", "accent": "#F27A92", "button": "#B23A55", "border": "#45313A"},
+        "Âmbar noturno": {"background": "#14110B", "surface": "#201B10", "text": "#F5EFDE", "muted": "#C7B98F", "accent": "#E5B94B", "button": "#8F660F", "border": "#49402A"},
+        "Oceano": {"background": "#07151A", "surface": "#10242C", "text": "#E3F5FA", "muted": "#A6C4CE", "accent": "#48D7E8", "button": "#14738A", "border": "#24424B"},
     },
     "Claro": {
         "Azul claro": {"background": "#F3F7FB", "surface": "#FFFFFF", "text": "#1B2935", "muted": "#536575", "accent": "#146C94", "border": "#CBD7E2"},
@@ -487,10 +487,13 @@ def save_ui_palette_change():
 
 def apply_interface_theme(mode, palette_name):
     palette = INTERFACE_PALETTES.get(mode, INTERFACE_PALETTES["Escuro"]).get(palette_name, next(iter(INTERFACE_PALETTES["Escuro"].values())))
-    primary_text = "#101820" if mode == "Escuro" else "#FFFFFF"
+    # Botões primários: fundo próprio (texto branco com contraste >= 4,5:1 no modo escuro).
+    primary_fill = palette.get("button", palette["accent"])
+    primary_text = "#FFFFFF"
     css = f"""
     <style>
-    :root {{ color-scheme:{'dark' if mode == 'Escuro' else 'light'}; --syn-bg:{palette['background']}; --syn-surface:{palette['surface']}; --syn-text:{palette['text']}; --syn-muted:{palette['muted']}; --syn-accent:{palette['accent']}; --syn-border:{palette['border']}; --background-color:{palette['background']}; --secondary-background-color:{palette['surface']}; --text-color:{palette['text']}; --primary-color:{palette['accent']}; }}
+    :root {{ color-scheme:{'dark' if mode == 'Escuro' else 'light'}; --syn-bg:{palette['background']}; --syn-surface:{palette['surface']}; --syn-text:{palette['text']}; --syn-muted:{palette['muted']}; --syn-accent:{palette['accent']}; --syn-primary:{primary_fill}; --syn-primary-text:{primary_text}; --syn-border:{palette['border']}; --background-color:{palette['background']}; --secondary-background-color:{palette['surface']}; --text-color:{palette['text']}; --primary-color:{palette['accent']}; }}
+    html {{ font-size:110% !important; }}
     html, body, .stApp, [data-testid="stAppViewContainer"], section.main {{ background:var(--syn-bg) !important; color:var(--syn-text) !important; color-scheme:{'dark' if mode == 'Escuro' else 'light'}; }}
     [data-testid="stHeader"] {{ background:var(--syn-bg); }}
     [data-testid="stSidebar"] {{ background:var(--syn-surface); border-right:1px solid var(--syn-border); color:var(--syn-text); }}
@@ -523,7 +526,9 @@ def apply_interface_theme(mode, palette_name):
     [data-testid="stPopover"] button {{ background:var(--syn-surface) !important; border:1px solid var(--syn-border) !important; color:var(--syn-text) !important; }}
     [data-testid="stPopover"] button :is(span,svg) {{ color:var(--syn-text) !important; fill:currentColor !important; }}
     #synapse-dashboard-fullscreen-recovery {{ background:var(--syn-surface) !important; border-color:var(--syn-accent) !important; color:var(--syn-text) !important; }}
-    [data-testid="stButton"] button[kind="primary"], [data-testid="stFormSubmitButton"] button[kind="primary"] {{ background:var(--syn-accent) !important; border-color:var(--syn-accent) !important; color:{primary_text} !important; font-weight:650; }}
+    button[kind^="primary"], [data-testid^="stBaseButton-primary"], [data-testid="stLinkButton"] a[kind="primary"] {{ background:var(--syn-primary) !important; border-color:var(--syn-primary) !important; color:var(--syn-primary-text) !important; font-weight:650; }}
+    button[kind^="primary"] :is(p,span,div,svg), [data-testid^="stBaseButton-primary"] :is(p,span,div,svg), [data-testid="stLinkButton"] a[kind="primary"] :is(p,span,svg) {{ color:var(--syn-primary-text) !important; fill:currentColor !important; }}
+    button[kind^="primary"]:hover, [data-testid^="stBaseButton-primary"]:hover, [data-testid="stLinkButton"] a[kind="primary"]:hover {{ background:color-mix(in srgb, var(--syn-primary) 85%, #000) !important; border-color:color-mix(in srgb, var(--syn-primary) 85%, #000) !important; color:var(--syn-primary-text) !important; }}
     [data-testid="stAlert"], [data-testid="stAlert"] > div, [data-testid="stAlert"] [role="alert"] {{ background:var(--syn-surface) !important; background-image:none !important; border-color:var(--syn-border) !important; color:var(--syn-text) !important; }}
     [data-testid="stAlert"] *, [data-testid="stAlert"] :is(p,span,div,svg) {{ color:var(--syn-text) !important; fill:currentColor !important; opacity:1 !important; }}
     /* These tiny activity/fullscreen iframes are script-only and are not UI. */
@@ -580,6 +585,14 @@ def _execute_ddl_script(conn, script):
     for statement in script.split(";"):
         if statement.strip():
             conn.execute(statement)
+
+def machine_number_label(value, prefix="ID"):
+    """Formata o número da máquina por cliente; tolera registros sem número (dados legados)."""
+    try:
+        return f"{prefix}{int(value):04d}"
+    except (TypeError, ValueError):
+        return "sem ID"
+
 
 def _initialize_db_schema():
     with db() as conn:
@@ -2113,7 +2126,7 @@ def machine_virtualization_summary(machine):
         vms = machine.get("hosted_vms") if isinstance(machine, dict) else None
         if vms is None:
             vms = get_hosted_vms(machine["client_id"], machine["id"])
-        names = ", ".join(f"{vm['name']} (ID{vm['client_machine_number']:04d})" for vm in vms) or "nenhuma VM vinculada"
+        names = ", ".join(f"{vm['name']} ({machine_number_label(vm['client_machine_number'])})" for vm in vms) or "nenhuma VM vinculada"
         return f"É virtualizador ({machine['virtualization_platform'] or 'plataforma não informada'}) · VMs hospedadas: {names}"
     if machine["virtualization_role"] == "VM":
         host = machine["virtualization_host_name"] or "não selecionado"
@@ -2138,7 +2151,7 @@ def build_client_statistics_sections(machines):
                 key = service.casefold()
                 service_names.setdefault(key, service)
                 service_counts[key] = service_counts.get(key, 0) + 1
-        detail_rows.append([f"ID{machine['client_machine_number']:04d}", machine["name"], os_name, ", ".join(service_list) or "Nenhum serviço informado"])
+        detail_rows.append([f"{machine_number_label(machine['client_machine_number'])}", machine["name"], os_name, ", ".join(service_list) or "Nenhum serviço informado"])
 
     os_counts = {}
     for machine in machines:
@@ -2254,7 +2267,7 @@ def build_machine_access_report_rows(machines):
     report_rows = []
     for machine in machines:
         machine_id = machine["id"]
-        machine_label = f"ID{machine['client_machine_number']:04d}"
+        machine_label = f"{machine_number_label(machine['client_machine_number'])}"
         entries = access_map.get(machine_id, [])
         if not entries:
             report_rows.append([machine_label, machine["name"], "Nenhum acesso cadastrado", "—", "—", "—"])
@@ -5908,7 +5921,7 @@ def _render_main_page_content():
                     active_ticket_users = conn.execute("SELECT id,full_name,username FROM users WHERE active=1 AND role<>'admin' AND dashboard_viewer=0 ORDER BY full_name").fetchall()
                 machine_options = {"Sem máquina": None}
                 for row in machine_rows:
-                    machine_options[f"{row['name']} (ID{row['client_machine_number']:04d})"] = int(row["id"])
+                    machine_options[f"{row['name']} ({machine_number_label(row['client_machine_number'])})"] = int(row["id"])
                 assigned_options = {"Sem responsável": None, **{f"{row['full_name']} (@{row['username']})": int(row["id"]) for row in active_ticket_users}}
                 new_requester = st.text_input("Solicitante")
                 new_requester_email = st.text_input("E-mail do solicitante")
@@ -6207,7 +6220,7 @@ def _render_main_page_content():
                     st.caption(ticket["categorization_note"])
                 st.write(ticket["description"] or "Sem descrição.")
                 if ticket["machine_name"]:
-                    st.caption(f"Máquina: {ticket['machine_name']} (ID{ticket['client_machine_number']:04d})")
+                    st.caption(f"Máquina: {ticket['machine_name']} ({machine_number_label(ticket['client_machine_number'])})")
                 try:
                     with db() as conn:
                         saved_custom_values = conn.execute("SELECT field_name_snapshot,option_label_snapshot,option_value_snapshot FROM ticket_custom_field_values WHERE ticket_id=%s ORDER BY field_id", (ticket["id"],)).fetchall()
@@ -6360,7 +6373,7 @@ def _render_main_page_content():
                             ).fetchall() if selected_admin_client is not None else []
                         ticket_machine_options = {"Sem máquina": None}
                         for machine_row in admin_machine_rows:
-                            ticket_machine_options[f"{machine_row['name']} (ID{machine_row['client_machine_number']:04d})"] = int(machine_row["id"])
+                            ticket_machine_options[f"{machine_row['name']} ({machine_number_label(machine_row['client_machine_number'])})"] = int(machine_row["id"])
                         current_ticket_machine = next((label for label, value in ticket_machine_options.items() if value == ticket["machine_id"]), "Sem máquina")
                         if st.session_state.get(admin_machine_key) not in ticket_machine_options:
                             st.session_state[admin_machine_key] = current_ticket_machine
@@ -6497,7 +6510,7 @@ def _render_main_page_content():
                             selected_category_client = category_options[new_category_label]
                             with db() as conn:
                                 category_machines = conn.execute("SELECT id,name,client_machine_number FROM machines WHERE client_id=%s ORDER BY name,id", (selected_category_client,)).fetchall() if selected_category_client else []
-                            machine_category_options = {"Sem máquina": None, **{f"{row['name']} (ID{row['client_machine_number']:04d})": int(row["id"]) for row in category_machines}}
+                            machine_category_options = {"Sem máquina": None, **{f"{row['name']} ({machine_number_label(row['client_machine_number'])})": int(row["id"]) for row in category_machines}}
                             current_machine_label = next((label for label, value in machine_category_options.items() if value == ticket["machine_id"]), "Sem máquina")
                             if st.session_state.get(category_machine_key) not in machine_category_options:
                                 st.session_state[category_machine_key] = current_machine_label
@@ -8046,7 +8059,7 @@ def _render_main_page_content():
                 report_sections = [{"title": "Resumo por cliente", "headers": ["Empresa", "Contato", "Contrato", "Vencimento", "SLA", "Máquinas", "Valor mensal"], "rows": rows}]
             elif report_category == "Máquinas":
                 report_title = "Relatório geral de máquinas"
-                machine_rows = [[f"{machine['client_company'] or machine['client_name']}", f"ID{machine['client_machine_number']:04d}", machine["name"], machine["ip_address"] or "—", machine["operating_system"] or "—", machine["services"] or "—", machine_virtualization_summary(machine), machine["notes"] or "—"] for machine in all_report_machines]
+                machine_rows = [[f"{machine['client_company'] or machine['client_name']}", f"{machine_number_label(machine['client_machine_number'])}", machine["name"], machine["ip_address"] or "—", machine["operating_system"] or "—", machine["services"] or "—", machine_virtualization_summary(machine), machine["notes"] or "—"] for machine in all_report_machines]
                 report_sections = [{"title": "Máquinas de todos os clientes", "headers": ["Empresa", "ID", "Nome", "IP", "Sistema", "Serviços", "Virtualização", "Observações"], "rows": machine_rows}]
                 if include_activities:
                     activity_rows = []
@@ -8057,7 +8070,7 @@ def _render_main_page_content():
                         machine = machines_by_id.get(int(activity["machine_id"]))
                         if machine is None:
                             continue
-                        activity_rows.append([f"{machine['client_company'] or machine['client_name']}", f"ID{machine['client_machine_number']:04d}", machine["name"], display_date(activity["activity_date"]), activity["start_time"], activity["end_time"], activity["description"]])
+                        activity_rows.append([f"{machine['client_company'] or machine['client_name']}", f"{machine_number_label(machine['client_machine_number'])}", machine["name"], display_date(activity["activity_date"]), activity["start_time"], activity["end_time"], activity["description"]])
                     report_sections.append({"title": "Atividades das máquinas no período", "headers": ["Empresa", "ID", "Máquina", "Data", "Início", "Fim", "Descrição da Atividade"], "rows": activity_rows})
             elif report_category == "Contratos":
                 report_title = "Relatório de contratos"
@@ -8107,7 +8120,7 @@ def _render_main_page_content():
                         report_limit_exceeded = True
                         st.warning(f"Este cliente possui {client_machine_total} máquinas; relatórios individuais com dados de máquinas são limitados a {MAX_REPORT_MACHINE_ROWS} registros por PDF.")
                 if individual_type == "Máquinas específicas":
-                    machine_options = {f"ID{machine['client_machine_number']:04d} · {machine['name']} · {machine['operating_system'] or machine['category'] or 'Sistema não informado'}": machine["id"] for machine in client_machines}
+                    machine_options = {f"{machine_number_label(machine['client_machine_number'])} · {machine['name']} · {machine['operating_system'] or machine['category'] or 'Sistema não informado'}": machine["id"] for machine in client_machines}
                     selected_labels = st.multiselect("Selecione uma ou mais máquinas", list(machine_options))
                     selected_machine_ids = [machine_options[label] for label in selected_labels]
                     client_machines = [machine for machine in client_machines if machine["id"] in selected_machine_ids]
@@ -8121,7 +8134,7 @@ def _render_main_page_content():
                     projected, _, cutoff_label = project_contract_value(client_for_report["monthly_fee"], client_for_report["contract_expiration"])
                     report_sections.append({"title": "Valores", "headers": ["Valor mensal", "Projeção estimada", "Projetado até", "Forma de pagamento"], "rows": [[currency(client_for_report["monthly_fee"]), currency(projected), cutoff_label, client_for_report["payment_type"] or "—"]], "description": "Estimativa proporcional aos dias, do dia de emissão até o limite indicado; contratos vencidos têm projeção zero."})
                 if individual_type in machine_content_types:
-                    machine_rows = [[f"ID{machine['client_machine_number']:04d}", machine["name"], machine["hostname"] or "—", machine["ip_address"] or "—", machine["operating_system"] or "—", machine["category"] or "—", machine["services"] or "—", machine_virtualization_summary(machine), machine["serial_number"] or "—", machine["notes"] or "—"] for machine in client_machines]
+                    machine_rows = [[f"{machine_number_label(machine['client_machine_number'])}", machine["name"], machine["hostname"] or "—", machine["ip_address"] or "—", machine["operating_system"] or "—", machine["category"] or "—", machine["services"] or "—", machine_virtualization_summary(machine), machine["serial_number"] or "—", machine["notes"] or "—"] for machine in client_machines]
                     report_sections.append({"title": "Máquinas selecionadas" if individual_type == "Máquinas específicas" else "Máquinas do cliente", "headers": ["ID", "Nome", "Hostname", "IP", "Sistema", "Tipo", "Serviços", "Virtualização", "Nº de série", "Observações"], "rows": machine_rows})
                     if include_machine_accesses:
                         access_rows = build_machine_access_report_rows(client_machines)
@@ -8143,7 +8156,7 @@ def _render_main_page_content():
                         machine = machines_by_id.get(int(activity["machine_id"]))
                         if machine is None:
                             continue
-                        activity_rows.append([f"ID{machine['client_machine_number']:04d}", machine["name"], display_date(activity["activity_date"]), activity["start_time"], activity["end_time"], activity["description"]])
+                        activity_rows.append([f"{machine_number_label(machine['client_machine_number'])}", machine["name"], display_date(activity["activity_date"]), activity["start_time"], activity["end_time"], activity["description"]])
                     section_title = "Atividades do cliente no período" if individual_type == "Somente atividades" else "Atividades das máquinas no período"
                     report_sections.append({"title": section_title, "headers": ["ID", "Máquina", "Data", "Início", "Fim", "Descrição da Atividade"], "rows": activity_rows})
                 report_signature = json.dumps([report_scope, client_for_report["id"], individual_type, selected_machine_ids, include_activities, include_machine_accesses, activity_date_from, activity_date_to, include_activities and activities_newest_first], ensure_ascii=False)
@@ -8558,13 +8571,13 @@ def _render_main_page_content():
                     st.session_state.pop("selected_machine_view_id", None)
                     st.rerun(scope="fragment")
                 st.title(selected_machine["name"])
-                st.caption(f"{selected_machine['client_company'] or selected_machine['client_name']} · ID{selected_machine['client_machine_number']:04d}")
+                st.caption(f"{selected_machine['client_company'] or selected_machine['client_name']} · {machine_number_label(selected_machine['client_machine_number'])}")
                 st.write(f"**Hostname:** {selected_machine['hostname'] or '—'} · **Tipo:** {selected_machine['category'] or '—'}")
                 st.write(f"**Sistema:** {selected_machine['operating_system'] or '—'} · **IP:** {selected_machine['ip_address'] or '—'} · **Série:** {selected_machine['serial_number'] or '—'}")
                 if selected_machine["virtualization_role"] == "Virtualizador":
                     st.write(f"**Virtualização:** Virtualizador · {selected_machine['virtualization_platform'] or 'Plataforma não informada'}")
                     hosted_vms = selected_machine.get("hosted_vms", [])
-                    st.write("**VMs hospedadas:** " + (", ".join(f"{vm['name']} (ID{vm['client_machine_number']:04d})" for vm in hosted_vms) if hosted_vms else "Nenhuma VM vinculada"))
+                    st.write("**VMs hospedadas:** " + (", ".join(f"{vm['name']} ({machine_number_label(vm['client_machine_number'])})" for vm in hosted_vms) if hosted_vms else "Nenhuma VM vinculada"))
                 elif selected_machine["virtualization_role"] == "VM":
                     host_label = f"{selected_machine['virtualization_host_name']} (ID{selected_machine['virtualization_host_number']:04d})" if selected_machine["virtualization_host_name"] else "Não selecionado"
                     st.write(f"**Virtualização:** VM · **Virtualizador:** {host_label}")
@@ -8589,7 +8602,7 @@ def _render_main_page_content():
                     with st.container(border=True):
                         company = machine["client_company"] or machine["client_name"]
                         st.markdown(f"**{machine['name']}**")
-                        st.caption(f"{company} · ID{machine['client_machine_number']:04d}")
+                        st.caption(f"{company} · {machine_number_label(machine['client_machine_number'])}")
                         st.write(f"{machine['operating_system'] or machine['category'] or 'Sistema não informado'}")
                         action_cols = st.columns(2 if can_edit_module("machines") else 1)
                         if action_cols[0].button("Visualizar", key=f"tile_view_machine_{machine['id']}", width="stretch"):
@@ -8642,12 +8655,12 @@ def _render_main_page_content():
                 if virtualization_role == "Virtualizador":
                     virtualization_platform = st.selectbox("Software de virtualização *", ["Hyper-V", "ProxMoX", "VMWare", "Xen", "VirtuaBox", "KVM", "Nutanix"], key="new_machine_virtualization_platform")
                     vm_candidates = get_virtualization_candidates(new_client_id, "VM")
-                    vm_labels = {f"ID{vm['client_machine_number']:04d} · {vm['name']}": vm["id"] for vm in vm_candidates}
+                    vm_labels = {f"{machine_number_label(vm['client_machine_number'])} · {vm['name']}": vm["id"] for vm in vm_candidates}
                     selected_vm_labels = st.multiselect("VMs deste cliente hospedadas neste virtualizador", list(vm_labels), help="Selecione máquinas do mesmo cliente já classificadas como VM.", key=f"new_machine_hosted_vms_{new_client_id}")
                     selected_vm_ids = [vm_labels[label] for label in selected_vm_labels]
                 elif virtualization_role == "VM":
                     host_candidates = get_virtualization_candidates(new_client_id, "Virtualizador")
-                    host_labels = {f"ID{host['client_machine_number']:04d} · {host['name']}": host["id"] for host in host_candidates}
+                    host_labels = {f"{machine_number_label(host['client_machine_number'])} · {host['name']}": host["id"] for host in host_candidates}
                     selected_host_label = st.selectbox("Servidor de virtualização *", ["Selecione um virtualizador", *host_labels], key=f"new_machine_vm_host_{new_client_id}")
                     virtualization_host_id = host_labels.get(selected_host_label)
                     if not host_candidates:
@@ -8687,7 +8700,7 @@ def _render_main_page_content():
                         st.warning("Nenhum agente coletor SNMP ativo encontrado para este cliente. Habilite primeiro uma máquina como Agente + Coletor SNMP.")
                     else:
                         coll_map_new = {
-                            f"ID{int(c['client_machine_number']):04d} · {c['machine_name']} ({c['snmp_machines_count']} máq. SNMP)": int(c["machine_id"])
+                            f"{machine_number_label(c['client_machine_number'])} · {c['machine_name']} ({c['snmp_machines_count']} máq. SNMP)": int(c["machine_id"])
                             for c in collectors_new
                         }
                         sc1, sc2 = st.columns([2.2, 1.2])
@@ -8828,7 +8841,7 @@ def _render_main_page_content():
             mon_mode_row = str(machine["monitoring_mode"] or "none")
             mon_tag = " · [Agente]" if mon_mode_row == "agent" else " · [SNMP]" if mon_mode_row == "snmp" else ""
             machine_edit_target = ("machine", machine["id"])
-            with st.expander(f"{machine['client_company'] or machine['client_name']} · {machine['name']} — {machine['operating_system'] or machine['category']} · ID{machine['client_machine_number']:04d}{mon_tag}", expanded=active_edit == machine_edit_target):
+            with st.expander(f"{machine['client_company'] or machine['client_name']} · {machine['name']} — {machine['operating_system'] or machine['category']} · {machine_number_label(machine['client_machine_number'])}{mon_tag}", expanded=active_edit == machine_edit_target):
                 machine_edit_target = ("machine", machine["id"])
                 if active_edit != machine_edit_target:
                     if st.button("Editar máquina e atividades", key=f"open_edit_machine_{machine['id']}", disabled=active_edit is not None):
@@ -8864,7 +8877,7 @@ def _render_main_page_content():
                     initial_platform = machine["virtualization_platform"] if machine["virtualization_platform"] in platform_options else platform_options[0]
                     virtualization_platform = st.selectbox("Software de virtualização *", platform_options, index=platform_options.index(initial_platform), key=f"edit_machine_virtualization_platform_{machine['id']}")
                     vm_candidates = get_virtualization_candidates(owner_id, "VM", exclude_id=machine["id"])
-                    vm_labels = {f"ID{vm['client_machine_number']:04d} · {vm['name']}": vm["id"] for vm in vm_candidates}
+                    vm_labels = {f"{machine_number_label(vm['client_machine_number'])} · {vm['name']}": vm["id"] for vm in vm_candidates}
                     current_vm_ids = [vm["id"] for vm in vm_candidates if vm["virtualization_host_id"] == machine["id"]]
                     default_vm_labels = [label for label, vm_id in vm_labels.items() if vm_id in current_vm_ids]
                     selection_version = "-".join(str(vm_id) for vm_id in current_vm_ids) or "none"
@@ -8872,7 +8885,7 @@ def _render_main_page_content():
                     selected_vm_ids = [vm_labels[label] for label in selected_vm_labels]
                 elif virtualization_role == "VM":
                     host_candidates = get_virtualization_candidates(owner_id, "Virtualizador", exclude_id=machine["id"])
-                    host_labels = {f"ID{host['client_machine_number']:04d} · {host['name']}": host["id"] for host in host_candidates}
+                    host_labels = {f"{machine_number_label(host['client_machine_number'])} · {host['name']}": host["id"] for host in host_candidates}
                     host_options = ["Selecione um virtualizador", *host_labels]
                     initial_host_label = next((label for label, host_id in host_labels.items() if host_id == machine["virtualization_host_id"]), host_options[0])
                     current_host_key = machine["virtualization_host_id"] or "none"
@@ -8936,7 +8949,7 @@ def _render_main_page_content():
                         ed_mon_collector_id = None
                     else:
                         coll_map_ed = {
-                            f"ID{int(c['client_machine_number']):04d} · {c['machine_name']} ({c['snmp_machines_count']} máq. SNMP)": int(c["machine_id"])
+                            f"{machine_number_label(c['client_machine_number'])} · {c['machine_name']} ({c['snmp_machines_count']} máq. SNMP)": int(c["machine_id"])
                             for c in collectors_ed
                         }
                         coll_keys_ed = list(coll_map_ed.keys())
@@ -9077,7 +9090,7 @@ def _render_main_page_content():
                                 deleted = conn.execute("DELETE FROM machines WHERE id=%s", (machine["id"],))
                                 if deleted.rowcount != 1:
                                     raise ValueError("A máquina não existe mais; atualize a lista antes de tentar novamente.")
-                            audit_event("DELETE", "machine", f"{machine['client_id']}:ID{machine['client_machine_number']:04d}", {"machine_name": machine["name"]})
+                            audit_event("DELETE", "machine", f"{machine['client_id']}:{machine_number_label(machine['client_machine_number'])}", {"machine_name": machine["name"]})
                             st.session_state.pop("active_record_edit", None)
                             st.session_state.pop("active_machine_activity_edit_id", None)
                             st.success("Máquina e acessos vinculados excluídos.")
@@ -9336,7 +9349,7 @@ def _render_main_page_content():
             selected_access_client_id = access_client_options.get(selected_access_client_label)
             if selected_access_client_id:
                 client_machines = [m for m in machines if m["client_id"] == selected_access_client_id]
-                machine_labels = {f"{m['name']} (ID{m['client_machine_number']:04d})": m["id"] for m in client_machines}
+                machine_labels = {f"{m['name']} ({machine_number_label(m['client_machine_number'])})": m["id"] for m in client_machines}
                 machine_labels_with_prompt = ["Selecione uma máquina", *machine_labels]
                 selected_access_machine_label = st.selectbox("Máquina *", machine_labels_with_prompt, key=f"new_access_machine_{selected_access_client_id}")
                 selected_access_machine_id = machine_labels.get(selected_access_machine_label)
