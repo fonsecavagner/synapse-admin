@@ -328,7 +328,7 @@ sudo journalctl -u SynapseAgent.service -n 100 --no-pager
 sudo /usr/local/bin/synapse-agent once --config /etc/synapse-agent/config.json
 ```
 
-Omita `--ca-cert` quando usar CA pública já confiável. Para CA interna/autoassinada, use a CA/certificado aprovado. Validação TLS não deve ser desativada. O script interativo `synapse-agent/scripts/install_linux.sh` automatiza pareamento/instalação e pergunta URL, token e certificado. Os binários/distribuição ficam em `synapse-agent/dist/`; recompilar usa `make test` e `make build-all`, gerando manifesto com tamanho/SHA-256.
+Omita `--ca-cert` quando usar CA pública já confiável. Para CA interna/autoassinada, use a CA/certificado aprovado. Validação TLS não deve ser desativada. O agente valida o nome do certificado e a cadeia até uma CA do sistema; `server_url` deve usar o mesmo nome do certificado (IP não funciona sem SAN de IP). Atrás de proxy reverso (recomendado), o nginx encerra o TLS na porta 443 e encaminha `location /api/agent/` para `https://127.0.0.1:8766` com `client_max_body_size 16m`; o agente usa `https://monitor.suaempresa.com` sem porta. Com `SYNAPSE_AGENT_TRUSTED_PROXIES=127.0.0.1` o servidor registra o IP real do cliente. No modo direto (porta 8766), a API usa `TLS_CERT_PATH`/`TLS_KEY_PATH` (padrão `tls/server.crt`); domínios internos exigem CA interna ou `--ca-cert`. Detalhes e exemplo nginx em [INSTALACAO_AGENTES.md](INSTALACAO_AGENTES.md). O script interativo `synapse-agent/scripts/install_linux.sh` automatiza pareamento/instalação e pergunta URL, token e certificado. Os binários/distribuição ficam em `synapse-agent/dist/`; recompilar usa `make test` e `make build-all`, gerando manifesto com tamanho/SHA-256.
 
 ### `check_policy_pending`: causa e resolução
 
