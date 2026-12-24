@@ -674,7 +674,7 @@ def render_sca_machine_body(
         st.success("Nenhum item fora dos perfis avaliados na última avaliação.")
     if unknowns:
         with st.expander(f"Itens não avaliados ({len(unknowns)})", expanded=False):
-            st.caption("Itens não avaliados não são tratados como falha. Ex.: permissão insuficiente para ler um arquivo, ferramenta ausente ou Include/Match não resolvido no sshd.")
+            st.caption("Itens não avaliados não são tratados como falha. Ex.: permissão insuficiente para ler um arquivo ou uma configuração (sshd_config, por exemplo) ou ferramenta ausente. Include e blocos Match do sshd são resolvidos: vale o primeiro valor global, fora de Match.")
             st.dataframe([
                 {"Regra": r.get("rule_id"), "Item": r.get("item_name"), "Motivo": r.get("summary"),
                  "Recomendação da solução": sca.rule_recommendation(guidance, r.get("rule_id")) or "—"}

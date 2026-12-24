@@ -279,7 +279,7 @@ Cada regra traz uma remediação curta, exibida no alerta e no detalhe. Ela não
 ## Limites conhecidos
 
 * O SCA não faz correção automática.
-* Configurações com `Include` ou blocos `Match` no sshd que não possam ser resolvidos retornam UNKNOWN.
+* SSH: desde o agente 1.6.0 o valor efetivo das diretivas do `sshd_config` é calculado como o `sshd -T` faz: as diretivas `Include` são expandidas em ordem (caminhos relativos a `/etc/ssh`), blocos `Match` são ignorados para o valor global e vale o primeiro valor encontrado (as repetições são anuladas). Uma diretiva válida só dentro de `Match` (para usuários ou endereços específicos) não substitui o valor global. O item aparece UNKNOWN apenas quando o arquivo não pode ser lido (permissão) ou quando não há valor global nem padrão conhecido.
 * Os catálogos SSG/STIG/HK cobrem seletivamente os critérios convertíveis para verificação somente leitura (441 regras); PAM, eficácia de sysctl em tempo de execução, GPO/Intune e políticas completas do Windows não são avaliados. Use as categorias, os ajustes por máquina e as exceções.
 * As remediações SSH/sysctl dos catálogos SSG não aplicam persistência; valide antes de aplicar em produção.
 * O mapeamento para o CIS Controls v8 é aproximado.

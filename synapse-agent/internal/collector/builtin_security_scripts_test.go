@@ -41,11 +41,54 @@ func TestSSHDConfigFirstValueWins(t *testing.T) {
 	}
 }
 
-func TestSSHDConfigUnresolvedIncludeAndMatchAreUnknown(t *testing.T) {
+func TestSSHDConfigMatchOnlyAppliesToConnections(t *testing.T) {
 	ssh, _, fixtures := securityScriptPaths(t)
+	// PermitRootLogin no fora do Match vale para todas as conexões; o "yes" dentro
+	// de "Match User deploy" só vale para o usuário deploy e não é o valor global.
 	got := runCheckScript(t, ssh, "SSHD_CONFIG_PATH="+filepath.Join(fixtures, "sshd-unresolved.conf"))
-	if !strings.HasPrefix(got, `3 "Synapse: SSHD Config"`) || !strings.Contains(got, "PermitRootLogin=UNKNOWN") || !strings.Contains(got, "PasswordAuth=UNKNOWN") {
-		t.Fatalf("unresolved config must be UNKNOWN: %s", got)
+	if !strings.HasPrefix(got, `0 "Synapse: SSHD Config"`) || !strings.Contains(got, "PermitRootLogin=no") || strings.Contains(got, "UNKNOWN") {
+		t.Fatalf("global value outside Match must be used: %s", got)
+	}
+}
+
+func TestSSHDConfigResolvesRelativeInclude(t *testing.T) {
+	ssh, _, _ := securityScriptPaths(t)
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "sshd_config.d"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	main := "# padrão Ubuntu\nPermitRootLogin prohibit-password\nKbdInteractiveAuthentication no\n" +
+		"Include sshd_config.d/*.conf\nMatch User deploy\n  PermitRootLogin yes\n"
+	if err := os.WriteFile(filepath.Join(dir, "sshd_config"), []byte(main), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "sshd_config.d", "50-cloud-init.conf"),
+		[]byte("PasswordAuthentication no\nMaxAuthTries 4\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := runCheckScript(t, ssh, "SSHD_CONFIG_PATH="+filepath.Join(dir, "sshd_config"), "SSHD_INCLUDE_BASE="+dir)
+	if !strings.HasPrefix(got, `0 "Synapse: SSHD Config"`) || !strings.Contains(got, "PasswordAuth=no") ||
+		!strings.Contains(got, "PermitRootLogin=prohibit-password") || strings.Contains(got, "bloco Match") {
+		t.Fatalf("include must define the global value: %s", got)
+	}
+}
+
+func TestSSHDConfigFirstValueWinsAcrossIncludeOrder(t *testing.T) {
+	ssh, _, _ := securityScriptPaths(t)
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "sshd_config.d"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	main := "PasswordAuthentication yes\nInclude sshd_config.d/*.conf\nPermitRootLogin no\n"
+	if err := os.WriteFile(filepath.Join(dir, "sshd_config"), []byte(main), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "sshd_config.d", "10-a.conf"), []byte("PasswordAuthentication no\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := runCheckScript(t, ssh, "SSHD_CONFIG_PATH="+filepath.Join(dir, "sshd_config"), "SSHD_INCLUDE_BASE="+dir)
+	if !strings.Contains(got, "PasswordAuth=yes") || !strings.Contains(got, "PermitRootLogin=no") {
+		t.Fatalf("first value must win (OpenSSH semantics): %s", got)
 	}
 }
 
