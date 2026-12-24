@@ -120,3 +120,35 @@ func ownerName(t *testing.T, root string) string {
 	_ = fi
 	return currentUser(t)
 }
+
+func TestRunSCASSHDIncludeAndMatch(t *testing.T) {
+if runtime.GOOS == "windows" {
+t.Skip("fixture POSIX")
+}
+root := t.TempDir()
+mk := func(rel, content string) {
+p := filepath.Join(root, rel)
+if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+t.Fatal(err)
+}
+if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+t.Fatal(err)
+}
+}
+// Padrão Ubuntu/Debian: Include relativo + valores em sshd_config.d + Match.
+mk("etc/ssh/sshd_config", "PermitRootLogin prohibit-password\nInclude sshd_config.d/*.conf\nMaxAuthTries 6\nMatch User deploy\n  PermitRootLogin yes\n  MaxAuthTries 9\n")
+mk("etc/ssh/sshd_config.d/50-cloud-init.conf", "PasswordAuthentication no\nMaxAuthTries 4\n")
+t.Setenv("SCA_ROOT", root)
+pol := config.SCAPolicy{
+Profile: "linux-cis-l1", RulesHash: "abc",
+Rules: []config.SCARule{{ID: "LNX-5.1.9", Title: "SSH: MaxAuthTries <= 4", Kind: "sshd_value", Severity: "medium", OnFail: "WARN",
+Args: json.RawMessage(`{"file":"/etc/ssh/sshd_config","keys":{"MaxAuthTries":["~1:4"],"PermitRootLogin":["no","prohibit-password"]}}`)}},
+}
+run := RunSCA(context.Background(), pol)
+if run.Error != "" {
+t.Fatalf("erro: %s", run.Error)
+}
+if len(run.Results) != 1 || run.Results[0].Status != "OK" {
+t.Fatalf("esperava OK com valor do Include: %+v", run.Results)
+}
+}

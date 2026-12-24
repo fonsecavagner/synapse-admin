@@ -62,9 +62,50 @@ norm_mode() {
   printf '%s' "$1" | sed 's/^0*\([0-7][0-7][0-7]\)$/\1/; s/^0*\([0-7]\)$/00\1/'
 }
 
-# Primeiro valor efetivo de uma diretiva OpenSSH (estilo sshd -T simplificado).
-sshd_first() { # file key
-  awk -v k="$2" 'tolower($1)==tolower(k) {v=$2; gsub(/"/,"",v); print tolower(v); exit}' "$1"
+# Valor efetivo de uma diretiva OpenSSH (semelhança com sshd -T, somente leitura):
+#  - Include é expandido em ordem (glob relativo a /etc/ssh, como no OpenSSH);
+#  - diretivas dentro de blocos Match valem só para conexões que casam com o Match,
+#    portanto não definem o valor global (ficam registrados em SSHD_MATCH_HIT);
+#  - vale o primeiro valor encontrado fora de Match.
+# Resultado em SSHD_VALUE; retorna 1 quando não há diretiva explícita.
+SSHD_VALUE=""
+SSHD_MATCH_HIT=0
+sshd_effective() { # arquivo key profundidade base
+  _se_cfg=$1; _se_key=$2; _se_depth=$3; _se_base=$4
+  [ -r "$_se_cfg" ] || return 1
+  [ "$_se_depth" -gt 8 ] && return 1
+  _se_lkey=$(printf '%s' "$_se_key" | tr 'A-Z' 'a-z')
+  _se_inmatch=0
+  while IFS= read -r _se_line || [ -n "$_se_line" ]; do
+    _se_line=$(printf '%s' "$_se_line" | tr -d '\r')
+    case "$_se_line" in ''|'#'*|' '*|"\t"*) ;; esac
+    _se_line=${_se_line%%[[:space:]]#*}
+    _se_noglob=0; case $- in *f*) _se_noglob=1;; esac
+    set -f
+    set -- $_se_line
+    [ "$_se_noglob" -eq 0 ] && set +f
+    [ $# -lt 1 ] && continue
+    _se_kw=$(printf '%s' "$1" | tr 'A-Z' 'a-z')
+    if [ "$_se_kw" = match ]; then _se_inmatch=1; continue; fi
+    if [ "$_se_kw" = include ] && [ $# -ge 2 ]; then
+      case "$2" in /*) _se_pat=$2;; *) _se_pat=$_se_base/$2;; esac
+      case $- in *f*) set +f;; esac
+      for _se_inc in $_se_pat; do
+        sshd_effective "$_se_inc" "$_se_key" $((_se_depth+1)) "$_se_base" && { set -f; return 0; }
+      done
+      set -f
+      continue
+    fi
+    if [ "$_se_inmatch" -eq 1 ]; then
+      [ "$_se_kw" = "$_se_lkey" ] && SSHD_MATCH_HIT=1
+      continue
+    fi
+    if [ "$_se_kw" = "$_se_lkey" ] && [ $# -ge 2 ]; then
+      SSHD_VALUE=$(printf '%s' "$2" | tr 'A-Z' 'a-z' | tr -d '"')
+      return 0
+    fi
+  done < "$_se_cfg"
+  return 1
 }
 
 json_no() { :; }
@@ -74,16 +115,16 @@ run_rule() {
     sshd_value)
       cfg=$(rootpath "${file:-/etc/ssh/sshd_config}")
       if [ ! -r "$cfg" ]; then result "$rid" UNKNOWN "sshd_config indisponível ($cfg)"; return; fi
-      if grep -iEq '^[[:space:]]*(Include|Match)([[:space:]]|$)' "$cfg"; then
-        result "$rid" UNKNOWN "Include/Match em sshd_config: valor efetivo depende da conexão"; return
-      fi
-      fails=""; fails_n=0; unk=""; left=${keys}
+      fails=""; fails_n=0; unk=""; match_note=0; left=${keys}
       while [ -n "$left" ]; do
         rec=${left%%$US*}; [ "$rec" = "$left" ] && left="" || left=${left#*$US}
         k=${rec%%$RS*}; exp=${rec#*$RS}
-        cur=$(sshd_first "$cfg" "$k")
-        if [ -z "$cur" ]; then
+        SSHD_VALUE=""; SSHD_MATCH_HIT=0
+        if ! sshd_effective "$cfg" "$k" 0 "$(dirname "$cfg")"; then
           cur=$(dflt "$k")
+          [ "$SSHD_MATCH_HIT" -eq 1 ] && match_note=1
+        else
+          cur=$SSHD_VALUE
         fi
         if [ -z "$cur" ]; then unk="$unk $k"; continue; fi
         found=0
@@ -100,9 +141,11 @@ run_rule() {
           fails_n=$((fails_n+1)); fails="$fails $k=$cur"
         fi
       done
-      if [ "$fails_n" -gt 0 ]; then result "$rid" FAIL "Fora do esperado:$fails"
-      elif [ -n "$unk" ]; then result "$rid" UNKNOWN "Sem valor explícito:$unk"
-      else result "$rid" PASS "Configuração SSH conforme"; fi
+      note=""
+      [ "$match_note" -eq 1 ] && note=" (avaliado o valor global; há diretiva em bloco Match válida só para conexões específicas)"
+      if [ "$fails_n" -gt 0 ]; then result "$rid" FAIL "Fora do esperado:$fails$note"
+      elif [ -n "$unk" ]; then result "$rid" UNKNOWN "Sem valor explícito:$unk$note"
+      else result "$rid" PASS "Configuração SSH conforme$note"; fi
       ;;
     file_perm)
       fails_n=0; fails=""; n=0; left=${perms}
