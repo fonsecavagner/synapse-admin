@@ -3321,6 +3321,27 @@ def _render_custom_dashboards_tab(
             _live_map_view()
 
 
+def _load_smart_last_states(db_path: Any, machine_id: Any) -> dict[str, str]:
+    """Último estado dos itens `SMART [disco]` do host (tabela no schema de telemetria).
+
+    Somente informativo para a tela de seleção de discos: qualquer falha (tabela ainda não
+    criada, sem acesso) devolve um dicionário vazio e nunca afeta a conexão do painel.
+    """
+    try:
+        with open_telemetry_db(db_path) as tconn:
+            has_table = tconn.execute("SELECT to_regclass('monitoring_service_latest')").fetchone()
+            if not has_table or not has_table[0]:
+                return {}
+            rows = tconn.execute(
+                "SELECT service_name, status FROM monitoring_service_latest "
+                "WHERE machine_id=%s AND service_name LIKE %s ORDER BY service_name",
+                (int(machine_id), "SMART [%"),
+            ).fetchall()
+        return {str(row[0]): str(row[1]) for row in rows}
+    except Exception:  # noqa: BLE001 - nunca impede a configuração do agente
+        return {}
+
+
 def render_monitoring_page(
     st,
     db_ctx,
@@ -6468,14 +6489,7 @@ def render_monitoring_page(
                 discovered_disks = latest_payload.get("disks") or []
                 with db_ctx() as conn:
                     effective_snmp_all = resolve_effective_collector_snmp_targets(conn, fernet, mid) if item["snmp_enabled"] else []
-                    try:
-                        _smart_rows = conn.execute(
-                            "SELECT service_name, status FROM monitoring_service_latest "
-                            "WHERE machine_id=%s AND service_name LIKE 'SMART [%%'", (mid,),
-                        ).fetchall()
-                        smart_last_states = {str(r["service_name"]): str(r["status"]) for r in _smart_rows}
-                    except Exception:  # noqa: BLE001
-                        smart_last_states = {}
+                    smart_last_states = _load_smart_last_states(db_path, mid)
                     try:
                         import security_sca as _sca_host
                         sca_excluded_curr = _sca_host.host_excludes_sca_overall(conn, mid)
