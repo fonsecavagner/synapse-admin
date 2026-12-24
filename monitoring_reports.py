@@ -3,12 +3,14 @@
 
 """Personalized Monitoring Reports (PDF A4) for Synapse Admin.
 
-Supports five custom monitoring report modes:
+Supports the custom monitoring report modes:
 1. client            — Full monitoring report for a specific client
 2. machines          — All monitored machines (all accessible clients or filtered by client)
 3. services          — All discovered/monitored services across machines
 4. specific_services — Specific selected service(s) across every machine where they exist
 5. specific_machines — Specific selected machine(s) with granular sections and period stats
+6. sca_client / sca_machines / sca_controls — SCA security assessment (CIS): compliance per machine,
+   pending checks with remediation, CIS Controls v8 compliance and assessment history
 """
 from __future__ import annotations
 
@@ -57,6 +59,12 @@ MONITORING_REPORT_MODES = {
     "specific_services": "Serviços específicos em todas as máquinas em que existem",
     "specific_machines": "Máquinas específicas (relatório detalhado sob medida)",
 }
+SCA_REPORT_MODES = {
+    "sca_client": "SCA — Avaliação de Segurança por Cliente (CIS)",
+    "sca_machines": "SCA — Avaliação de Segurança de todas as máquinas",
+    "sca_controls": "SCA — Conformidade por controle CIS Controls v8",
+}
+MONITORING_REPORT_MODES.update(SCA_REPORT_MODES)
 
 
 def format_local_datetime(iso_str: str | None) -> str:
@@ -208,6 +216,245 @@ def collect_available_service_names(enriched: list[dict[str, Any]]) -> list[str]
     return sorted(names.values(), key=str.casefold)
 
 
+_SCA_STATUS_RANK = {"CRIT": 0, "WARN": 1, "UNKNOWN": 2, "OK": 3}
+
+
+def sca_pending_rows(scoped_machines: list[dict[str, Any]], bundle: dict[str, Any],
+                     guide: dict[str, dict[str, str]]) -> list[dict[str, Any]]:
+    """Verificações SCA com pendência (CRIT/WARN/não avaliadas), CRIT primeiro."""
+    import security_sca as sca
+
+    by_mid = {int(m["machine_id"]): m for m in scoped_machines}
+    pending: list[dict[str, Any]] = []
+    for mid, results in (bundle.get("results") or {}).items():
+        machine = by_mid.get(int(mid))
+        if machine is None:
+            continue
+        for res in results:
+            status = str(res.get("status") or "UNKNOWN").upper()
+            if status == "OK":
+                continue
+            pending.append({
+                "machine_id": int(mid),
+                "client": machine.get("client_label") or "—",
+                "machine": f"ID{int(machine.get('client_machine_number') or 0):04d} · {machine.get('machine_name') or ''}".strip(),
+                "rule_id": str(res.get("rule_id") or ""),
+                "item": str(res.get("item_name") or res.get("rule_id") or ""),
+                "status": status,
+                "raw_status": str(res.get("raw_status") or status).upper(),
+                "severity": str(res.get("severity") or "medium").lower(),
+                "summary": str(res.get("summary") or "—")[:300],
+                "recommendation": sca.rule_recommendation(guide, res.get("rule_id")) or "—",
+            })
+    pending.sort(key=lambda r: (_SCA_STATUS_RANK.get(r["status"], 9), str(r["client"]).casefold(),
+                                str(r["machine"]).casefold(), r["rule_id"]))
+    return pending
+
+
+def aggregate_sca_controls(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Agrega linhas de ``sca_controls_report`` (máquina × controle) por controle CIS v8."""
+    aggregate: dict[str, dict[str, Any]] = {}
+    for row in rows or []:
+        control = str(row.get("control") or "")
+        if not control:
+            continue
+        bucket = aggregate.setdefault(control, {
+            "control": control, "control_name": str(row.get("control_name") or ""), "machines": set(),
+            "ok": 0, "warn": 0, "crit": 0, "unknown": 0, "total": 0,
+        })
+        bucket["machines"].add(row.get("machine_id"))
+        for key in ("ok", "warn", "crit", "unknown", "total"):
+            bucket[key] += int(row.get(key) or 0)
+
+    def _sort_key(item: dict[str, Any]) -> list[int]:
+        return [int(part) for part in str(item["control"]).split(".") if part.isdigit()]
+
+    out: list[dict[str, Any]] = []
+    for bucket in sorted(aggregate.values(), key=_sort_key):
+        total = int(bucket["total"] or 0)
+        out.append({
+            "Controle": bucket["control"],
+            "Controle CIS v8": bucket["control_name"] or "—",
+            "Máquinas": len(bucket["machines"]),
+            "OK": bucket["ok"],
+            "Alerta": bucket["warn"],
+            "Crítico": bucket["crit"],
+            "Não avaliado": bucket["unknown"],
+            "Conformidade": f"{int(round(100.0 * bucket['ok'] / total)) if total else 0}%",
+        })
+    return out
+
+
+def _sca_scope_label(scoped_machines: list[dict[str, Any]], client_id: int | None) -> str:
+    if client_id is not None:
+        return str(scoped_machines[0].get("client_label") or "Cliente") if scoped_machines else "Cliente (sem máquinas no escopo)"
+    return "Todos os clientes acessíveis"
+
+
+def _build_sca_report(*, mode: str, scoped_machines: list[dict[str, Any]], db_path, window_hours: int,
+                      window_label: str, client_id: int | None = None, db_ctx=None) -> tuple[str, list[str], list[dict[str, Any]]]:
+    """Relatórios SCA (Avaliação de Segurança CIS) para o gerador de PDFs de monitoração."""
+    import security_sca as sca
+
+    mids = [int(m["machine_id"]) for m in scoped_machines]
+    since_iso = (datetime.now(timezone.utc) - timedelta(hours=int(window_hours))).strftime("%Y-%m-%dT%H:%M:%SZ")
+    bundle: dict[str, Any] = {"latest": {}, "results": {}, "exceptions": {}, "history": []}
+    control_rows: list[dict[str, Any]] | None = None
+    controls_error = ""
+    if mids:
+        with open_telemetry_db(db_path) as tconn:
+            bundle = sca.sca_report_bundle(tconn, mids, since_iso=since_iso)
+            if db_ctx is not None:
+                try:
+                    with db_ctx() as conn:
+                        control_rows = sca.sca_controls_report(tconn, conn, mids)
+                except Exception as exc:  # noqa: BLE001 - relatório segue sem a seção de controles
+                    control_rows = None
+                    controls_error = str(exc)[:160]
+
+    guide = sca.builtin_rule_guidance()
+    exclude_map: dict[int, bool] = {}
+    if db_ctx is not None and mids:
+        try:
+            with db_ctx() as conn:
+                guide = sca.sca_rule_guidance(conn) or guide
+                exclude_map = sca.host_exclude_sca_overall_map(conn, mids)
+        except Exception:  # noqa: BLE001 - mantém orientação embutida e sem flag
+            exclude_map = {}
+
+    scope_label = _sca_scope_label(scoped_machines, client_id)
+    title_suffix = {"sca_client": "Cliente", "sca_machines": "Máquinas", "sca_controls": "Conformidade CIS Controls v8"}.get(mode, "Avaliação")
+    title = f"Relatório SCA — Segurança ({title_suffix}) — {scope_label}"
+
+    latest = bundle.get("latest") or {}
+    pending = sca_pending_rows(scoped_machines, bundle, guide)
+    evaluated = [m for m in scoped_machines if int(m["machine_id"]) in latest]
+    not_evaluated = len(scoped_machines) - len(evaluated)
+    crit_n = sum(1 for r in pending if r["status"] == "CRIT")
+    warn_n = sum(1 for r in pending if r["status"] == "WARN")
+    unknown_n = sum(1 for r in pending if r["status"] not in ("CRIT", "WARN"))
+    ok_n = sum(int(run.get("pass_count") or 0) for run in latest.values())
+    total_n = ok_n + crit_n + warn_n + unknown_n
+    avg_score = int(round(100.0 * ok_n / total_n)) if total_n else 0
+    active_exceptions = sum(int(v or 0) for v in (bundle.get("exceptions") or {}).values())
+
+    summary: list[str] = [
+        f"Janela analisada: {window_label} (horário local do sistema)",
+        f"Máquinas no escopo: {len(scoped_machines)} (com resultado SCA: {len(evaluated)} · sem resultado SCA: {not_evaluated})",
+        f"Conformidade média (verificações OK ÷ avaliadas): {avg_score}% ({ok_n} OK · {crit_n} crítica{'s' if crit_n != 1 else ''} · {warn_n} alerta{'s' if warn_n != 1 else ''} · "
+        f"{unknown_n} não avaliada{'s' if unknown_n != 1 else ''})",
+        f"Exceções aprendidas/manuais ativas: {active_exceptions} (reduzem falsos positivos)",
+    ]
+
+    sections: list[dict[str, Any]] = []
+
+    if mode != "sca_controls":
+        summary_rows: list[list[str]] = []
+        for m in sorted(scoped_machines, key=lambda x: (str(x.get("client_label") or "").casefold(), str(x.get("machine_name") or "").casefold())):
+            mid = int(m["machine_id"])
+            run = latest.get(mid)
+            base = [
+                m.get("client_label") or "—",
+                f"ID{int(m.get('client_machine_number') or 0):04d} · {m.get('machine_name') or ''}",
+                f"{m.get('operating_system') or '—'} / {m.get('machine_type') or '—'}",
+            ]
+            if not run:
+                summary_rows.append(base + ["Sem avaliação SCA", "—", "—", "—", "—", "—", "—", "—"])
+                continue
+            machine_pending = [r for r in pending if r["machine_id"] == mid]
+            overall_txt = str(run.get("overall") or "UNKNOWN")
+            if str(run.get("error") or "").strip():
+                overall_txt += f" (erro: {str(run['error']).strip()[:80]})"
+            summary_rows.append(base + [
+                format_local_datetime(run.get("evaluated_at")),
+                str(run.get("profile") or "—").replace("+", ", "),
+                f"{int(run.get('score') or 0)}%",
+                str(int(run.get("pass_count") or 0)),
+                str(sum(1 for r in machine_pending if r["status"] == "CRIT")),
+                str(sum(1 for r in machine_pending if r["status"] == "WARN")),
+                str(int(run.get("unknown_count") or 0)),
+                overall_txt,
+                str(int((bundle.get("exceptions") or {}).get(mid, 0))),
+                "Não" if exclude_map.get(mid) else "Sim",
+            ])
+        sections.append({
+            "title": "Resumo SCA por máquina (última avaliação)",
+            "headers": ["Cliente", "Máquina", "SO / Tipo", "Última avaliação", "Perfis", "Conformidade", "OK",
+                        "Críticas", "Alertas", "Não avaliadas", "Estado geral", "Exceções ativas",
+                        "Conta na saúde do host"],
+            "rows": summary_rows,
+        })
+
+        sections.append({
+            "title": f"Verificações com pendência ({len(pending)}) — com recomendação da solução",
+            "headers": ["Cliente", "Máquina", "Verificação", "ID da regra", "Severidade", "Estado", "Detalhe",
+                        "Recomendação da solução"],
+            "rows": [
+                [r["client"], r["machine"], r["item"], r["rule_id"], r["severity"], r["status"], r["summary"],
+                 r["recommendation"]]
+                for r in pending[:1500]
+            ],
+        })
+        if len(pending) > 1500:
+            summary.append(f"A lista de pendências foi limitada às 1.500 primeiras (de {len(pending)}).")
+
+    control_table = aggregate_sca_controls(control_rows or [])
+    if mode == "sca_controls":
+        if not control_table:
+            summary.append("Nenhum vínculo regra → controle CIS v8 encontrado para as máquinas do escopo.")
+    if control_table:
+        names_by_mid = {int(m["machine_id"]): m for m in scoped_machines}
+        detail_rows: list[list[str]] = []
+        for row in control_rows or []:
+            machine = names_by_mid.get(int(row.get("machine_id") or 0), {})
+            detail_rows.append([
+                machine.get("client_label") or "—",
+                machine.get("machine_name") or f"ID {row.get('machine_id')}",
+                str(row.get("control") or ""), str(row.get("control_name") or "—"),
+                str(int(row.get("ok") or 0)), str(int(row.get("warn") or 0)), str(int(row.get("crit") or 0)),
+                str(int(row.get("unknown") or 0)), f"{int(row.get('score') or 0)}%",
+            ])
+        sections.append({
+            "title": "Conformidade por controle CIS Controls v8 (todas as máquinas)",
+            "headers": ["Controle", "Controle CIS v8", "Máquinas", "OK", "Alerta", "Crítico", "Não avaliado", "Conformidade"],
+            "rows": [[r["Controle"], r["Controle CIS v8"], str(r["Máquinas"]), str(r["OK"]), str(r["Alerta"]),
+                      str(r["Crítico"]), str(r["Não avaliado"]), r["Conformidade"]] for r in control_table],
+        })
+        sections.append({
+            "title": "Detalhe de conformidade por máquina × controle",
+            "headers": ["Cliente", "Máquina", "Controle", "Controle CIS v8", "OK", "Alerta", "Crítico", "Não avaliado", "Conformidade"],
+            "rows": detail_rows,
+        })
+    elif controls_error:
+        summary.append(f"Seção de conformidade CIS indisponível: {controls_error}")
+
+    if mode != "sca_controls":
+        history = bundle.get("history") or []
+        names_by_mid = {int(m["machine_id"]): m for m in scoped_machines}
+        sections.append({
+            "title": f"Histórico de avaliações SCA no período ({len(history)})",
+            "headers": ["Data/Hora (Sistema)", "Cliente", "Máquina", "Perfis", "Conformidade", "OK", "Falhas",
+                        "Não avaliadas", "Estado", "Duração"],
+            "rows": [
+                [
+                    format_local_datetime(run.get("evaluated_at")),
+                    (names_by_mid.get(int(run["machine_id"])) or {}).get("client_label", "—"),
+                    (names_by_mid.get(int(run["machine_id"])) or {}).get("machine_name", f"ID {run['machine_id']}"),
+                    str(run.get("profile") or "—").replace("+", ", "),
+                    f"{int(run.get('score') or 0)}%",
+                    str(int(run.get("pass_count") or 0)),
+                    str(int(run.get("fail_count") or 0)),
+                    str(int(run.get("unknown_count") or 0)),
+                    str(run.get("overall") or "UNKNOWN"),
+                    f"{int(run.get('duration_ms') or 0) / 1000.0:.1f} s",
+                ]
+                for run in history
+            ],
+        })
+
+    return title, summary, sections
+
+
 def build_monitoring_report_data(
     *,
     mode: str,
@@ -225,13 +472,14 @@ def build_monitoring_report_data(
     include_hardware: bool = True,
     include_snmp: bool = True,
     include_events: bool = True,
+    db_ctx=None,
 ) -> tuple[str, list[str], list[dict[str, Any]]]:
     """Build (title, summary_lines, sections) ready for build_report_artifacts()."""
     mode = str(mode or "machines").strip().lower()
     window_label = next((k for k, v in REPORT_WINDOW_OPTIONS.items() if v == window_hours), f"Últimas {window_hours}h")
 
     # Scope machines according to mode
-    if mode == "client" and client_id is not None:
+    if mode in ("client", "sca_client") and client_id is not None:
         scoped_machines = [m for m in enriched if int(m["client_id"]) == int(client_id)]
         scoped_snmp = [s for s in snmp_rows if int(s["client_id"]) == int(client_id)]
     elif mode == "specific_machines":
@@ -246,6 +494,14 @@ def build_monitoring_report_data(
         scoped_snmp = list(snmp_rows)
 
     scoped_mids = [int(m["machine_id"]) for m in scoped_machines]
+
+    # --- MODES: SCA (avaliação de segurança CIS) ---
+    if mode in SCA_REPORT_MODES:
+        return _build_sca_report(
+            mode=mode, scoped_machines=scoped_machines, db_path=db_path, window_hours=window_hours,
+            window_label=window_label, client_id=client_id, db_ctx=db_ctx,
+        )
+
     stats_map = _load_period_stats(db_path, scoped_mids, window_hours)
     by_mid = {int(m["machine_id"]): m for m in scoped_machines}
 
@@ -596,12 +852,16 @@ def render_monitoring_reports_ui(
     report_logo_bytes: bytes | None = None,
     custom_report_title: str = "",
     key_prefix: str = "mon_rep",
+    db_ctx=None,
 ) -> None:
     """Render interactive custom monitoring report builder and PDF download."""
     st.markdown("#### Relatórios Personalizados de Monitoração (PDF A4)")
     st.caption(
         "Gere relatórios em PDF com os dados reais coletados pelos agentes (CPU, RAM, disco crítico com legenda, "
-        "serviços, top processos, atualizações pendentes, logs de segurança, inventário de hardware e SNMP)."
+        "serviços, top processos, atualizações pendentes, logs de segurança, inventário de hardware e SNMP). "
+        "Inclui também os relatórios de **Avaliação de Segurança (SCA · CIS)**: conformidade por máquina, "
+        "verificações com pendência e recomendação da solução, conformidade por controle CIS Controls v8 e "
+        "histórico das avaliações no período."
     )
     if not enriched:
         st.info("Nenhuma máquina monitorada disponível no seu escopo para gerar relatório.")
@@ -614,8 +874,9 @@ def render_monitoring_reports_ui(
         format_func=lambda k: MONITORING_REPORT_MODES[k],
         key=f"{key_prefix}_mode",
     )
+    is_sca = mode in SCA_REPORT_MODES
     win_lbl = c2.selectbox(
-        "Período de análise (estatísticas e eventos)",
+        "Período de análise (estatísticas e eventos)" if not is_sca else "Período de análise (histórico SCA)",
         list(REPORT_WINDOW_OPTIONS.keys()),
         index=2,
         key=f"{key_prefix}_window",
@@ -628,13 +889,13 @@ def render_monitoring_reports_ui(
 
     client_map = client_selector_options(clients)
 
-    if mode == "client":
+    if mode in ("client", "sca_client"):
         if not client_map:
             st.warning("Nenhum cliente disponível.")
             return
         sel_c_lbl = st.selectbox("Selecione o cliente", list(client_map.keys()), key=f"{key_prefix}_client_req")
         sel_client_id = client_map[sel_c_lbl]
-    elif mode in ("machines", "services"):
+    elif mode in ("machines", "services", "sca_machines", "sca_controls"):
         opt_clients = {"Todos os clientes acessíveis": None, **client_map}
         sel_c_lbl = st.selectbox("Filtrar por cliente (opcional)", list(opt_clients.keys()), key=f"{key_prefix}_client_opt")
         sel_client_id = opt_clients[sel_c_lbl]
@@ -675,7 +936,7 @@ def render_monitoring_reports_ui(
         sel_machine_ids = [mach_map[l] for l in chosen_lbls]
 
     inc_disks = inc_svcs = inc_procs = inc_sec = inc_hw = inc_snmp = inc_ev = True
-    if mode in ("client", "machines", "specific_machines"):
+    if mode in ("client", "machines", "specific_machines") and not is_sca:
         st.markdown("**Seções a incluir no PDF:**")
         o1, o2, o3, o4 = st.columns(4)
         inc_disks = o1.checkbox("Discos e partições", value=True, key=f"{key_prefix}_inc_disks")
@@ -705,7 +966,8 @@ def render_monitoring_reports_ui(
     pdf_state_key = f"{key_prefix}_pdf_bytes"
     fname_state_key = f"{key_prefix}_pdf_name"
 
-    if st.button("Gerar relatório de monitoração (PDF)", type="primary", disabled=not can_build, key=f"{key_prefix}_gen_btn"):
+    gen_label = "Gerar relatório SCA de segurança (PDF)" if is_sca else "Gerar relatório de monitoração (PDF)"
+    if st.button(gen_label, type="primary", disabled=not can_build, key=f"{key_prefix}_gen_btn"):
         try:
             auto_title, summary_lines, sections = build_monitoring_report_data(
                 mode=mode,
@@ -723,6 +985,7 @@ def render_monitoring_reports_ui(
                 include_hardware=inc_hw,
                 include_snmp=inc_snmp,
                 include_events=inc_ev,
+                db_ctx=db_ctx,
             )
             eff_title = title_override.strip() or auto_title
             if title_override.strip() and title_override.strip() != auto_title:
@@ -744,7 +1007,7 @@ def render_monitoring_reports_ui(
 
     if st.session_state.get(pdf_state_key):
         st.download_button(
-            "Baixar relatório de monitoração (PDF)",
+            "Baixar relatório SCA de segurança (PDF)" if is_sca else "Baixar relatório de monitoração (PDF)",
             data=st.session_state[pdf_state_key],
             file_name=st.session_state[fname_state_key],
             mime="application/pdf",

@@ -6983,6 +6983,7 @@ def render_monitoring_page(
                 report_logo_bytes=report_logo_bytes,
                 custom_report_title=custom_report_title,
                 key_prefix="mon_tab_rep",
+                db_ctx=db_ctx,
             )
 
     if show_agents_tab:

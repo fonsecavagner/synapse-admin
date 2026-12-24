@@ -207,7 +207,9 @@ Relatórios fornece PDFs de clientes, máquinas, contratos, atividades, chamados
 
 ## 9. Monitoração e dashboards
 
-Abas: **Visão Geral de Clientes**, **Dashboards Personalizados**, **Painel Geral**, **Detalhes da Máquina**, **Dispositivos SNMP**, **Agentes, Chaves e SNMP**, **Relatórios de Monitoração** e **Agentes** quando há binários publicados. Conta dashboard_viewer vê somente as três primeiras. A gestão exige edição/admin.
+Abas: **Visão Geral de Clientes**, **Dashboards Personalizados**, **Painel Geral**, **Detalhes da Máquina**, **Dispositivos SNMP**, **Agentes, Chaves e SNMP**, **Relatórios de Monitoração** e **Agentes** quando há binários publicados.
+
+**Relatórios SCA de segurança** ficam no mesmo seletor **Tipo de relatório de monitoração** da aba **Relatórios de Monitoração**: *SCA — Avaliação de Segurança por Cliente (CIS)*, *SCA — Avaliação de Segurança de todas as máquinas* (com filtro de cliente opcional) e *SCA — Conformidade por controle CIS Controls v8*. O PDF traz o resumo por máquina da última avaliação (perfil, conformidade, OK, críticas, alertas, não avaliadas, estado geral, exceções ativas e se o resultado conta na saúde do host), as verificações com pendência ordenadas com críticas primeiro e a **Recomendação da solução** de cada regra, a conformidade por controle CIS v8 (todas as máquinas e detalhe por máquina) e o histórico das avaliações do período escolhido. O escopo respeita os clientes permitidos ao usuário. Conta dashboard_viewer vê somente as três primeiras. A gestão exige edição/admin.
 
 Visão Geral de Clientes apresenta saúde e inventário por cliente. Painel Geral mostra agentes/SNMP e causas atuais de WARN/CRIT. Detalhes da Máquina apresenta filtro de cliente, menu SCA, painéis SNMP do agente coletor, métricas, hardware, serviços/processos e eventos. Dispositivos SNMP mostra alvo/coletor, sistema/interfaces/OIDs e eventos.
 
