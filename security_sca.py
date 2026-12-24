@@ -216,6 +216,31 @@ def store_sca_settings(conn: Any, fernet: Any, settings: dict[str, Any], *, acto
 
 # --------------------------------------------------------------------------- schema
 
+def _ensure_unique_sca_runs(tconn: Any) -> None:
+    """Uma linha por avaliação (máquina + evaluated_at). Reenvios do mesmo resultado não duplicam.
+
+    Instalações antigas podem ter duplicatas gravadas; elas são removidas uma única vez
+    (mantendo a linha mais recente) antes de criar o índice único.
+    """
+    exists = tconn.execute(
+        "SELECT 1 FROM pg_class WHERE relname='sca_runs_machine_eval_uq' AND relkind IN ('i','u')"
+    ).fetchone()
+    if exists:
+        return
+    try:
+        # Savepoint: uma corrida concorrente no primeiro uso não deve abortar a telemetria.
+        with tconn.transaction():
+            tconn.execute(
+                "DELETE FROM sca_runs a USING sca_runs b WHERE a.machine_id=b.machine_id "
+                "AND a.evaluated_at=b.evaluated_at AND a.id<b.id"
+            )
+            tconn.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS sca_runs_machine_eval_uq ON sca_runs(machine_id, evaluated_at)"
+            )
+    except Exception:  # noqa: BLE001 - dedupe continua garantido no processamento e no relatório
+        LOGGER.warning("sca_unique_index_failed", exc_info=True)
+
+
 def ensure_sca_schema(tconn: Any) -> None:
     """Tabelas do SCA (telemetria + configuração no schema app). Idempotente."""
     tconn.execute(
@@ -244,6 +269,7 @@ def ensure_sca_schema(tconn: Any) -> None:
     tconn.execute(
         "CREATE INDEX IF NOT EXISTS idx_sca_runs_client_time ON sca_runs(client_id, evaluated_at DESC)"
     )
+    _ensure_unique_sca_runs(tconn)
     tconn.execute(
         """
         CREATE TABLE IF NOT EXISTS sca_rule_results (
@@ -787,8 +813,8 @@ def process_sca_run(
         return result
     evaluated_at = run["evaluated_at"] or received_at
     already_processed = tconn.execute(
-        "SELECT 1 FROM sca_runs WHERE machine_id=%s AND evaluated_at=%s AND policy_hash=%s LIMIT 1",
-        (int(machine_id), evaluated_at, run["policy_hash"]),
+        "SELECT 1 FROM sca_runs WHERE machine_id=%s AND evaluated_at=%s LIMIT 1",
+        (int(machine_id), evaluated_at),
     ).fetchone() if run["evaluated_at"] else None
     if already_processed:
         # O agente reenvia o último resultado em toda telemetria. Repetir a avaliação
@@ -922,7 +948,8 @@ def process_sca_run(
         tconn.execute(
             """INSERT INTO sca_runs(machine_id,client_id,profile,policy_hash,evaluated_at,received_at,duration_ms,
                    pass_count,fail_count,unknown_count,score,overall,error)
-               VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+               VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+               ON CONFLICT DO NOTHING""",
             (int(machine_id), int(client_id), run["profile"], run["policy_hash"],
              run["evaluated_at"] or received_at, received_at, run["duration_ms"], pass_n, fail_n, unknown_n,
              result["score"] or 0, result["overall"], run["error"]),

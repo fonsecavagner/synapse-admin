@@ -285,6 +285,31 @@ def aggregate_sca_controls(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
+def _dedupe_sca_history(history: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Histórico sem repetições: uma linha por avaliação e uma por resultado distinto.
+
+    Reenvios do mesmo resultado (ou duplicatas antigas gravadas antes do índice único)
+    aparecem uma única vez; o título do relatório conta apenas as avaliações reais.
+    """
+    seen: set[tuple] = set()
+    out: list[dict[str, Any]] = []
+    for run in history:
+        eval_key = (int(run.get("machine_id") or 0), str(run.get("evaluated_at") or ""))
+        if eval_key in seen:
+            continue
+        # Resultado idêntico (mesma máquina, perfil e contagens) aparece uma vez só,
+        # com a data mais recente: o histórico mostra apenas as avaliações que mudaram algo.
+        content = (eval_key[0],) + tuple(
+            str(run.get(k) or "") for k in ("profile", "score", "pass_count", "fail_count", "unknown_count", "overall")
+        )
+        if content in seen:
+            continue
+        seen.add(eval_key)
+        seen.add(content)
+        out.append(run)
+    return out
+
+
 def _sca_scope_label(scoped_machines: list[dict[str, Any]], client_id: int | None) -> str:
     if client_id is not None:
         return str(scoped_machines[0].get("client_label") or "Cliente") if scoped_machines else "Cliente (sem máquinas no escopo)"
@@ -429,7 +454,7 @@ def _build_sca_report(*, mode: str, scoped_machines: list[dict[str, Any]], db_pa
         summary.append(f"Seção de conformidade CIS indisponível: {controls_error}")
 
     if mode != "sca_controls":
-        history = bundle.get("history") or []
+        history = _dedupe_sca_history(bundle.get("history") or [])
         names_by_mid = {int(m["machine_id"]): m for m in scoped_machines}
         sections.append({
             "title": f"Histórico de avaliações SCA no período ({len(history)})",
