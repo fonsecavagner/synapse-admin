@@ -894,6 +894,10 @@ def process_sca_run(
                 "level": status,
                 "code": f"sca_{status.lower()}:{item['id']}",
                 "message": message,
+                "category": "SCA (CIS/segurança)",
+                "item": f"{rule['title']} ({item['id']}, {rule['severity']})",
+                "detail": f"resultado avaliado: {summary or 'fora do perfil avaliado'}",
+                "suggestion": str(rule['remediation'] or "")[:500],
             })
             result["messages"][item_name] = message
         states[item_name] = status

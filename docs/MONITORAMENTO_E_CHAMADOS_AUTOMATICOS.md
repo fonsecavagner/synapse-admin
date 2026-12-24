@@ -17,3 +17,13 @@ As estruturas `monitoring_ticket_links` e `monitoring_ticket_events`, incluindo 
 ## Validação local
 
 Os testes de unidade usam uma conexão fake e não acessam PostgreSQL. Cobrem deduplicação, atualização de severidade, fechamento em `OK`, criação de novo incidente em ciclo posterior, bloqueio de cliente divergente e o uso de controles reativos no editor.
+
+
+## Itens específicos nos alertas e nas mudanças de estado
+
+`evaluate_telemetry_health` gera alertas estruturados (`telemetry_alerts.build_health_alert`): além de `level`, `code` e `message` (inalterados, para notificações e integrações), cada alerta leva `category`, `item` (item específico), `detail` (valor/limiar/resultado do agente) e `suggestion` (ação recomendada). Plugins têm as métricas de performance data fora do limiar descritas no `detail` (ex.: `disks_ok=1 (crítico ≤ 2)`); regras SCA trazem a remediação; CVEs trazem a versão corrigida.
+
+Em cada transição de estado, `telemetry_alerts.describe_state_changes` compara os alertas da coleta anterior com os atuais e grava em `telemetry_events.changes_json` somente os itens que mudaram (novos em WARN/CRIT, pioraram, melhoraram ou resolveram; o mesmo item que troca de código, como `disk_high:/var` → `disk_warn:/var`, aparece uma vez como `CRIT → WARN`). O resumo da transição prioriza os itens CRIT.
+
+Instalação existente atualizada sem recriar o banco: adicionar manualmente a coluna com
+`ALTER TABLE telemetry.telemetry_events ADD COLUMN IF NOT EXISTS changes_json TEXT NOT NULL DEFAULT '[]';` (a instalação nova já cria a coluna).

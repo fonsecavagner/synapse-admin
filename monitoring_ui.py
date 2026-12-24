@@ -158,20 +158,107 @@ ROTATION_OPTIONS = (10, 15, 30, 60, 120, 300)
 _MONITORING_LOAD_LOGGER = logging.getLogger(__name__)
 
 
-def _build_non_ok_cause_rows(alerts: Any, collected_at: Any) -> list[dict[str, str]]:
-    """Return only current WARN/CRIT causes and their reported result/value."""
+def _build_non_ok_cause_rows(
+    alerts: Any,
+    collected_at: Any,
+    previous_alerts: Any = None,
+    since_by_code: dict[str, str] | None = None,
+) -> list[dict[str, str]]:
+    """Return only current WARN/CRIT causes, describing the specific item that failed.
+
+    ``previous_alerts`` (alerts of the previous collection) marks the items that changed in this
+    collection; ``since_by_code`` (code → formatted time) tells since when an unchanged item has
+    been in its current state.
+    """
     if not isinstance(alerts, list):
         return []
-    return [
-        {
-            "Estado": str(alert.get("level") or "").upper(),
-            "Item monitorado": str(alert.get("code") or "Condição de monitoração").replace(":", " · "),
-            "Valor / resultado": str(alert.get("message") or "Resultado sem detalhe informado."),
-            "Coletado em (hora do sistema)": _format_local_datetime(collected_at),
+    rank = {"CRIT": 2, "WARN": 1}
+    previous_levels: dict[str, str] = {}
+    if isinstance(previous_alerts, list):
+        previous_levels = {
+            str(item.get("code") or item.get("message") or "").casefold(): str(item.get("level") or "").upper()
+            for item in previous_alerts if isinstance(item, dict)
         }
-        for alert in alerts
-        if isinstance(alert, dict) and str(alert.get("level") or "").upper() in {"WARN", "CRIT"}
-    ][:100]
+    since_by_code = since_by_code or {}
+    rows = []
+    for alert in alerts:
+        if not isinstance(alert, dict) or str(alert.get("level") or "").upper() not in rank:
+            continue
+        level = str(alert.get("level")).upper()
+        code = str(alert.get("code") or "").strip()
+        if isinstance(previous_alerts, list):
+            key = (code or str(alert.get("message") or "")).casefold()
+            old_level = previous_levels.get(key)
+            if old_level is None:
+                situation = "Mudou nesta coleta (entrou em WARN/CRIT)"
+            elif old_level != level:
+                situation = f"Mudou nesta coleta ({old_level} → {level})"
+            elif key in since_by_code:
+                situation = f"Desde {since_by_code[key]}"
+            else:
+                situation = "Já estava na coleta anterior"
+        else:
+            situation = ""
+        rows.append({
+            "Estado": level,
+            "Categoria": str(alert.get("category") or "Geral"),
+            "Item específico": str(alert.get("item") or code.replace(":", " · ") or "Condição de monitoração"),
+            "Detalhe / resultado": str(alert.get("detail") or alert.get("message") or "Resultado sem detalhe informado."),
+            "Situação": situation,
+            "Ação sugerida": str(alert.get("suggestion") or ""),
+            "Coletado em (hora do sistema)": _format_local_datetime(collected_at),
+        })
+    rows.sort(key=lambda r: (-rank.get(r["Estado"], 0), r["Categoria"].casefold(), r["Item específico"].casefold()))
+    return rows[:150]
+
+
+def _decode_alerts_json(raw: Any) -> list[dict[str, Any]]:
+    try:
+        data = json.loads(raw or "[]")
+    except (TypeError, ValueError):
+        return []
+    return [item for item in data if isinstance(item, dict)] if isinstance(data, list) else []
+
+
+def _state_since_map(samples: list[dict[str, Any]]) -> dict[str, str]:
+    """code → formatted time of the first consecutive collection in which it is present.
+
+    ``samples`` is in ascending order (oldest first); the last sample is the current collection.
+    """
+    since: dict[str, str] = {}
+    if not samples:
+        return since
+    last = samples[-1]
+    current_codes = {str(a.get("code") or "").casefold() for a in _decode_alerts_json(last.get("alerts_json"))}
+    current_codes.discard("")
+    for code in current_codes:
+        needle = '"code":"' + code
+        start = last
+        for sample in reversed(samples[:-1]):
+            if needle in str(sample.get("alerts_json") or "").lower():
+                start = sample
+            else:
+                break
+        since[code] = _format_local_datetime(start.get("collected_at"))
+    return since
+
+
+def _state_change_rows(events: list[dict[str, Any]]) -> list[dict[str, str]]:
+    """Flatten ``changes_json`` of the state transitions into one row per affected item."""
+    rows = []
+    for event in events:
+        changes = _decode_alerts_json(event.get("changes_json"))
+        for change in changes:
+            rows.append({
+                "Data/Hora (Sistema)": _format_local_datetime(event.get("created_at")),
+                "Transição": str(change.get("transition") or ""),
+                "Estado": str(change.get("level") or ""),
+                "Categoria": str(change.get("category") or "Geral"),
+                "Item específico": str(change.get("item") or change.get("code") or ""),
+                "Detalhe / resultado": str(change.get("detail") or change.get("message") or ""),
+                "Ação sugerida": str(change.get("suggestion") or ""),
+            })
+    return rows[:400]
 
 
 def _log_monitoring_load_metrics(duration_seconds: float, registration_count: int, snmp_count: int) -> None:
@@ -4229,9 +4316,13 @@ def render_monitoring_page(
 
                 detail_alerts = json.loads(latest.get("alerts_json") or "[]")
                 for alert in detail_alerts:
-                    if _is_sca_alert(alert):
-                        continue  # shown inside 'Resultados da coleta SCA desta máquina'
-                    (st.error if alert.get("level") == "CRIT" else st.warning)(alert.get("message", ""))
+                    if not isinstance(alert, dict) or _is_sca_alert(alert):
+                        continue  # SCA shown inside 'Resultados da coleta SCA desta máquina'
+                    level = str(alert.get("level") or "").upper()
+                    (st.error if level == "CRIT" else st.warning if level == "WARN" else st.info)(alert.get("message", ""))
+                    if alert.get("item") or alert.get("suggestion"):
+                        st.caption(f"Item: {alert.get('item') or '—'} · {alert.get('detail') or ''}"
+                                   + (f" · Ação sugerida: {alert.get('suggestion')}" if alert.get("suggestion") else ""))
 
                 payload = json.loads(latest.get("payload_json") or "{}")
                 disks = payload.get("disks") or []
@@ -4559,14 +4650,31 @@ def render_monitoring_page(
                                 st.rerun()
                 with ev_tab:
                     if events:
-                        st.dataframe([{"Data/Hora (Sistema)": _format_local_datetime(e["created_at"]), "Anterior": e["previous_status"] or "Inicial", "Novo estado": e["new_status"], "Resumo": e["summary"]} for e in events], width="stretch", hide_index=True)
+                        st.dataframe(
+                            [{"Data/Hora (Sistema)": _format_local_datetime(e["created_at"]),
+                              "Anterior": e["previous_status"] or "Inicial",
+                              "Novo estado": e["new_status"],
+                              "Itens que provocaram a mudança": e["summary"]} for e in events],
+                            width="stretch", hide_index=True,
+                        )
+                        change_rows = _state_change_rows(events)
+                        if change_rows:
+                            with st.expander(f"Itens específicos de cada mudança de estado ({len(change_rows)})", expanded=False):
+                                st.caption("Cada linha descreve o item da checagem que mudou de estado, o valor/resultado informado pelo agente e a ação sugerida.")
+                                st.dataframe(change_rows, width="stretch", hide_index=True)
                     else:
                         st.info("Ainda não há transições de estado registradas.")
 
-                non_ok_causes = _build_non_ok_cause_rows(detail_alerts, latest.get("collected_at"))
+                previous_alerts = _decode_alerts_json(samples[-2].get("alerts_json")) if len(samples) >= 2 else None
+                since_by_code = _state_since_map(samples)
+                non_ok_causes = _build_non_ok_cause_rows(
+                    detail_alerts, latest.get("collected_at"), previous_alerts, since_by_code
+                )
                 if non_ok_causes:
                     st.markdown("### Itens que alteraram o estado da máquina")
-                    st.caption("Causas registradas na última coleta, com o valor, estado ou resultado informado pelo agente.")
+                    st.caption("Cada linha é o item específico da checagem (partição, serviço, processo, plugin, regra SCA, pacote…) "
+                               "que está em WARN/CRIT, com o valor ou resultado informado pelo agente, desde quando e a ação sugerida. "
+                               "“Mudou nesta coleta” indica o item que provocou a mudança de estado.")
                     st.dataframe(non_ok_causes, width="stretch", hide_index=True)
 
             _live_machine_detail_panel()

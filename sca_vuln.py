@@ -518,7 +518,16 @@ def process_vuln_inventory(
                 "fingerprint": fingerprint,
                 "item_name": item_name,
             })
-            result["alerts"].append({"level": status, "code": f"sca_vuln_{status.lower()}:{label}", "message": summary})
+            result["alerts"].append({
+                "level": status,
+                "code": f"sca_vuln_{status.lower()}:{label}",
+                "message": summary,
+                "category": "Vulnerabilidade (pacotes/CVE)",
+                "item": f"{hit['package']} {hit.get('version') or ''} · {label}".strip(),
+                "detail": str(summary or "")[:400],
+                "suggestion": (f"Atualizar o pacote {hit['package']} para {hit['fixed']} ou versão posterior." if hit.get("fixed")
+                               else f"Avaliar a correção/mitigação disponível para {label} e atualizar o pacote {hit['package']}."),
+            })
         result["messages"][item_name] = summary
     crit_or_high = counts["critical"] + counts["high"]
     overall = "CRIT" if crit_or_high else ("WARN" if (counts["medium"] + counts["low"]) else "OK")
