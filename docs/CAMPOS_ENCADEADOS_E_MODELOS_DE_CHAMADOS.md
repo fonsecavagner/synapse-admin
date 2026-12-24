@@ -78,3 +78,7 @@ No chamado, escolher/carregar o modelo apenas preenche o editor. Quando existe u
 ## Envio da resposta e limpeza do editor
 
 Ao enviar, o sistema grava primeiro a **Tentativa de resposta por e-mail** no histórico (assunto e texto), envia pela conta SMTP escolhida e só então troca o evento para **Resposta por e-mail enviada** (ou **Falha no envio da resposta por e-mail**). O editor é limpo na atualização seguinte, antes de ser montado, para não gerar erro de widget; a confirmação continua visível acima do editor.
+
+## Manual passo a passo (com telas)
+
+Para criar os campos manualmente, sem usar a importação do modelo, siga o **Manual passo a passo: criação dos campos dos chamados** (`docs/manual/manual-criacao-campos-chamados.pdf`). Ele mostra, com 54 telas reais, como um administrador cria o campo raiz *Tipo de suporte*, depois os campos subordinados *Sistema ou serviço*, *Componente* e *Evento ou sintoma*, e em seguida as **Opções dos campos**, ligando cada opção à opção superior correta. Inclui também o campo independente *Impacto*, a edição de campo, a troca da opção superior de uma opção existente, a remoção de campos na ordem inversa e a classificação funcionando dentro do chamado. O **Apêndice A** traz a hierarquia completa do modelo recomendado.

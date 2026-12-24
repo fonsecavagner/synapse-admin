@@ -70,6 +70,9 @@ A exclusão de máquina exige `can_delete_machines` para operador ou perfil admi
 
 ## Chamados
 
+> Os campos encadeados de classificação (como criar à mão, com telas) estão no [Manual passo a passo: criação dos campos dos chamados](manual/manual-criacao-campos-chamados.pdf).
+
+
 ### Fila, filtros e novo chamado
 
 **Chamados** reúne chamados manuais e importados. A fila abre sempre na categoria **Em aberto**: Novo, Em triagem e Em andamento, sem Resolvido, Fechado, Cancelado ou arquivados. Operadores e visualizadores veem **Todos**, **Em aberto**, **Meus chamados**, **Na fila**, **Aguardando atendimento**, **Em andamento** e **Resolvidos**; as categorias **Fechados**, **Excluídos** e **Cancelados** aparecem somente para administradores. Para ver todo o histórico escolha **Todos**. **Aguardando atendimento** agrega Novo e Em triagem. Use **Buscar chamado**, **Categorias**, **Status**, **Prioridade** e **Responsável**. A busca considera título, descrição, cliente, empresa, máquina, solicitante e e-mail. A fila mostra 100 itens por página; **Excluídos** mostra registros arquivados, não uma fila ativa.
