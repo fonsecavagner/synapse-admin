@@ -208,6 +208,21 @@ def _detail_machine_label(item: dict[str, Any]) -> str:
     )
 
 
+def _render_snmp_target_expanders(st_module: Any, kind_entries: dict[str, dict[str, Any]], render_editor) -> None:
+    """Modo 'Dispositivos SNMP': um drop/down (expander) por alvo SNMP do cliente filtrado.
+
+    Cada alvo tem o próprio painel e a própria configuração; o administrador abre somente os que
+    quiser. As chaves dos widgets são únicas por coletor + alvo. ``snmp_editor_open_entry`` (pedido
+    de abertura por outro botão da tela) abre aquele alvo no próximo render.
+    """
+    open_entry = st_module.session_state.pop("snmp_editor_open_entry", None)
+    for entry_key, entry in kind_entries.items():
+        digest = hashlib.sha256(str(entry_key).encode("utf-8")).hexdigest()[:12]
+        with st_module.expander(entry["label"], expanded=(entry_key == open_entry),
+                                key=f"snmp_target_expander_{digest}"):
+            render_editor(entry)
+
+
 def _build_agent_editor_machine_entries(
     management_enriched: list[dict[str, Any]],
     snmp_rows: list[dict[str, Any]],
@@ -244,7 +259,7 @@ def _build_agent_editor_machine_entries(
         target_identity = str(snmp_row.get("id") or f"{target_name.casefold()}:{target_host.casefold()}")
         entries[f"snmp:{collector_id}:{target_identity}"] = {
             "kind": "snmp", "machine_id": collector_id, "snmp": snmp_row,
-            "label": f"{client_label} · {target_name} ({target_host}) · SNMP via {collector.get('machine_name')}",
+            "label": f"{client_label} · {target_name} ({target_host}) · SNMP via {collector.get('machine_name')} · {str(snmp_row.get('status') or 'UNKNOWN').upper()}",
         }
     return sorted(client_labels, key=str.casefold), entries
 
@@ -6109,7 +6124,11 @@ def render_monitoring_page(
                 # Evita "valor fora das opções" ao trocar o tipo ou o cliente.
                 st.session_state.pop("monitoring_agent_editor_machine_v2", None)
             with editor_sel_col:
-                if kind_entries:
+                if editor_kind == "snmp" and kind_entries:
+                    selected_editor_machine = None
+                    st.markdown("**Dispositivos SNMP monitorados**")
+                    st.caption(f"{len(kind_entries)} alvo(s) SNMP — abra abaixo o dispositivo que deseja configurar ou visualizar.")
+                elif kind_entries:
                     snmp_count = sum(1 for entry in editor_machine_entries.values() if entry["kind"] == "snmp")
                     selected_editor_machine_key = st.selectbox(
                         "Máquina monitorada (agente)" if editor_kind == "agent" else "Dispositivo SNMP monitorado",
@@ -6139,7 +6158,11 @@ def render_monitoring_page(
                     st, management_enriched=management_enriched, selected_client=selected_editor_client,
                     fernet=fernet, db_ctx=db_ctx, audit_event=audit_event, user=user,
                 )
-            if selected_editor_machine and selected_editor_machine.get("kind") == "snmp":
+
+            def _render_snmp_target_editor(selected_editor_machine: dict[str, Any] | None) -> None:
+                """Painel e configuração individual de um alvo SNMP (dentro do drop/down daquele alvo)."""
+                if not (selected_editor_machine and selected_editor_machine.get("kind") == "snmp"):
+                    return
                 selected_snmp_editor_row = selected_editor_machine["snmp"]
                 collector = collector_by_id.get(int(selected_snmp_editor_row.get("collector_machine_id") or 0), {})
                 st.markdown(
@@ -6458,6 +6481,10 @@ def render_monitoring_page(
                                 st.error(f"Não foi possível remover o alvo SNMP: {exc}")
                     else:
                         st.warning("O alvo foi removido da política ativa do coletor.")
+            if editor_kind == "snmp":
+                _render_snmp_target_expanders(st, kind_entries, _render_snmp_target_editor)
+            else:
+                _render_snmp_target_editor(selected_editor_machine)
             selected_agent_machine = (
                 int(selected_editor_machine["machine_id"])
                 if selected_editor_machine and selected_editor_machine.get("kind") == "agent"
@@ -6473,6 +6500,10 @@ def render_monitoring_page(
                         if "monitoring_agent_editor_kind_v3" in st.session_state:
                             st.session_state["monitoring_agent_editor_kind_v3"] = "snmp"
                         st.session_state["monitoring_agent_editor_machine_v2"] = entry_key
+                        # Reabre o drop/down daquele alvo no próximo render.
+                        digest = hashlib.sha256(entry_key.encode("utf-8")).hexdigest()[:12]
+                        st.session_state.pop(f"snmp_target_expander_{digest}", None)
+                        st.session_state["snmp_editor_open_entry"] = entry_key
                         return
 
             for item in management_enriched:
