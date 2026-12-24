@@ -109,6 +109,7 @@ type ServerPolicy struct {
 		RESTAPIChecks       []config.RESTAPICheckSpec `json:"rest_api_checks"`
 		SNMPTestRequest     *SNMPTestRequest          `json:"snmp_test_request"`
 		AgentUpdate         *AgentUpdate              `json:"agent_update"`
+		SCA                 *config.SCAPolicy         `json:"sca"`
 	} `json:"config"`
 }
 

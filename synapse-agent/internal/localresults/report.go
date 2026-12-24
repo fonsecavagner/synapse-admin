@@ -213,6 +213,27 @@ func buildItems(p collector.Payload) []Result {
 	if p.CollectorMetrics != nil {
 		items = append(items, Result{Type: "system", Name: "Coletor", Status: "INFO", Detail: fmt.Sprintf("checks=%d; duration=%d ms; goroutines=%d", p.CollectorMetrics.NumChecks, p.CollectorMetrics.DurationMs, p.CollectorMetrics.Goroutines)})
 	}
+	if p.SCA != nil {
+		ok, warn, crit, unk := 0, 0, 0, 0
+		for _, r := range p.SCA.Results {
+			switch r.Status {
+			case "OK":
+				ok++
+			case "WARN":
+				warn++
+			case "CRIT":
+				crit++
+			default:
+				unk++
+			}
+		}
+		items = append(items, Result{Type: "system", Name: "SCA (avaliação de segurança)", Status: "INFO",
+			Detail: fmt.Sprintf("perfil=%s; geral=%s; avaliado_em=%s; duração=%d ms; ok=%d; warn=%d; crit=%d; desconhecido=%d",
+				p.SCA.Profile, p.SCA.Overall, p.SCA.EvaluatedAt, p.SCA.DurationMs, ok, warn, crit, unk)})
+		for _, r := range p.SCA.Results {
+			items = append(items, Result{Type: "sca", Name: r.Name, Status: r.Status, Source: p.SCA.Profile, PluginID: r.ID, Detail: r.Summary})
+		}
+	}
 	return items
 }
 

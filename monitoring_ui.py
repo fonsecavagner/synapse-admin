@@ -13,6 +13,7 @@ import time
 import uuid
 import secrets
 from datetime import datetime, timedelta, timezone
+from collections.abc import Callable
 from typing import Any
 
 import plotly.graph_objects as go
@@ -28,6 +29,7 @@ from monitoring_helpers import format_uptime as _format_uptime, proc_mem_pct as 
 from client_scope import client_selector_options
 from monitoring_check_ui import render_rest_api_checks_ui
 from monitoring_discovery_ui import discovery_host_pairs, filter_discovered_entities, filter_unmonitored_entities
+from sca_ui import render_sca_admin_panel, render_sca_machine_panel
 from server_time import format_server_datetime, parse_timestamp, server_now
 from monitoring_notifications import (
     clear_pending_monitoring_notifications,
@@ -107,6 +109,8 @@ from telemetry import (
     open_telemetry_db,
     parse_mib_file,
     provision_agent_registration,
+    bulk_request_agent_updates,
+    plan_agent_update_targets,
     reissue_agent_enrollment,
     request_agent_update,
     resolve_critical_disk,
@@ -217,6 +221,123 @@ def _build_agent_editor_machine_entries(
             "label": f"{client_label} · {target_name} ({target_host}) · SNMP via {collector.get('machine_name')}",
         }
     return sorted(client_labels, key=str.casefold), entries
+
+
+_BULK_AGENT_UPDATE_FEEDBACK_KEY = "monitoring_bulk_agent_update_feedback"
+
+
+def _render_bulk_agent_update_controls(
+    st: Any,
+    *,
+    management_enriched: list[dict[str, Any]],
+    selected_client: str | None,
+    agent_release: dict[str, Any],
+    db_ctx: Callable[[], Any],
+    audit_event: Callable[..., Any],
+    user: dict[str, Any],
+) -> None:
+    """Admin-only bulk request: queues the published release for every eligible agent in scope."""
+    scope_label = selected_client or "todos os clientes"
+    release_version = str(agent_release.get("version") or "")
+    if not agent_release.get("available") or not release_version:
+        st.caption("Atualização em lote indisponível: nenhum release de agente publicado no servidor.")
+        return
+    scoped = [
+        machine for machine in management_enriched
+        if selected_client is None or str(machine.get("client_label") or "Cliente") == selected_client
+    ]
+    try:
+        plan = plan_agent_update_targets(
+            scoped, release_version,
+            lambda goos, arch: bool(find_agent_release_asset(goos, arch)),
+        )
+    except ValueError as exc:
+        st.warning(str(exc))
+        return
+    eligible = plan["eligible"]
+    skipped = plan["skipped"]
+
+    feedback = st.session_state.get(_BULK_AGENT_UPDATE_FEEDBACK_KEY)
+    if isinstance(feedback, dict) and feedback.get("scope") == scope_label:
+        requested_count = len(feedback.get("requested") or [])
+        failed_rows = list(feedback.get("failed") or [])
+        if requested_count:
+            st.success(
+                f"{requested_count} pedido(s) de atualização para {feedback.get('version')} registrados em "
+                f"{feedback.get('at')} · {scope_label}. Cada agente busca o binário autenticado no próximo contato, "
+                "preservando chaves e config.json."
+            )
+        if failed_rows:
+            st.warning(f"{len(failed_rows)} agente(s) não receberam o pedido.")
+        detail_rows = [
+            {"Máquina": row.get("machine_name"), "Resultado": "Pedido registrado", "Motivo": "—"}
+            for row in feedback.get("requested") or []
+        ] + [
+            {"Máquina": row.get("machine_name"), "Resultado": "Não enviado", "Motivo": row.get("reason") or "—"}
+            for row in failed_rows
+        ]
+        if detail_rows:
+            with st.expander(f"Detalhes da última atualização em lote ({len(detail_rows)} agente(s))", expanded=False):
+                st.dataframe(detail_rows, width="stretch", hide_index=True)
+
+    btn_col, chk_col = st.columns([1.15, 3.85], vertical_alignment="center")
+    confirm_label = (
+        f"Confirmo atualizar {len(eligible)} agente(s) de {scope_label} para a versão {release_version} no próximo contato"
+    )
+    confirm = chk_col.checkbox(
+        confirm_label,
+        key=f"monitoring_bulk_agent_update_confirm_{release_version}_{len(eligible)}",
+        disabled=not eligible,
+        help="Somente agentes ativos, conectados, com binário publicado para o SO/arquitetura e sem pedido pendente entram no lote.",
+    )
+    clicked = btn_col.button(
+        "Atualizar todos os agentes",
+        key="monitoring_bulk_agent_update_button",
+        type="primary",
+        disabled=not (eligible and confirm),
+        width="stretch",
+    )
+    summary = f"{len(eligible)} agente(s) elegível(is) agora"
+    if skipped:
+        summary += f" · {len(skipped)} fora do lote"
+    st.caption(summary + ".")
+    if skipped:
+        with st.expander(f"Agentes fora do lote ({len(skipped)})", expanded=False):
+            st.dataframe(
+                [{"Máquina": row["machine_name"], "Motivo": row["reason"]} for row in skipped],
+                width="stretch", hide_index=True,
+            )
+    if not clicked or not eligible:
+        return
+    try:
+        with db_ctx() as conn:
+            result = bulk_request_agent_updates(
+                conn, eligible, target_version=release_version,
+                actor_username=str(user.get("username") or "admin"),
+            )
+    except Exception:  # noqa: BLE001 - database/transport failures must not break the panel
+        logging.getLogger(__name__).exception("bulk_agent_update_failed scope=%s", scope_label)
+        st.error("Não foi possível registrar os pedidos de atualização em lote. Nenhum pedido parcial deve ser considerado; verifique o log do servidor.")
+        return
+    names = {int(row["machine_id"]): row["machine_name"] for row in eligible}
+    feedback = {
+        "scope": scope_label,
+        "version": release_version,
+        "at": format_server_datetime(server_now()),
+        "requested": [{"machine_name": names.get(int(r["machine_id"]), r["machine_id"])} for r in result["requested"]],
+        "failed": list(result["failed"]),
+    }
+    st.session_state[_BULK_AGENT_UPDATE_FEEDBACK_KEY] = feedback
+    try:
+        audit_event("REQUEST_AGENT_UPDATE_BULK", "monitoring", scope_label, {
+            "scope": scope_label,
+            "target_version": release_version,
+            "requested_machine_ids": [int(r["machine_id"]) for r in result["requested"]],
+            "failed": [{"machine_id": int(r["machine_id"]), "reason": str(r.get("reason") or "")[:200]} for r in result["failed"]],
+        })
+    except Exception:  # noqa: BLE001 - auditing must not undo a queued update
+        logging.getLogger(__name__).exception("bulk_agent_update_audit_failed scope=%s", scope_label)
+    st.rerun()
 
 
 def _build_notification_rule_item_options(
@@ -3796,6 +3917,13 @@ def render_monitoring_page(
                         )
                         st.rerun()
 
+            with st.expander("Avaliação de Segurança (SCA · CIS Nível 1) — esta máquina", expanded=False):
+                render_sca_machine_panel(
+                    st, db_ctx=db_ctx, db_path=db_path, machine_id=mid,
+                    can_edit=bool(can_edit_monitoring or is_admin_user),
+                    audit_event=audit_event, user=user,
+                )
+
             @st.fragment(run_every=det_refresh_delta)
             def _live_machine_detail_panel():
                 live_enriched, live_snmp = _load_enriched_monitoring_data(db_ctx, db_path, allowed_client_ids, get_fernet)
@@ -4304,6 +4432,11 @@ def render_monitoring_page(
 
             with db_ctx() as conn:
                 monitored_inventory = list_monitored_machines(conn, allowed_client_ids=allowed_client_ids)
+            render_sca_admin_panel(
+                st, db_ctx=db_ctx, db_path=db_path, get_fernet=get_fernet,
+                audit_event=audit_event, user=user, is_admin=bool(is_admin_user),
+                allowed_client_ids=allowed_client_ids,
+            )
             with st.expander("Exibir ou ocultar máquinas nos painéis de monitoração", expanded=False):
                 st.caption("Ocultar remove a máquina somente dos painéis e relatórios de monitoração. O cadastro, o tipo configurado (Agente/SNMP), o agente, as credenciais e a coleta continuam inalterados; alvos SNMP dependentes também permanecem coletando. Você pode reexibi-la aqui a qualquer momento.")
                 if not monitored_inventory:
@@ -5766,6 +5899,16 @@ def render_monitoring_page(
                 format_func=lambda client: client or "Todos os clientes",
                 key="monitoring_agent_editor_client",
             )
+            if is_admin_user and management_enriched:
+                _render_bulk_agent_update_controls(
+                    st,
+                    management_enriched=management_enriched,
+                    selected_client=selected_editor_client,
+                    agent_release=agent_release,
+                    db_ctx=db_ctx,
+                    audit_event=audit_event,
+                    user=user,
+                )
             _, editor_machine_entries = _build_agent_editor_machine_entries(
                 management_enriched, snmp_rows, selected_editor_client
             )

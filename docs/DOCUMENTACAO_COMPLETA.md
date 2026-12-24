@@ -223,6 +223,10 @@ Serviços e discos descobertos permitem seleção e limites individuais. A conta
 
 Checks de API REST executam HTTP local conforme a configuração do agente. Não representam acesso do servidor à rede do cliente. Não há menu de checks DNS/TCP/TLS/HTTP/SSH de alvo; referências técnicas de ferramentas de monitoração não alteram esse conjunto.
 
+## 10. Avaliação de Segurança (SCA · CIS Nível 1)
+
+O agente 1.3.0 executa, localmente e somente leitura, o catálogo CIS Nível 1 enviado pelo servidor (`sca/linux-cis-l1.json`, 52 regras; `sca/windows-cis-l1.json`, 16 regras). Os verificadores são embutidos no binário (`go:embed`), sem dependências extras além das ferramentas padrão do SO. Os resultados retornam no campo `sca` da telemetria cifrada e viram itens `SCA: <título>` em `monitoring_service_latest`, com transições, notificações e chamados automáticos. Tabelas: `telemetry.sca_runs`, `telemetry.sca_rule_results`, `telemetry.sca_observations`, `app.sca_overrides` e `app.sca_exceptions`. Configuração cifrada em `integration_settings.sca_settings` (desligada por padrão, 1 a 4 execuções por dia, aprendizado ligado). Código: `sca_catalog.py` (catálogo e validação), `security_sca.py` (política, ingestão, aprendizado, exceções), `sca_ui.py` (interface). Referência completa: [AVALIACAO_SEGURANCA_SCA.md](AVALIACAO_SEGURANCA_SCA.md).
+
 ## 10. Agentes Go: instalação e operação
 
 Consulte [INSTALACAO_AGENTES.md](INSTALACAO_AGENTES.md) para os binários e plataformas. Oferece Linux amd64/arm64, Windows amd64/arm64, FreeBSD amd64/arm64, OpenBSD amd64 e macOS amd64/arm64. Binário estático não requer Go/Java/.NET/Node no cliente; scripts podem exigir shell/PowerShell/Python conforme seu conteúdo.
@@ -274,7 +278,7 @@ Um coletor pareado pode consultar SNMP v1/v2c/v3. Credenciais por host/alvo são
 
 Janela de manutenção desativa envios, mantendo estados visíveis. Notificações de alerta têm regras por host/item/SNMP, IDs únicos de cinco dígitos, seleção de clientes/hosts/tags e escopos autorizados. **Imediato**, **quantidade (2–500)**, **tempo (5–3.600 s)** ou **ambos** agrupam; só a última notificação é mostrada, com primeira/última ocorrência e contagem. Apenas transições de estado geram nova notificação. Regras são editáveis, silenciáveis e excluíveis; dependências/flapping controlam supressão.
 
-Integração de chamados abre em WARN/CRIT permitido e fecha o correlacionado ao retorno OK, com regra global e regra de host/item habilitadas. **Solicitar atualização segura** requer agente conectado e release compatível; agente valida manifesto e integridade, substitui executável preservando chave/`config.json`. Cancelamento antes do contato é suportado. Revogar invalida chaves; revogar/renegociar gera nova identidade/token sem apagar histórico.
+Integração de chamados abre em WARN/CRIT permitido e fecha o correlacionado ao retorno OK, com regra global e regra de host/item habilitadas. **Solicitar atualização segura** requer agente conectado e release compatível; agente valida manifesto e integridade, substitui executável preservando chave/`config.json`. Cancelamento antes do contato é suportado. O administrador pode atualizar em lote pelo botão **Atualizar todos os agentes** (abaixo do filtro de cliente, com caixa de confirmação): o lote respeita cliente selecionado, status, versão, pedido pendente e binário por plataforma, mostra os agentes que ficaram de fora com o motivo e registra `REQUEST_AGENT_UPDATE_BULK` na auditoria; operadores com edição atualizam individualmente. Revogar invalida chaves; revogar/renegociar gera nova identidade/token sem apagar histórico.
 
 ## 11. Plugins e triagem antimalware
 

@@ -1,0 +1,321 @@
+{
+ "profile": "windows-cis-l1",
+ "os": "windows",
+ "version": 1,
+ "benchmark": "CIS Microsoft Windows Server / Windows 10 Enterprise Benchmark — Level 1 (Nível 1)",
+ "description": "Avaliação de configuração de segurança somente leitura do Windows, orientada pelo CIS Benchmark Nível 1.",
+ "rules": [
+  {
+   "id": "WIN-18.10.42.1",
+   "cis": "18.10.42",
+   "title": "Microsoft Defender: proteção em tempo real, comportamento e scripts",
+   "description": "Microsoft Defender: proteção em tempo real, comportamento e scripts",
+   "severity": "high",
+   "on_fail": "CRIT",
+   "learnable": false,
+   "kind": "win_defender",
+   "args": {
+    "keys": {
+     "DisableRealtimeMonitoring": [
+      "0"
+     ],
+     "DisableBehaviorMonitoring": [
+      "0"
+     ],
+     "DisableScriptScanning": [
+      "0"
+     ],
+     "PUAProtection": [
+      "1",
+      "2"
+     ]
+    }
+   },
+   "remediation": "Política/Intune: 'Turn off real-time protection' = Disabled; 'Allow behavior monitoring' = Enabled; PUA = Block"
+  },
+  {
+   "id": "WIN-18.10.1",
+   "cis": "18.10.1",
+   "title": "Defender ativo com assinaturas com até 7 dias",
+   "description": "Defender ativo com assinaturas com até 7 dias",
+   "severity": "high",
+   "on_fail": "WARN",
+   "learnable": false,
+   "kind": "win_defender",
+   "args": {
+    "keys": {
+     "SignatureAgeDays": [
+      "~0:7"
+     ]
+    }
+   },
+   "remediation": "Update-MpSignature; garantir atualização automática de definições"
+  },
+  {
+   "id": "WIN-9.1.1",
+   "cis": "9.1",
+   "title": "Firewall dos perfis Domínio, Particular e Público ativo",
+   "description": "Firewall dos perfis Domínio, Particular e Público ativo",
+   "severity": "high",
+   "on_fail": "WARN",
+   "learnable": false,
+   "kind": "win_firewall",
+   "args": {
+    "keys": {
+     "DomainProfile_EnableFirewall": [
+      "1"
+     ],
+     "StandardProfile_EnableFirewall": [
+      "1"
+     ],
+     "PublicProfile_EnableFirewall": [
+      "1"
+     ]
+    }
+   },
+   "remediation": "netsh advfirewall set allprofiles state on"
+  },
+  {
+   "id": "WIN-2.3.11",
+   "cis": "2.3.11",
+   "title": "SMBv1 desativado",
+   "description": "SMBv1 desativado",
+   "severity": "high",
+   "on_fail": "CRIT",
+   "learnable": false,
+   "kind": "win_smb1",
+   "args": {
+    "keys": {
+     "SMB1": [
+      "0"
+     ]
+    }
+   },
+   "remediation": "Disable-WindowsOptionalFeature -Online -FeatureName SMB1Protocol; Set-SmbServerConfiguration -EnableSMB1Protocol $false"
+  },
+  {
+   "id": "WIN-2.3.10",
+   "cis": "2.3.10",
+   "title": "Área de Trabalho Remota desativada quando não necessária",
+   "description": "Área de Trabalho Remota desativada quando não necessária",
+   "severity": "high",
+   "on_fail": "WARN",
+   "learnable": false,
+   "kind": "win_rdp",
+   "args": {
+    "keys": {
+     "fDenyTSConnections": [
+      "1"
+     ]
+    }
+   },
+   "remediation": "Se o RDP não for necessário: HKLM\\SYSTEM\\CurrentControlSet\\Control\\Terminal Server fDenyTSConnections=1. Se for necessário, cadastre exceção."
+  },
+  {
+   "id": "WIN-2.3.10.7",
+   "cis": "2.3.10.7",
+   "title": "RDP exige NLA (quando o RDP está habilitado)",
+   "description": "RDP exige NLA (quando o RDP está habilitado)",
+   "severity": "medium",
+   "on_fail": "WARN",
+   "learnable": false,
+   "kind": "win_rdp",
+   "args": {
+    "keys": {
+     "UserAuthentication": [
+      "1"
+     ]
+    }
+   },
+   "remediation": "RDP-Tcp UserAuthentication=1 (NLA) no Registro ou em Políticas do Sistema > Acesso remoto"
+  },
+  {
+   "id": "WIN-2.3.1",
+   "cis": "2.3.1",
+   "title": "Conta Guest desabilitada",
+   "description": "Conta Guest desabilitada",
+   "severity": "medium",
+   "on_fail": "WARN",
+   "learnable": false,
+   "kind": "win_guest",
+   "args": {
+    "keys": {}
+   },
+   "remediation": "net user Guest /active:no"
+  },
+  {
+   "id": "WIN-1.1.1",
+   "cis": "1.1.1",
+   "title": "Comprimento mínimo de senha de 14 caracteres",
+   "description": "Comprimento mínimo de senha de 14 caracteres",
+   "severity": "medium",
+   "on_fail": "WARN",
+   "learnable": false,
+   "kind": "win_password_policy",
+   "args": {
+    "keys": {
+     "MinimumPasswordLength": [
+      "~14:128"
+     ]
+    }
+   },
+   "remediation": "Políticas Locais > Política de Senha > Comprimento mínimo = 14"
+  },
+  {
+   "id": "WIN-1.2.1",
+   "cis": "1.2",
+   "title": "Bloqueio de conta (limite, duração e janela)",
+   "description": "Bloqueio de conta (limite, duração e janela)",
+   "severity": "medium",
+   "on_fail": "WARN",
+   "learnable": false,
+   "kind": "win_password_policy",
+   "args": {
+    "keys": {
+     "LockoutBadCount": [
+      "~1:5"
+     ],
+     "LockoutDuration": [
+      "~1:15"
+     ],
+     "LockoutObservationWindow": [
+      "~1:30"
+     ]
+    }
+   },
+   "remediation": "Políticas Locais > Política de Bloqueio: limite 5, duração 15 min, janela 15 min"
+  },
+  {
+   "id": "WIN-2.3.17",
+   "cis": "2.3.17",
+   "title": "Controle de Conta de Usuário (UAC) ativo com consentimento seguro",
+   "description": "Controle de Conta de Usuário (UAC) ativo com consentimento seguro",
+   "severity": "high",
+   "on_fail": "CRIT",
+   "learnable": false,
+   "kind": "win_uac",
+   "args": {
+    "keys": {
+     "EnableLUA": [
+      "1"
+     ],
+     "ConsentPromptBehaviorAdmin": [
+      "1",
+      "2"
+     ]
+    }
+   },
+   "remediation": "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System: EnableLUA=1"
+  },
+  {
+   "id": "WIN-18.10.20",
+   "cis": "18.10.20",
+   "title": "BitLocker ativo na unidade do sistema (C:)",
+   "description": "BitLocker ativo na unidade do sistema (C:)",
+   "severity": "medium",
+   "on_fail": "WARN",
+   "learnable": false,
+   "kind": "win_bitlocker",
+   "args": {
+    "keys": {}
+   },
+   "remediation": "Enable-BitLocker -MountPoint C: -EncryptionMethod XtsAes256 (requer TPM)"
+  },
+  {
+   "id": "WIN-2.3.0",
+   "cis": "2.3",
+   "title": "Sem contas locais extras com privilégio de administrador",
+   "description": "Sem contas locais extras com privilégio de administrador",
+   "severity": "medium",
+   "on_fail": "WARN",
+   "learnable": true,
+   "kind": "win_local_admins",
+   "args": {
+    "keys": {}
+   },
+   "remediation": "net localgroup Administradores <conta> /delete (ou manter via exceção/aprendizado se for intencional)"
+  },
+  {
+   "id": "WIN-2.3.2.1",
+   "cis": "2.3.2.1",
+   "title": "Sessões anônimas e SAM restritas",
+   "description": "Sessões anônimas e SAM restritas",
+   "severity": "medium",
+   "on_fail": "WARN",
+   "learnable": false,
+   "kind": "win_null_sessions",
+   "args": {
+    "keys": {
+     "RestrictAnonymous": [
+      "1"
+     ],
+     "RestrictAnonymousSAM": [
+      "1"
+     ]
+    }
+   },
+   "remediation": "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Lsa: RestrictAnonymous=1, RestrictAnonymousSAM=1"
+  },
+  {
+   "id": "WIN-2.3.2.5",
+   "cis": "2.3.2.5",
+   "title": "LLMNR desativado",
+   "description": "LLMNR desativado",
+   "severity": "medium",
+   "on_fail": "WARN",
+   "learnable": false,
+   "kind": "win_llmnr",
+   "args": {
+    "keys": {
+     "EnableMulticast": [
+      "0"
+     ]
+    }
+   },
+   "remediation": "GPO: Desativar LLMNR — HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\DNSClient EnableMulticast=0"
+  },
+  {
+   "id": "WIN-1.1.26",
+   "cis": "1.1.26",
+   "title": "Mensagem de aviso legal antes do logon",
+   "description": "Mensagem de aviso legal antes do logon",
+   "severity": "low",
+   "on_fail": "WARN",
+   "learnable": false,
+   "kind": "win_legal_notice",
+   "args": {
+    "keys": {
+     "LegalNoticeCaption": [
+      "required"
+     ],
+     "LegalNoticeText": [
+      "required"
+     ]
+    }
+   },
+   "remediation": "Políticas Locais > Opções de Segurança > Legenda/Texto da mensagem para usuários tentando fazer logon"
+  },
+  {
+   "id": "WIN-5.19",
+   "cis": "5.19",
+   "title": "Serviços inseguros desativados (Telnet, Registro Remoto)",
+   "description": "Serviços inseguros desativados (Telnet, Registro Remoto)",
+   "severity": "medium",
+   "on_fail": "WARN",
+   "learnable": false,
+   "kind": "win_dangerous_services",
+   "args": {
+    "keys": {
+     "TlntSvr": [
+      "Disabled"
+     ],
+     "RemoteRegistry": [
+      "Disabled",
+      "Manual"
+     ]
+    }
+   },
+   "remediation": "Set-Service TlntSvr -StartupType Disabled; Set-Service RemoteRegistry -StartupType Disabled"
+  }
+ ]
+}

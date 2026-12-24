@@ -3,6 +3,8 @@
 
 package collector
 
+import "synapse-agent/internal/config"
+
 // Payload is the complete telemetry snapshot serialized to JSON and encrypted before push.
 type Payload struct {
 	AgentVersion     string            `json:"agent_version"`
@@ -21,6 +23,9 @@ type Payload struct {
 	SNMPResults      []SNMPResult      `json:"snmp_results,omitempty"`
 	LocalPlugins     []PluginResult    `json:"local_plugins,omitempty"`
 	CollectorMetrics *CollectorMetrics `json:"collector_metrics,omitempty"`
+	// SCA: última execução do Security Configuration Assessment (campo próprio,
+	// fora do limite de plugins locais).
+	SCA *config.SCARun `json:"sca,omitempty"`
 }
 
 type CollectorMetrics struct {
