@@ -14,13 +14,22 @@ TICKET_QUEUE_CATEGORIES = (
     "Meus chamados",
     "Na fila",
     "Aguardando atendimento",
-    "Aguardando cliente",
     "Em andamento",
     "Resolvidos",
     "Fechados",
     "Excluídos",
     "Cancelados",
 )
+
+# Somente administradores veem estas categorias na lista de chamados.
+ADMIN_ONLY_TICKET_QUEUE_CATEGORIES = ("Fechados", "Excluídos", "Cancelados")
+
+
+def visible_ticket_queue_categories(is_admin_user: bool) -> tuple[str, ...]:
+    """Return the queue tabs available to the current role (order preserved)."""
+    if is_admin_user:
+        return TICKET_QUEUE_CATEGORIES
+    return tuple(category for category in TICKET_QUEUE_CATEGORIES if category not in ADMIN_ONLY_TICKET_QUEUE_CATEGORIES)
 
 # A fila de chamados abre sempre em "Em aberto" (sem Resolvido/Fechado/Cancelado/arquivados).
 DEFAULT_TICKET_QUEUE_CATEGORY = "Em aberto"
@@ -55,7 +64,6 @@ def ticket_queue_predicate(category: str, user_id: int | None = None) -> tuple[s
         "Meus chamados": (f"{active} AND t.assigned_to=%s", [int(user_id or 0)]),
         "Na fila": (f"{active} AND t.assigned_to IS NULL AND {open_statuses}", []),
         "Aguardando atendimento": (f"{active} AND t.status IN ('Novo','Em triagem')", []),
-        "Aguardando cliente": (f"{active} AND t.status='Aguardando cliente'", []),
         "Em andamento": (f"{active} AND t.status='Em andamento'", []),
         "Resolvidos": (f"{active} AND t.status='Resolvido'", []),
         "Fechados": (f"{active} AND t.status='Fechado'", []),

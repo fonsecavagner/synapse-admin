@@ -171,7 +171,7 @@ Acessos lista credenciais por máquina/cliente, com filtro e paginação. Cadast
 
 ### Chamados
 
-A fila agrega **Novo + Em triagem** em Aguardando atendimento, filtra por texto/status/prioridade/responsável e pagina 100. Estados: Novo, Em triagem, Em andamento, Aguardando cliente, Resolvido, Fechado, Cancelado. Prioridades: Baixa, Normal, Alta, Urgente. Os chamados arquivados são separados, não uma fila ativa.
+A fila agrega **Novo + Em triagem** em Aguardando atendimento, filtra por texto/status/prioridade/responsável e pagina 100. Estados: Novo, Em triagem, Em andamento, Resolvido, Fechado, Cancelado. Categorias Fechados, Excluídos e Cancelados só para administradores. Prioridades: Baixa, Normal, Alta, Urgente. Os chamados arquivados são separados, não uma fila ativa.
 
 Novo chamado registra cliente, máquina opcional, solicitante/e-mail, título, descrição, prioridade, responsável e campos personalizados. Triagem corrige associação com escopo; mesclagem referencia o destino. Atividade vinculada usa autorização específica. Anexos são armazenados fora do banco com limites **20 MiB/arquivo, 50 MiB/lote, 10 arquivos**.
 
