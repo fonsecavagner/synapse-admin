@@ -486,7 +486,7 @@ def render_vuln_tab(st, *, db_ctx, db_path, get_fernet, settings, user, audit_ev
         st.error(f"Não foi possível ler o inventário: {exc}")
         return
     if not runs:
-        st.info("Nenhum inventário recebido ainda (requer agente 1.4.0 ou superior com a verificação ativa).")
+        st.info("Nenhum inventário recebido ainda (requer agente 1.4.1 ou superior com a verificação ativa).")
         return
     st.dataframe([{
         "Máquina": names.get(mid, f"ID {mid}"), "Distribuição": f"{row.get('distro')} {''}".strip(),

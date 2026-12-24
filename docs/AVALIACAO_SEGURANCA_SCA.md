@@ -6,7 +6,7 @@ Copyright (C) 2026 Vagner Fonseca / Synapse Admin Project · Licenciado sob AGPL
 
 O SCA (Security Configuration Assessment) do Synapse Admin mede a saúde de segurança das máquinas gerenciadas pelo agente. O agente SynapseAgent executa no próprio host, de forma **somente leitura**, os catálogos de verificação selecionados pelo administrador. Cada verificação vira um **item monitorado** no módulo de Monitoração, com estado OK, WARN, CRIT ou UNKNOWN, e participa de todas as funções que já existem para itens: painéis, histórico, regras de notificação, Telegram, e-mail e abertura e fechamento automático de chamados.
 
-A partir da versão 1.4.0 o módulo cobre quatro frentes:
+A partir da versão 1.4.1 o módulo cobre quatro frentes:
 
 | Frente | O que faz |
 |---|---|
@@ -60,7 +60,7 @@ Na aba **Perfis de verificação** (`Monitoração › Agentes, Chaves e SNMP �
 
 Sem nenhum perfil selecionado, o comportamento é o histórico: o perfil CIS Nível 1 do sistema operacional, e os itens continuam com o nome antigo `SCA: <título>`. Com seleção explícita, os itens passam a ser `SCA [CIS L1 Linux]: <título>`, `SCA [STIG Ubuntu 22.04]: <título>` etc., o que evita colisão entre catálogos.
 
-O servidor calcula, para cada máquina, a lista de perfis aplicáveis (SO do agente + categoria da máquina), aplica os ajustes e exceções e envia **somente os perfis selecionados**. A política tem um hash; se o hash não mudou e o agente 1.4.0 confirma suporte a delta, o servidor responde `unchanged` e não reenvia as regras, economizando banda e CPU.
+O servidor calcula, para cada máquina, a lista de perfis aplicáveis (SO do agente + categoria da máquina), aplica os ajustes e exceções e envia **somente os perfis selecionados**. A política tem um hash; se o hash não mudou e o agente 1.4.1 confirma suporte a delta, o servidor responde `unchanged` e não reenvia as regras, economizando banda e CPU.
 
 ## Catálogo versionado, aprovação e changelog
 
@@ -113,7 +113,7 @@ A frequência pode ser mudada em `Mensal (recomendado)`, `Quinzenal`, `Semanal` 
 ## Como uma verificação é executada
 
 1. O servidor escolhe os perfis ativos aplicáveis ao sistema operacional do agente e à categoria da máquina, remove regras desativadas e aplica trocas de estado em falha para aquela máquina.
-2. Se a política não mudou desde a última telemetria, o servidor responde `unchanged` (agente 1.4.0) e o agente mantém a política atual.
+2. Se a política não mudou desde a última telemetria, o servidor responde `unchanged` (agente 1.4.1) e o agente mantém a política atual.
 3. O agente grava o perfil em um diretório de trabalho privado, executa o verificador embutido (`sh` ou `powershell.exe -ExecutionPolicy Bypass -NoProfile`) com um limite de 150 segundos e limite de 1 MiB de saída.
 4. Cada regra devolve PASS, FAIL ou UNKNOWN com um detalhe curto. Os valores observados (por exemplo, `22/tcp 0.0.0.0 (sshd)`) são enviados para itens aprendíveis.
 5. O resultado volta na telemetria seguinte, com duração, pontuação, lista de perfis executados e o hash da política aplicada.
@@ -142,6 +142,18 @@ Custo medido no catálogo Linux do CIS Nível 1 (52 regras, usuário sem privil�
 | 2 | 12 h | ~2 a 4 s | ~1 min | Servidores expostos à internet. |
 | 3 | 8 h | ~3 a 6 s | ~1,5 min | Ambientes com mudanças frequentes. |
 | 4 | 6 h | ~4 a 8 s | ~2 min | Servidores críticos (domínio, banco, web). |
+
+### Janela horária
+
+Na aba **Geral** o administrador pode restringir a coleta a um intervalo de horas, por exemplo **01:00 às 05:00**, para que o SCA (e o inventário de CVE) não rode no horário de pico. A janela usa o **horário local de cada máquina** (fuso do próprio host), de hora em hora (00:00 a 23:00). O fim é exclusivo: 01:00 às 05:00 cobre de 01:00 a 04:59. Um fim menor que o início atravessa a meia-noite (ex.: 22:00 às 06:00); início igual ao fim desliga a janela.
+
+| Situação do agente (1.4.1+) | Comportamento |
+|---|---|
+| Intervalo vencido dentro da janela | Executa na hora. |
+| Intervalo vencido fora da janela (ex.: política nova às 14:00) | Aguarda a próxima abertura da janela; nada se perde. |
+| Próxima execução cairia fora da janela | É movida para a abertura da janela, com atraso aleatório de até 60 min (ou o tamanho da janela, se menor) para espalhar as máquinas. |
+
+A janela só atrasa, nunca antecipa. Com 4 execuções por dia e uma janela de 4 h, a coleta efetiva passa a ser cerca de 1 por dia dentro da janela; uma janela de 6 h com 4 execuções mantém as 4. Alterar a janela não exige reenviar as regras: a política com hash `unchanged` já leva a janela. Agentes anteriores à 1.4.1 ignoram o campo e continuam no horário livre. O log do agente registra `coleta adiada para a janela horária` quando isso acontece.
 
 O limite de regras enviadas por máquina é 600 (cerca de 12 s no pior caso Linux). No servidor, cada execução processa um resultado por máquina em poucos milissegundos e guarda as 30 execuções mais recentes.
 
@@ -175,7 +187,7 @@ Cada item SCA e cada CVE é um item monitorado comum. Por isso, tudo o que já f
 
 | Tela | Conteúdo |
 |---|---|
-| Monitoração › Agentes, Chaves e SNMP › *Avaliação de Segurança (SCA · CIS, SSG, STIG e vulnerabilidades)* › **Geral** | Ativar/desativar, frequência (1 a 4 por dia, com custo estimado), aprendizado, execuções consecutivas, retenção da observação, sistemas avaliados, elevação do estado da máquina, notificação, validade do resultado e pontuação por máquina. |
+| Monitoração › Agentes, Chaves e SNMP › *Avaliação de Segurança (SCA · CIS, SSG, STIG e vulnerabilidades)* › | › **Geral** | Ativar/desativar, frequência (1 a 4 por dia, com custo estimado), **janela horária** (ex.: 01:00 às 05:00), aprendizado, execuções consecutivas, retenção da observação, sistemas avaliados, elevação do estado da máquina, notificação, validade do resultado e pontuação por máquina. |
 | › **Perfis de verificação** | Perfis ativos por SO, categorias de máquina por perfil, custo estimado, voltar ao padrão. |
 | › **Catálogos e atualizações** | Pendentes (com changelog, Aprovar/Rejeitar), tabela de perfis e versões, histórico com rollback, importar/exportar bundle, feed e fontes oficiais mensais, eventos. |
 | › **Conformidade (CIS Controls v8)** | Relatório por subcontrole, detalhe por máquina, CSV. |
@@ -224,7 +236,7 @@ Cada regra traz uma remediação curta, exibida no alerta e no detalhe. Ela não
 
 ## Procedimento recomendado de implantação
 
-1. Atualize os agentes para a versão **1.4.0** (perfis múltiplos, política com hash e inventário de CVE só existem nela).
+1. Atualize os agentes para a versão **1.4.1** (perfis múltiplos, política com hash e inventário de CVE só existem nela).
 2. Em **Geral**, marque "Ativar a avaliação SCA nos agentes", deixe 1 execução por dia e o aprendizado ligado.
 3. Em **Perfis de verificação**, confira que os agentes estão com o **Tipo** correto em Máquinas (Servidor, Desktop, Notebook…) e ative os perfis adicionais desejados para servidores e estações.
 4. Em **Vulnerabilidades (CVE)**, ative o inventário (comece com 1 execução por dia e 40 CVEs).
@@ -253,5 +265,6 @@ Cada regra traz uma remediação curta, exibida no alerta e no detalhe. Ela não
 | "Fonte oficial com versão nova" | Nova *release* do SSG/HK | Instalar novo pacote do Synapse e aprovar as versões pendentes. |
 | Feed falhou | URL inválida (não HTTPS, IP privado) ou offline | Verificar URL; o servidor tenta de novo no próximo ciclo mensal. |
 | Nenhum item `VULN …` | Inventário desativado, distribuição sem base OSV ou agente antigo | Ativar em **Vulnerabilidades (CVE)**, atualizar o agente. |
+| Coleta nunca acontece na hora esperada | Janela horária ativa e o intervalo vence fora dela | Esperado: a coleta ocorre na abertura da janela (`coleta adiada para a janela horária` no log). |
 | Alerta "Sem resultado SCA há mais de 36 h" | Agente sem SCA (antigo, recém-ativado ou falha no verificador) | Atualizar o agente; rodar `synapse-agent sca run` na máquina. |
 | Política não aplicada | O agente ainda não recebeu a nova telemetria | Aguardar o próximo ciclo (`synapse-agent status`). |

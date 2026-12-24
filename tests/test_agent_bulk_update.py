@@ -127,11 +127,11 @@ def test_bulk_request_queues_each_agent_and_keeps_failures_isolated():
 
 def test_bulk_button_sits_between_client_filter_and_machine_selector_for_admin_only():
     start = MONITORING_UI.index('st.markdown("#### Agentes configurados, SNMP e chaves assimétricas")')
-    end = MONITORING_UI.index('"Máquina monitorada (agente ou SNMP)"', start)
+    end = MONITORING_UI.index('editor_columns = st.columns(editor_cols', start)
     section = MONITORING_UI[start:end]
     filter_pos = section.index('key="monitoring_agent_editor_client"')
     call_pos = section.index("_render_bulk_agent_update_controls(")
-    assert filter_pos < call_pos < section.index("_build_agent_editor_machine_entries(", call_pos)
+    assert filter_pos < call_pos < section.index("editor_cols = ", call_pos)
     assert "if is_admin_user and management_enriched:" in section
 
     helper_start = MONITORING_UI.index("def _render_bulk_agent_update_controls(")

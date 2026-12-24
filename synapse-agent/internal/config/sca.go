@@ -36,6 +36,10 @@ type SCAPolicy struct {
 	Rules           []SCARule      `json:"rules"`
 	Unchanged       bool           `json:"unchanged,omitempty"` // servidor confirma que as regras já estão aplicadas
 	Vuln            *SCAVulnPolicy `json:"vuln,omitempty"`
+	// Janela horária (hora local do host, 0..23). Ausente = qualquer horário. Fim menor que
+	// o início atravessa a meia-noite. Ex.: 1 e 5 → coleta só entre 01:00 e 04:59.
+	WindowStart *int `json:"window_start,omitempty"`
+	WindowEnd   *int `json:"window_end,omitempty"`
 }
 
 // SCAVulnPolicy ativa o inventário de pacotes (vulnerabilidades conhecidas). O

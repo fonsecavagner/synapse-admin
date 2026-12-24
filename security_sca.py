@@ -84,6 +84,10 @@ SCA_SETTINGS_DEFAULTS: dict[str, Any] = {
     "vuln_enabled": False,         # inventário de pacotes + CVEs conhecidas (OSV)
     "vuln_runs_per_day": 1,        # 1..4
     "vuln_max_items": 40,          # CVEs exibidos/monitorados por máquina
+    # Janela horária (horário local de cada máquina): coleta SCA e CVE só dentro dela.
+    "window_enabled": False,
+    "window_start": 1,             # hora de início (0..23)
+    "window_end": 5,               # hora de fim, exclusiva (0..23); fim < início = atravessa a meia-noite
 }
 
 
@@ -149,7 +153,27 @@ def normalize_sca_settings(raw: Any) -> dict[str, Any]:
         "vuln_enabled": bool(source.get("vuln_enabled", False)),
         "vuln_runs_per_day": _bounded_int(source.get("vuln_runs_per_day"), 1, 4, 1),
         "vuln_max_items": _bounded_int(source.get("vuln_max_items"), 5, 200, defaults["vuln_max_items"]),
+        "window_enabled": bool(source.get("window_enabled", defaults["window_enabled"])),
+        "window_start": _bounded_int(source.get("window_start"), 0, 23, defaults["window_start"]),
+        "window_end": _bounded_int(source.get("window_end"), 0, 23, defaults["window_end"]),
     }
+
+
+def sca_window(cfg: dict[str, Any]) -> tuple[int, int] | None:
+    """Janela horária ativa (início, fim) ou None. Início == fim significa desligada."""
+    if not cfg.get("window_enabled"):
+        return None
+    start = _bounded_int(cfg.get("window_start"), 0, 23, 1)
+    end = _bounded_int(cfg.get("window_end"), 0, 23, 5)
+    return None if start == end else (start, end)
+
+
+def window_label(cfg: dict[str, Any]) -> str:
+    window = sca_window(cfg)
+    if not window:
+        return "qualquer horário"
+    start, end = window
+    return f"{start:02d}:00 às {end:02d}:00" + (" (atravessa a meia-noite)" if end < start else "")
 
 
 def sca_interval_seconds(runs_per_day: int) -> int:
@@ -450,6 +474,9 @@ def build_sca_policy(
         "rules": selected,
         "vuln": vuln,
     }
+    window = sca_window(cfg)
+    if window:
+        policy["window_start"], policy["window_end"] = window
     if agent_supports_delta and agent_policy_hash == rules_hash:
         policy["rules"] = []
         policy["unchanged"] = True
