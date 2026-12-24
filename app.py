@@ -35,7 +35,8 @@ from proposals import proposals_user_can_view, render_proposals_page, render_pub
 from licensing import render_source_offer
 from mfa import consume_recovery_code, encode_recovery_digests, generate_recovery_codes, generate_totp_secret, matching_totp_counter, otpauth_uri, verify_totp
 from ticket_email import fetch_recent_emails, format_ticket_reply_subject, match_client_domain, move_processed_emails, normalize_client_domains, persist_incoming_tickets, test_mailbox_connection, validate_email_classification_rule, validate_mailbox_settings
-from ticket_customization import ALLOWED_VARIABLES, interpolate_ticket_reply, validate_field_name, validate_option, validate_selected_options, validate_template
+from ticket_customization import ALLOWED_VARIABLES, DEFAULT_REPLY_TEMPLATES, interpolate_ticket_reply, validate_field_name, validate_option, validate_selected_options, validate_template
+from ticket_classification import classification_fields, classification_label, classification_levels, classification_options, descendant_ids, selected_path, validate_classification
 from ticket_attachments import MAX_ATTACHMENT_BYTES, MAX_SUBMISSION_BYTES, collect_orphaned_objects, persist_attachment, read_blob, remove_blob, validate_upload, validate_uploads
 from ticket_retention import RETENTION_PERIODS, count_expired_tickets, validate_retention_config
 from ticket_history import administrator_can_reopen_ticket, operator_can_triage, ticket_history_query, ticket_is_read_only
@@ -1979,6 +1980,172 @@ def store_incoming_ticket_messages(messages, mailbox_key):
         create_permission_alert("tickets", f"ticket-email-reply:{item['ticket_id']}:{timestamp}:{index}", "Nova movimentação em chamado", f"Chamado #{item['ticket_id']} recebeu uma resposta por e-mail.", "Chamados")
         send_ticket_telegram_notification(item["ticket_id"], "movement", "Nova resposta recebida por e-mail")
     return {"created": result["created"], "duplicates": result["duplicates"], "moved": int(result.get("moved", 0)), "empty_replies": int(result.get("empty_replies", 0))}
+
+
+CLASSIFICATION_RECENT_DAYS = 15
+CLASSIFICATION_SIMILAR_STATUSES = ("Resolvido", "Fechado")
+
+
+def load_ticket_classification(conn, ticket_id=None):
+    """Return (fields, options, saved selections) for the cascade classification editor."""
+    fields = classification_fields(conn.execute(
+        "SELECT id,name,parent_field_id,sort_order,enabled FROM ticket_custom_fields WHERE enabled=TRUE ORDER BY sort_order,id"
+    ).fetchall())
+    options = classification_options(conn.execute(
+        "SELECT id,field_id,label,value,parent_option_id,sort_order,enabled FROM ticket_custom_field_options ORDER BY sort_order,id"
+    ).fetchall())
+    saved: dict[int, int] = {}
+    if ticket_id is not None:
+        rows = conn.execute("SELECT field_id,option_id FROM ticket_custom_field_values WHERE ticket_id=%s AND option_id IS NOT NULL", (int(ticket_id),)).fetchall()
+        saved = {int(row["field_id"]): int(row["option_id"]) for row in rows}
+    return fields, options, saved
+
+
+def ticket_classification_summary(conn, ticket_id) -> str:
+    """Human readable chain (A › B › C) for a ticket, used in replies and reports."""
+    try:
+        fields, options, saved = load_ticket_classification(conn, ticket_id)
+    except Exception:
+        return ""
+    return classification_label(selected_path(fields, options, saved))
+
+
+def _classification_widget_key(ticket_id, field_id):
+    return f"ticket_class_{int(ticket_id)}_{int(field_id)}"
+
+
+def _classification_parent_changed(ticket_id, field_id, fields):
+    """Changing a level clears every dependent level below it (cascade reset)."""
+    for child_id in descendant_ids(fields, field_id):
+        st.session_state.pop(_classification_widget_key(ticket_id, child_id), None)
+
+
+def save_ticket_classification(ticket_id, fields, options, selected):
+    if not can_manage_tickets():
+        raise PermissionError("Você não tem permissão para classificar chamados.")
+    chain = validate_classification(fields, options, selected)
+    with db() as conn:
+        fresh = conn.execute("SELECT client_id,status,is_archived FROM tickets WHERE id=%s", (int(ticket_id),)).fetchone()
+        if not fresh or fresh["is_archived"] or not is_client_allowed(conn, current_user(), fresh["client_id"]):
+            raise PermissionError("O chamado não está disponível para esta conta.")
+        if ticket_is_read_only(fresh["status"]):
+            raise PermissionError("Chamados resolvidos/fechados são somente leitura; reabra antes de alterar a classificação.")
+        before_rows = conn.execute("SELECT field_id,option_id FROM ticket_custom_field_values WHERE ticket_id=%s AND option_id IS NOT NULL", (int(ticket_id),)).fetchall()
+        before = classification_label(selected_path(fields, options, {int(row["field_id"]): int(row["option_id"]) for row in before_rows}))
+        stamp = now()
+        actor_name = str(current_user()["username"])
+        names = {int(field["id"]): field["name"] for field in fields}
+        keep_ids = {item["field_id"] for item in chain}
+        if keep_ids:
+            conn.execute("DELETE FROM ticket_custom_field_values WHERE ticket_id=%s AND NOT (field_id = ANY(%s))", (int(ticket_id), sorted(keep_ids)))
+        else:
+            conn.execute("DELETE FROM ticket_custom_field_values WHERE ticket_id=%s", (int(ticket_id),))
+        for item in chain:
+            conn.execute(
+                """INSERT INTO ticket_custom_field_values(ticket_id,field_id,option_id,field_name_snapshot,option_label_snapshot,option_value_snapshot,recorded_at,recorded_by)
+                   VALUES(%s,%s,%s,%s,%s,%s,%s,%s)
+                   ON CONFLICT(ticket_id,field_id) DO UPDATE SET option_id=EXCLUDED.option_id,field_name_snapshot=EXCLUDED.field_name_snapshot,
+                       option_label_snapshot=EXCLUDED.option_label_snapshot,option_value_snapshot=EXCLUDED.option_value_snapshot,
+                       recorded_at=EXCLUDED.recorded_at,recorded_by=EXCLUDED.recorded_by""",
+                (int(ticket_id), item["field_id"], item["option_id"], names.get(item["field_id"], item["field_name"]), item["label"], item["value"], stamp, actor_name),
+            )
+        after = classification_label(chain) or "Sem classificação"
+        if after != (before or "Sem classificação"):
+            conn.execute("INSERT INTO ticket_history(ticket_id,event_type,old_value,new_value,actor,created_at,entry_kind) VALUES(%s,'Classificação',%s,%s,%s,%s,'system')",
+                         (int(ticket_id), before or "Sem classificação", after, actor_name, stamp))
+            conn.execute("UPDATE tickets SET updated_at=%s WHERE id=%s", (stamp, int(ticket_id)))
+            audit_event("CLASSIFY_TICKET", "ticket", int(ticket_id), {"levels": len(chain)}, connection=conn)
+    return chain
+
+
+def render_ticket_classification(ticket, can_edit):
+    """Classification block of the open ticket (dynamic cascade, like the reference screen)."""
+    ticket_id = int(ticket["id"])
+    try:
+        with db() as conn:
+            fields, options, saved = load_ticket_classification(conn, ticket_id)
+    except Exception:
+        return
+    if not fields:
+        return
+    current: dict[int, int | None] = {}
+    for field in fields:
+        key = _classification_widget_key(ticket_id, field["id"])
+        if key in st.session_state:
+            current[field["id"]] = st.session_state[key]
+        elif field["id"] in saved:
+            current[field["id"]] = saved[field["id"]]
+            st.session_state[key] = saved[field["id"]]
+    saved_label = classification_label(selected_path(fields, options, saved))
+    with st.expander(f"Classificação do chamado · {saved_label or 'sem classificação'}", expanded=not saved):
+        if not can_edit:
+            st.write(saved_label or "Sem classificação")
+            return
+        st.caption("Campos encadeados criados pelo administrador (Configurações → Campos encadeados e modelos de resposta). "
+                   "Cada nível aparece quando o nível anterior é escolhido; trocar um nível limpa automaticamente os níveis abaixo.")
+        levels = classification_levels(fields, options, current)
+        selections: dict[int, int | None] = {}
+        for depth, level in enumerate(levels):
+            for entry in level:
+                field_id = entry["id"]
+                option_ids = [None] + [int(opt["id"]) for opt in entry["options"]]
+                labels = {None: "— Selecione —"}
+                labels.update({int(opt["id"]): str(opt["label"]) for opt in entry["options"]})
+                default = st.session_state.get(_classification_widget_key(ticket_id, field_id))
+                if default not in option_ids:
+                    default = None
+                    st.session_state[_classification_widget_key(ticket_id, field_id)] = None
+                if depth == 0:
+                    target = st
+                    label, visibility = entry["name"], "visible"
+                else:
+                    indent = min(depth, 4) * 0.07
+                    arrow_col, target = st.columns([indent, 1 - indent], vertical_alignment="bottom")
+                    arrow_col.markdown(f"<div style='text-align:center;color:var(--syn-muted,#8b98a5);font-size:1.1rem;padding-bottom:0.55rem;' aria-hidden='true'>↳</div>", unsafe_allow_html=True)
+                    label, visibility = "↳", "collapsed"
+                selections[field_id] = target.selectbox(
+                    label, option_ids, index=option_ids.index(default), format_func=lambda value, labels=labels: labels.get(value, ""),
+                    key=_classification_widget_key(ticket_id, field_id), label_visibility=visibility,
+                    on_change=_classification_parent_changed, args=(ticket_id, field_id, fields),
+                )
+        path = selected_path(fields, options, selections)
+        if path:
+            st.caption("Classificação atual: **" + classification_label(path) + "**")
+            leaf = path[-1]
+            try:
+                with db() as conn:
+                    similar = conn.execute(
+                        f"""SELECT COUNT(*) FROM ticket_custom_field_values v JOIN tickets t ON t.id=v.ticket_id
+                            WHERE v.field_id=%s AND v.option_id=%s AND t.id<>%s AND t.status = ANY(%s)
+                            AND t.updated_at >= (CURRENT_TIMESTAMP - INTERVAL '{int(CLASSIFICATION_RECENT_DAYS)} days')""",
+                        (leaf["field_id"], leaf["option_id"], ticket_id, list(CLASSIFICATION_SIMILAR_STATUSES)),
+                    ).fetchone()[0]
+                if similar:
+                    st.info(f"Existem {int(similar)} chamados com a mesma classificação final ({leaf['label']}) resolvidos ou fechados nos últimos {CLASSIFICATION_RECENT_DAYS} dias. Verifique as soluções anteriores antes de tratar este chamado.")
+            except Exception:
+                pass
+        changed = {int(k): v for k, v in selections.items() if v is not None} != saved
+        save_col, clear_col, _info_col = st.columns([1, 1, 2])
+        if save_col.button("Salvar classificação", type="primary", key=f"ticket_class_save_{ticket_id}", disabled=not changed):
+            try:
+                save_ticket_classification(ticket_id, fields, options, selections)
+            except ValueError as exc:
+                st.error(str(exc))
+            except PermissionError as exc:
+                st.error(str(exc))
+            else:
+                st.success("Classificação salva e registrada no histórico.")
+                st.rerun(scope="fragment")
+        if clear_col.button("Limpar classificação", key=f"ticket_class_clear_{ticket_id}", disabled=not saved):
+            for field in fields:
+                st.session_state[_classification_widget_key(ticket_id, field["id"])] = None
+            try:
+                save_ticket_classification(ticket_id, fields, options, {})
+            except (ValueError, PermissionError) as exc:
+                st.error(str(exc))
+            else:
+                st.success("Classificação removida.")
+                st.rerun(scope="fragment")
 
 
 def create_manual_ticket(client_id, machine_id, requester_name, requester_email, subject, description, priority, assigned_to, custom_field_values=None):
@@ -4867,6 +5034,23 @@ def _render_main_page_content():
         st.divider()
         st.markdown("#### Modelos de resposta ao solicitante")
         st.caption("Variáveis permitidas: " + ", ".join(f"`[{key}]` ({label})" for key, label in ALLOWED_VARIABLES.items()) + ". Selecionar um modelo nunca envia e-mail; o envio exige ação explícita no chamado.")
+        default_col, default_info_col = st.columns([1, 2])
+        if default_col.button("Criar modelos padrão (Cancelado, Finalizado, Pendente, Transferido)", key="reply_template_seed_defaults"):
+            created_defaults = []
+            with db() as conn:
+                for item in DEFAULT_REPLY_TEMPLATES:
+                    existing = conn.execute("SELECT id FROM ticket_reply_templates WHERE name=%s", (item["name"],)).fetchone()
+                    if existing:
+                        template_id = int(existing["id"])
+                    else:
+                        template_id = int(conn.execute("INSERT INTO ticket_reply_templates(name,body,updated_by) VALUES(%s,%s,%s) RETURNING id", (item["name"], item["body"], current_user()["username"])).fetchone()["id"])
+                        created_defaults.append(item["name"])
+                    conn.execute("INSERT INTO ticket_reply_suggestion_rules(template_id,status,service_mode,cause,updated_by) VALUES(%s,%s,'','',%s) ON CONFLICT(template_id,status,service_mode,cause) DO UPDATE SET enabled=TRUE,updated_at=CURRENT_TIMESTAMP,updated_by=EXCLUDED.updated_by",
+                                 (template_id, item["status"], current_user()["username"]))
+            audit_event("SEED_DEFAULT_TICKET_REPLY_TEMPLATES", "ticket_reply_template", details={"created": created_defaults, "statuses": [item["status"] for item in DEFAULT_REPLY_TEMPLATES]})
+            st.success("Modelos padrão criados e ligados à sugestão pelo status." + ("" if created_defaults else " Os modelos já existiam e foram mantidos sem alteração."))
+            st.rerun(scope="fragment")
+        default_info_col.caption("Exemplo: o modelo Finalizado com Sucesso usa [cliente], [assunto] e #[chamado] e é sugerido quando o status escolhido no registro de atividade for Resolvido.")
         with st.form("ticket_reply_template_create"):
             new_template_name = st.text_input("Nome do modelo", max_chars=120, key="reply_template_new_name")
             new_template_body = st.text_area("Texto do modelo", max_chars=10000, height=180, key="reply_template_new_body", placeholder="Olá [solicitante], seu chamado #[chamado] ([assunto])...")
@@ -4903,6 +5087,14 @@ def _render_main_page_content():
                         st.error(str(exc))
                     except Exception:
                         st.error("Não foi possível salvar; verifique se o nome já está em uso.")
+                quick_col, quick_status_col, quick_btn_col = st.columns([1.2, 1, 1])
+                quick_status = quick_status_col.selectbox("Sugerir quando o status for", ["Novo", "Em triagem", "Em andamento", "Resolvido", "Fechado", "Cancelado"], key=f"reply_quick_status_{template['id']}")
+                if quick_btn_col.button("Usar como sugestão", key=f"reply_quick_btn_{template['id']}"):
+                    with db() as conn:
+                        conn.execute("INSERT INTO ticket_reply_suggestion_rules(template_id,status,service_mode,cause,updated_by) VALUES(%s,%s,'','',%s) ON CONFLICT(template_id,status,service_mode,cause) DO UPDATE SET enabled=TRUE,updated_at=CURRENT_TIMESTAMP,updated_by=EXCLUDED.updated_by", (int(template["id"]), quick_status, current_user()["username"]))
+                    audit_event("UPSERT_TICKET_REPLY_SUGGESTION_RULE", "ticket_reply_template", template["id"], {"status": quick_status, "service_mode": "", "cause": ""})
+                    st.success(f"{template['name']} será sugerido quando o status for {quick_status}.")
+                    st.rerun(scope="fragment")
                 with st.form(f"ticket_reply_template_delete_{template['id']}"):
                     confirm_template_delete = st.checkbox("Confirmo remover este modelo", key=f"reply_tdelete_confirm_{template['id']}")
                     delete_template = st.form_submit_button("Remover modelo")
@@ -6087,30 +6279,9 @@ def _render_main_page_content():
                 })
             table_frame = pd.DataFrame(table_records).drop(columns=["_ticket_id"])
             st.caption("Clique em uma linha para abrir o chamado.")
-            themed_ticket_frame = table_frame.style.set_properties(
-                **{
-                    "background-color": active_theme_colors["surface"],
-                    "color": active_theme_colors["text"],
-                    "border-color": active_theme_colors["border"],
-                }
-            ).set_table_styles([
-                {
-                    "selector": "th",
-                    "props": [
-                        ("background-color", active_theme_colors["surface"]),
-                        ("color", active_theme_colors["text"]),
-                        ("border-color", active_theme_colors["border"]),
-                    ],
-                },
-                {
-                    "selector": "td",
-                    "props": [
-                        ("background-color", active_theme_colors["surface"]),
-                        ("color", active_theme_colors["text"]),
-                        ("border-color", active_theme_colors["border"]),
-                    ],
-                },
-            ])
+            # The dataframe follows the app theme: a pandas Styler here only repainted the cells
+            # (light background) while the header kept the dark-theme text, making it unreadable.
+            themed_ticket_frame = table_frame
             table_event = st.dataframe(
                 themed_ticket_frame,
                 hide_index=True,
@@ -6231,6 +6402,7 @@ def _render_main_page_content():
                         st.caption("Campos adicionais: " + " · ".join(f"{row['field_name_snapshot']}: {row['option_label_snapshot']}" + (f" ({row['option_value_snapshot']})" if row["option_value_snapshot"] else "") for row in saved_custom_values))
                 except Exception:
                     pass
+                render_ticket_classification(ticket, can_edit=bool(not ticket_terminal_read_only and can_manage_tickets()))
                 if ticket["assignee_name"]:
                     st.caption(f"Responsável atual: {ticket['assignee_name']}")
                 ticket_file_rows = []
@@ -6278,7 +6450,12 @@ def _render_main_page_content():
                             marker = "Sugestão · " if template_id in suggested_ids else ""
                             marker += "★ " if template_id in favorite_ids else ""
                             reply_template_labels[f"{marker}{row['name']} · {template_id}"] = template_id
-                        template_label = st.selectbox("Modelo de resposta", list(reply_template_labels), key=f"ticket_reply_template_select_{ticket['id']}")
+                        template_options = list(reply_template_labels)
+                        template_key = f"ticket_reply_template_select_{ticket['id']}"
+                        suggested_first = next((label for label in template_options[1:] if label.startswith("Sugestão · ")), None)
+                        default_index = template_options.index(suggested_first) if suggested_first else 0
+                        template_label = st.selectbox("Modelo de resposta", template_options, index=default_index, key=template_key,
+                                                      help="Modelos com o marcador 'Sugestão' têm regra de sugestão compatível com o status, forma de atendimento e causa atuais. O administrador define as regras; o operador pode editar a mensagem antes de enviar.")
                         selected_template_id = reply_template_labels[template_label]
                         selected_template = next((row for row in available_reply_templates if selected_template_id is not None and int(row["id"]) == selected_template_id), None)
                         if selected_template:
@@ -6293,11 +6470,13 @@ def _render_main_page_content():
                         if st.button("Carregar modelo no editor", key=f"ticket_reply_load_{ticket['id']}"):
                             st.session_state[f"ticket_reply_body_{ticket['id']}"] = selected_template["body"] if selected_template else ""
                             st.rerun(scope="fragment")
-                        reply_body = st.text_area("Mensagem", key=f"ticket_reply_body_{ticket['id']}", max_chars=10000, height=180, help="Variáveis permitidas: [chamado], [assunto], [solicitante], [cliente], [maquina], [status], [prioridade], [resolucao].")
+                        reply_body = st.text_area("Mensagem", key=f"ticket_reply_body_{ticket['id']}", max_chars=10000, height=180, help="Variáveis permitidas: [chamado], [assunto], [solicitante], [email_solicitante], [cliente], [maquina], [status], [prioridade], [categoria], [resolucao]. Exemplo: \"Seu chamado com o Assunto: [assunto] e número: #[chamado] foi finalizado com sucesso.\"")
                         reply_client_name = ticket["client_company"] or ticket["client_name"] or ""
                         reply_machine_name = ticket["machine_name"] or ""
                         try:
-                            preview_reply = interpolate_ticket_reply(reply_body, ticket, reply_client_name, reply_machine_name)
+                            with db() as conn:
+                                reply_classification = ticket_classification_summary(conn, ticket["id"])
+                            preview_reply = interpolate_ticket_reply(reply_body, ticket, reply_client_name, reply_machine_name, reply_classification)
                             st.markdown("**Pré-visualização**")
                             st.code(preview_reply or "(mensagem vazia)", language=None)
                         except ValueError as exc:
