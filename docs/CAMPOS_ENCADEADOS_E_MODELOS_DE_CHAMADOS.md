@@ -74,3 +74,7 @@ Cada modelo pode receber outros padrões de sugestão (forma de atendimento e ca
 ## Envio e segurança
 
 No chamado, escolher/carregar o modelo apenas preenche o editor. Quando existe um modelo com regra compatível com o status atual, ele já vem pré-selecionado com o marcador **Sugestão ·**; o atendente pode editar e revisar o texto e a pré-visualização. A mensagem só é enviada ao solicitante ao pressionar **Enviar resposta ao solicitante**, com o bloqueio de edição do chamado adquirido. Respostas enviadas são adicionadas ao histórico e à auditoria.
+
+## Envio da resposta e limpeza do editor
+
+Ao enviar, o sistema grava primeiro a **Tentativa de resposta por e-mail** no histórico (assunto e texto), envia pela conta SMTP escolhida e só então troca o evento para **Resposta por e-mail enviada** (ou **Falha no envio da resposta por e-mail**). O editor é limpo na atualização seguinte, antes de ser montado, para não gerar erro de widget; a confirmação continua visível acima do editor.
