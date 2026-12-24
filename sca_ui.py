@@ -10,7 +10,7 @@ from typing import Any
 
 import security_sca as sca
 from sca_catalog import load_sca_profile, profile_for_os
-from server_time import format_server_datetime, server_now
+from server_time import format_server_datetime, parse_timestamp, server_now
 
 FREQUENCY_LABELS = {
     1: "1 vez por dia (padrão · menor custo)",
@@ -38,6 +38,12 @@ def _stamp_now() -> str:
 
 def _fmt(value: Any) -> str:
     return format_server_datetime(value) if value else "—"
+
+
+def _short_stamp(value: Any) -> str:
+    """Compact DD/MM HH:MM (server timezone) so the Streamlit metric is never truncated."""
+    parsed = parse_timestamp(value)
+    return parsed.astimezone().strftime("%d/%m %H:%M") if parsed else "—"
 
 
 def _actor(user: Any) -> str:
@@ -253,18 +259,18 @@ def _render_exceptions_admin(st, db_ctx, allowed_client_ids, audit_event, user) 
             width="stretch", hide_index=True,
         )
         options = {int(row["id"]): f"#{row['id']} · {row['Máquina']} · {row['rule_id']} · {row['Valor aceito']}" for row in exc_rows}
-        col_sel, col_act, col_btn = st.columns([3, 1.4, 1])
+        col_sel, col_act, _col_btn = st.columns([3, 1.4, 1], vertical_alignment="bottom")
         exc_id = col_sel.selectbox("Exceção", list(options), format_func=lambda i: options[int(i)], key="sca_exc_select")
         new_status = col_act.selectbox("Nova situação", ["active", "disabled", "obsolete"], index=1,
                                        format_func=lambda s: {"active": "Reativar", "disabled": "Desativar", "obsolete": "Marcar obsoleta"}[s],
                                        key="sca_exc_status")
-        col_btn.markdown("<div style='height:1.75rem'></div>", unsafe_allow_html=True)
-        if col_btn.button("Aplicar", key="sca_exc_apply", type="primary", width="stretch"):
+        col_del, _col_gap, col_apply = st.columns([3, 1.4, 1], vertical_alignment="bottom")
+        if col_apply.button("Aplicar", key="sca_exc_apply", type="primary", width="stretch"):
             set_sca_exception_status(db_ctx, int(exc_id), new_status, actor=_actor(user))
             _safe_audit(audit_event, "UPDATE_SCA_EXCEPTION", "sca_exceptions", int(exc_id), {"status": new_status})
             st.success("Exceção atualizada.")
             st.rerun()
-        if col_sel.button("Remover exceção selecionada", key="sca_exc_delete"):
+        if col_del.button("Remover exceção selecionada", key="sca_exc_delete"):
             delete_sca_exception(db_ctx, int(exc_id))
             _safe_audit(audit_event, "DELETE_SCA_EXCEPTION", "sca_exceptions", int(exc_id), {})
             st.success("Exceção removida.")
@@ -339,7 +345,10 @@ def _render_overrides_admin(st, db_ctx, allowed_client_ids, audit_event, user) -
 
 # --------------------------------------------------------------------------- painel da máquina
 
-def render_sca_machine_panel(st, *, db_ctx, db_path, machine_id: int, can_edit: bool, audit_event, user) -> None:
+def render_sca_machine_panel(
+    st, *, db_ctx, db_path, machine_id: int, can_edit: bool, audit_event, user,
+    sca_alerts: list[dict[str, Any]] | None = None,
+) -> None:
     """Painel dentro de 'Detalhes da Máquina': pontuação, falhas, reconhecimento e exceções."""
     from telemetry import open_telemetry_db
     try:
@@ -349,6 +358,60 @@ def render_sca_machine_panel(st, *, db_ctx, db_path, machine_id: int, can_edit: 
     except Exception as exc:  # noqa: BLE001
         st.warning(f"Não foi possível ler os resultados SCA desta máquina: {exc}")
         return
+    render_sca_machine_body(
+        st, overview=overview, observations=observations, machine_id=int(machine_id),
+        db_path=db_path, can_edit=can_edit, audit_event=audit_event, user=user,
+        sca_alerts=sca_alerts, db_ctx=db_ctx,
+    )
+
+
+def format_sca_summary(overview: dict[str, Any] | None) -> str:
+    """One-line caption for the collapsed SCA expander in 'Detalhes da Máquina'."""
+    overview = overview or {}
+    last = overview.get("last_run")
+    results = overview.get("results") or []
+    if not last and not results:
+        return "Nenhuma coleta SCA recebida ainda para esta máquina."
+    last = last or {}
+    crit = sum(1 for row in results if row.get("status") == "CRIT")
+    warn = sum(1 for row in results if row.get("status") == "WARN")
+    parts = [
+        f"Pontuação {int(last.get('score') or 0)}%",
+        f"geral {str(last.get('overall') or '—')}",
+        f"{int(last.get('pass_count') or 0)} OK / {int(last.get('fail_count') or 0)} falha(s)",
+    ]
+    if crit or warn:
+        parts.append(f"{crit} crítica(s), {warn} alerta(s)")
+    parts.append(f"última coleta {_fmt(last.get('evaluated_at'))}")
+    return " · ".join(parts)
+
+
+def sca_machine_summary(db_path: Any, machine_id: int) -> str:
+    """Read-only summary used as the expander caption; never raises."""
+    from telemetry import open_telemetry_db
+    try:
+        with open_telemetry_db(db_path) as tconn:
+            overview = sca.sca_machine_overview(tconn, int(machine_id))
+    except Exception:  # noqa: BLE001
+        return "Resultados indisponíveis no momento."
+    return format_sca_summary(overview)
+
+
+def render_sca_machine_body(
+    st,
+    *,
+    overview: dict[str, Any],
+    observations: list[dict[str, Any]],
+    machine_id: int,
+    db_path: Any,
+    can_edit: bool,
+    audit_event,
+    user,
+    sca_alerts: list[dict[str, Any]] | None = None,
+    db_ctx=None,
+) -> None:
+    """Body of the per-machine SCA panel (shared by 'Detalhes da Máquina' and the admin panel)."""
+    from telemetry import open_telemetry_db
     last = overview.get("last_run")
     results = overview.get("results") or []
     if not last and not results:
@@ -358,15 +421,25 @@ def render_sca_machine_panel(st, *, db_ctx, db_path, machine_id: int, can_edit: 
             "(é preciso o agente 1.3.0 ou superior)."
         )
         return
-    c1, c2, c3, c4, c5 = st.columns(5)
+    if sca_alerts:
+        crit_n = sum(1 for a in sca_alerts if str(a.get("level") or "").upper() == "CRIT")
+        with st.expander(
+            f"Mensagens de alerta da coleta SCA ({len(sca_alerts)} · {crit_n} crítica(s))", expanded=False,
+        ):
+            st.caption("Mensagens enviadas pelo agente na última telemetria. Itens reconhecidos ou com exceção não aparecem aqui.")
+            for alert in sca_alerts:
+                (st.error if str(alert.get("level") or "").upper() == "CRIT" else st.warning)(alert.get("message", ""))
+    c1, c2, c3, c4 = st.columns(4)
     c1.metric("Pontuação", f"{int(last.get('score') or 0)}%" if last else "—")
     c2.metric("Geral", str((last or {}).get("overall") or "—"))
     c3.metric("OK / Falhas", f"{int((last or {}).get('pass_count') or 0)} / {int((last or {}).get('fail_count') or 0)}")
     c4.metric("Duração", f"{int((last or {}).get('duration_ms') or 0) / 1000:.1f} s" if last else "—")
-    c5.metric("Avaliada em", _fmt((last or {}).get("evaluated_at")))
     if last and last.get("error"):
         st.warning(f"O agente reportou um erro na última execução: {last['error']}")
-    st.caption(f"Perfil: `{(last or {}).get('profile') or '—'}` · CIS Benchmark Nível 1 · somente leitura (o agente não altera configurações).")
+    st.caption(
+        f"Perfil: `{(last or {}).get('profile') or '—'}` · CIS Benchmark Nível 1 · somente leitura (o agente não altera configurações) · "
+        f"avaliada em {_short_stamp((last or {}).get('evaluated_at'))} (hora do servidor)."
+    )
     failures = [row for row in results if row.get("status") in ("WARN", "CRIT")]
     oks = [row for row in results if row.get("status") == "OK"]
     unknowns = [row for row in results if row.get("status") == "UNKNOWN"]
@@ -386,9 +459,8 @@ def render_sca_machine_panel(st, *, db_ctx, db_path, machine_id: int, can_edit: 
         st.dataframe(table, width="stretch", hide_index=True)
         if can_edit:
             options = {str(row.get("rule_id")): f"{row.get('status')} · {row.get('item_name')}" for row in failures}
-            col_sel, col_btn, col_exc = st.columns([3, 1.4, 1.4])
+            col_sel, col_btn, col_exc = st.columns([3, 1.4, 1.4], vertical_alignment="bottom")
             rid = col_sel.selectbox("Reconhecer falha avaliada (mantém OK até o detalhe mudar)", list(options), format_func=lambda r: options[r], key=f"sca_ack_select_{int(machine_id)}")
-            col_btn.markdown("<div style='height:1.75rem'></div>", unsafe_allow_html=True)
             if col_btn.button("Reconhecer", key=f"sca_ack_btn_{int(machine_id)}", type="primary", width="stretch"):
                 try:
                     with open_telemetry_db(db_path) as tconn:

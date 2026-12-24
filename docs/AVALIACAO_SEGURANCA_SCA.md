@@ -103,7 +103,7 @@ Cada item SCA é um item monitorado comum. Por isso, tudo o que já funciona par
 
 | Tela | Conteúdo |
 |---|---|
-| Monitoração › Detalhes da Máquina › *Avaliação de Segurança (SCA · CIS Nível 1) — esta máquina* | Pontuação, estado geral, contagem OK/falhas, duração e data da última execução; tabela de falhas com detalhe, valores observados e severidade; botões Reconhecer e Criar exceção manual; itens não avaliados; itens em conformidade; comportamento observado. |
+| Monitoração › Detalhes da Máquina › *Resultados da coleta SCA desta máquina · Avaliação de Segurança (CIS Nível 1)* (menu recolhível, 3º item da aba: **Cliente** → **Selecione a máquina** → **Resultados da coleta SCA** → restante; resumo na legenda; as caixas de alerta SCA que antes apareciam soltas no painel ficam no submenu *Mensagens de alerta da coleta SCA*) | Resumo (pontuação, geral, OK/falhas, críticas e alertas, última coleta), pontuação, estado geral, contagem OK/falhas e duração (a data da execução fica na linha do perfil, em hora do servidor); tabela de falhas com detalhe, valores observados e severidade; botões Reconhecer e Criar exceção manual; itens não avaliados; itens em conformidade; comportamento observado. |
 | Monitoração › Agentes, Chaves e SNMP › *Avaliação de Segurança (SCA · CIS Nível 1)* | Ativar/desativar, frequência (1 a 4 por dia, com custo estimado), aprendizado, execuções consecutivas, retenção da observação, sistemas avaliados, elevação do estado da máquina, notificação, pontuação por máquina, exceções e ajustes de regras por máquina. |
 | Visão Geral de Clientes e Dashboards Personalizados | Os itens SCA entram nas estatísticas de itens por estado como qualquer outro item. |
 | Itens monitorados da máquina | Cada regra aparece como `SCA: <título>` com o estado atual. |
@@ -158,7 +158,7 @@ Cada regra traz uma remediação curta, exibida no alerta e no detalhe do item, 
 2. Abra **Monitoração › Agentes, Chaves e SNMP › Avaliação de Segurança (SCA · CIS Nível 1)** e marque "Ativar a avaliação SCA nos agentes".
 3. Deixe 1 execução por dia e o aprendizado ligado no primeiro mês.
 4. Aguarde a primeira execução (até 24 h, ou use `synapse-agent sca run --save` para antecipar).
-5. Revise as falhas na aba Detalhes da Máquina, corrija o que for real e reconheça ou crie exceções para o que for legítimo.
+5. Revise as falhas no menu **Resultados da coleta SCA desta máquina** (aba Detalhes da Máquina, logo abaixo de Selecione a máquina), corrija o que for real e reconheça ou crie exceções para o que for legítimo.
 6. Depois de 3 a 4 execuções, as exceções aprendidas reduzem os alertas repetitivos.
 7. Configure a regra de notificação/chamados (por cliente ou tag) quando o ruído já estiver controlado.
 
