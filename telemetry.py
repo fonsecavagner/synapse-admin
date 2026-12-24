@@ -3476,9 +3476,12 @@ def ingest_encrypted_telemetry(
     sca_payload = payload.get("sca") if isinstance(payload.get("sca"), dict) else None
     sca_result: dict[str, Any] = {"states": {}, "alerts": [], "security_events": [], "overall": "OK"}
     sca_settings: dict[str, Any] = {}
+    sca_counts_for_host = True  # flag por host (app.sca_host_settings); lida junto das configurações SCA
     try:
         import security_sca as _sca
         sca_settings = _sca.load_sca_settings(main_conn, fernet)
+        # Por host: o administrador pode manter o SCA monitorado sem ele contar na saúde do host.
+        sca_counts_for_host = not _sca.host_excludes_sca_overall(main_conn, machine_id)
         if sca_payload is not None:
             sca_result = _sca.process_sca_run(
                 telemetry_conn, machine_id, client_id, sca_payload, received_at,
@@ -3487,7 +3490,7 @@ def ingest_encrypted_telemetry(
             if sca_result.get("states"):
                 service_states.update(sca_result["states"])
                 alerts.extend(sca_result["alerts"])
-                if sca_settings.get("elevate_overall"):
+                if sca_settings.get("elevate_overall") and sca_counts_for_host:
                     overall_status = _sca.worst_status(overall_status, str(sca_result.get("overall") or "OK"))
         elif current_is_newer and sca_settings.get("enabled"):
             # Sem resultado SCA nesta telemetria: mantém os itens SCA já avaliados.
@@ -3498,7 +3501,7 @@ def ingest_encrypted_telemetry(
                 service_states.update(restored)
             if stale_warning and sca_settings.get("enabled") and sca_settings.get("notify"):
                 alerts.append({"level": "WARN", "code": "sca_stale", "message": stale_warning})
-                if sca_settings.get("elevate_overall"):
+                if sca_settings.get("elevate_overall") and sca_counts_for_host:
                     overall_status = _sca.worst_status(overall_status, "WARN")
         elif current_is_newer:
             # SCA desligado: remove os itens SCA desta máquina também sem payload.
@@ -3521,7 +3524,7 @@ def ingest_encrypted_telemetry(
             if vuln_result.get("states"):
                 service_states.update(vuln_result["states"])
                 alerts.extend(vuln_result["alerts"])
-                if sca_settings.get("elevate_overall"):
+                if sca_settings.get("elevate_overall") and sca_counts_for_host:
                     overall_status = _sca_mod.worst_status(overall_status, str(vuln_result.get("overall") or "OK"))
         elif current_is_newer and sca_settings.get("vuln_enabled"):
             restored = _vuln.vuln_previous_states(telemetry_conn, machine_id, now=received_at)
@@ -4036,6 +4039,54 @@ def prune_old_telemetry(
         "DELETE FROM monitoring_notification_queue WHERE status IN ('sent','skipped') AND created_at < %s", (cutoff,)
     ).rowcount
     return deleted
+
+
+def recompute_latest_overall_status(telemetry_conn: Any, reg: dict[str, Any], *, now: str | None = None) -> tuple[str, str]:
+    """Recalcula o estado geral armazenado sem SCA/CVE (ao marcar 'Não considerar resultados SCA').
+
+    Usa o último payload recebido e as regras/thresholds da máquina; grava ``telemetry_latest`` e um
+    evento em ``telemetry_events`` quando o estado muda. Nunca levanta. Retorna (anterior, novo).
+    """
+    try:
+        machine_id = int(reg["machine_id"])
+        row = telemetry_conn.execute(
+            "SELECT overall_status, payload_json FROM telemetry_latest WHERE machine_id=%s", (machine_id,)
+        ).fetchone()
+        if not row:
+            return ("", "")
+        previous = str(row["overall_status"] or "")
+        payload = json.loads(row["payload_json"] or "{}")
+        if not isinstance(payload, dict):
+            return (previous, previous)
+        payload = {key: value for key, value in payload.items() if key not in ("sca", "vuln")}
+        overall, alerts, _summary = evaluate_telemetry_health(
+            payload,
+            normalize_thresholds(reg.get("thresholds_json")),
+            json.loads(reg.get("monitored_services_json") or "[]"),
+            json.loads(reg.get("monitored_processes_json") or "[]"),
+            monitoring_rules=normalize_monitoring_rules(reg.get("monitoring_rules_json") or "{}"),
+        )
+    except Exception:  # noqa: BLE001 - recálculo opcional, nunca impede o salvamento
+        logging.getLogger("synapse_telemetry").exception("recompute_overall_failed")
+        return ("", "")
+    if overall == previous:
+        return (previous, overall)
+    stamp = now or datetime.now(timezone.utc).isoformat()
+    try:
+        telemetry_conn.execute(
+            "UPDATE telemetry_latest SET overall_status=%s, alerts_json=%s WHERE machine_id=%s",
+            (overall, json.dumps(alerts, separators=(",", ":")), machine_id),
+        )
+        telemetry_conn.execute(
+            "INSERT INTO telemetry_events(machine_id, client_id, previous_status, new_status, summary, created_at) VALUES(%s,%s,%s,%s,%s,%s)",
+            (machine_id, int(reg.get("client_id") or 0), previous, overall,
+             ("Resultados SCA deixaram de contar na saúde deste host. "
+              + ("; ".join(str(a.get("message") or "") for a in alerts[:3]) or "Todos os indicadores dentro dos limites."))[:500],
+             stamp),
+        )
+    except Exception:  # noqa: BLE001
+        logging.getLogger("synapse_telemetry").exception("recompute_overall_write_failed")
+    return (previous, overall)
 
 
 def effective_machine_status(

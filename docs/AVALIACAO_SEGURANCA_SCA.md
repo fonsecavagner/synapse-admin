@@ -173,6 +173,15 @@ Limites: Linux (Ubuntu, Debian, RHEL, Rocky, AlmaLinux, CentOS 9, Alpine, Wolfi)
 
 Na tabela **Itens fora dos perfis avaliados** (WARN/CRIT) a coluna **Recomendação da solução** traz, para cada regra, o comando ou ajuste de configuração cadastrado no catálogo (`remediation` da regra) seguido da referência do benchmark (ex.: `chmod 400 /boot/grub/grub.cfg && chown root:root /boot/grub/grub.cfg (CIS 1.4.1)`). A mesma coluna aparece em **Itens não avaliados** (com o ajuste da regra correspondente). O texto vem do perfil ativo no banco (`app.sca_catalog_profiles`) ou, na ausência, do perfil embutido, sem consulta por regra (um único carregamento em cache por renderização). Os itens em conformidade não exibem recomendação.
 
+### Saúde do host e resultados SCA
+
+Por padrão, itens SCA/CVE fora do perfil (WARN/CRIT) elevam o estado geral da máquina. Há dois níveis de controle:
+
+1. **Global** — *Avaliação de Segurança (SCA)* › aba Geral › **Falhas elevam o estado da máquina**.
+2. **Por host** — *Monitoração › Agentes, Chaves e SNMP* › escolher cliente e agente › **Habilitar ou desabilitar itens** › **Não considerar resultados SCA na saúde do host** › **Salvar política e regras de monitoramento** (somente administrador).
+
+Com a caixa marcada a Avaliação de Segurança **continua** rodando e monitorando aquele host: os itens `SCA [...]`/`VULN` continuam na lista de itens monitorados (com threshold, reconhecimento e exceções), alertas, notificações e chamados automáticos continuam iguais; somente o **estado geral do host** (OK/WARN/CRIT) nos painéis, relatórios, visão geral de clientes e histórico passa a ignorar os resultados SCA/CVE (o estado volta a ser o dos itens operacionais: CPU, RAM, discos, rede, TCP, serviços, processos, plugins e API REST). Ao marcar, o estado atual do host é recalculado na hora a partir da última telemetria recebida (com evento no histórico); ao desmarcar, a nova regra vale a partir do próximo resultado SCA. Armazenamento: `app.sca_host_settings` (`exclude_overall`), auditoria `UPDATE_SCA_HOST_HEALTH_FLAG`.
+
 ## Conformidade CIS Controls v8
 
 A aba **Conformidade (CIS Controls v8)** cruza a última coleta de cada máquina com os **18 controles** do CIS Controls v8. Cada regra declara seus subcontroles (`controls` no catálogo, ex.: `LNX-5.1.6 → 4.2, 5.4`); regras de catálogos importados sem essa informação usam uma referência aproximada por tema. O relatório mostra, por subcontrole, o número de máquinas, OK, alerta, crítico, não avaliado e o percentual de conformidade, com detalhamento por máquina × controle e exportação CSV. Filtra por cliente conforme o escopo do usuário.
