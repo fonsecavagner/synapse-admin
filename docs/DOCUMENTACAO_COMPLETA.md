@@ -225,7 +225,74 @@ Checks de API REST executam HTTP local conforme a configuração do agente. Não
 
 ## 10. Avaliação de Segurança (SCA · CIS, SSG, STIG, HardeningKitty e vulnerabilidades)
 
-O agente 1.4.1 executa, localmente e somente leitura, os catálogos selecionados pelo administrador. Catálogos do pacote em `sca/*.json`: `linux-cis-l1` (52 regras) e `windows-cis-l1` (16 regras) do CIS Benchmark Nível 1, com subcontroles do CIS Controls v8; `ssg-<ubuntu2204|ubuntu2404|debian12|rhel9>-cis-l1/l2` e `ssg-<ubuntu2204|rhel9>-stig` convertidos do SCAP Security Guide (ComplianceAsCode); `hardeningkitty-disa-stig` e `hardeningkitty-ms-baseline` (Windows 10/11/Server). Os verificadores são embutidos no binário (`go:embed`). A política envia somente os perfis ativos aplicáveis ao SO do agente e à categoria da máquina (desktop, servidor, notebook, firewall, roteador, NAS, VM, outro), com hash: se nada mudou o servidor responde `unchanged` (agente 1.4.1). Os resultados retornam no campo `sca` da telemetria cifrada e viram itens `SCA [perfil]: <título>` (ou `SCA: <título>` no modo legado CIS Nível 1) em `monitoring_service_latest`, com transições, notificações e chamados automáticos. A coleta pode ser restrita a uma janela horária (ex.: 01:00 às 05:00, hora local de cada host, `window_start`/`window_end` na política SCA; agente 1.4.1+). O inventário de pacotes (`dpkg`, `rpm`, `apk`, somente leitura) é consultado no servidor na base OSV e vira itens `VULN [CVE] pacote`. Tabelas: `telemetry.sca_runs`, `telemetry.sca_rule_results`, `telemetry.sca_observations`, `app.sca_overrides`, `app.sca_exceptions`, `app.sca_catalog_profiles`, `app.sca_catalog_events`, `app.vuln_osv_cache`, `app.vuln_osv_details`. Configuração cifrada em `integration_settings.sca_settings` (desligada por padrão, 1 a 4 execuções por dia, aprendizado ligado, perfis por SO e categoria, CVE, feed mensal). Código: `sca_catalog.py`, `sca_catalog_store.py` (versões, aprovação, bundles HMAC, feed e consulta mensal às fontes oficiais), `sca_vuln.py` (OSV), `security_sca.py`, `sca_ui.py`, `sca_ui_catalog.py`. Referência completa: [AVALIACAO_SEGURANCA_SCA.md](AVALIACAO_SEGURANCA_SCA.md).
+O agente 1.4.2 executa, localmente e somente leitura, os catálogos selecionados pelo administrador. Catálogos do pacote em `sca/*.json`: `linux-cis-l1` (52 regras) e `windows-cis-l1` (16 regras) do CIS Benchmark Nível 1, com subcontroles do CIS Controls v8; `ssg-<ubuntu2204|ubuntu2404|debian12|rhel9>-cis-l1/l2` e `ssg-<ubuntu2204|rhel9>-stig` convertidos do SCAP Security Guide (ComplianceAsCode); `hardeningkitty-disa-stig` e `hardeningkitty-ms-baseline` (Windows 10/11/Server). Os verificadores são embutidos no binário (`go:embed`). A política envia somente os perfis ativos aplicáveis ao SO do agente e à categoria da máquina (desktop, servidor, notebook, firewall, roteador, NAS, VM, outro), com hash: se nada mudou o servidor responde `unchanged` (agente 1.4.1). Os resultados retornam no campo `sca` da telemetria cifrada e viram itens `SCA [perfil]: <título>` (ou `SCA: <título>` no modo legado CIS Nível 1) em `monitoring_service_latest`, com transições, notificações e chamados automáticos. A coleta pode ser restrita a uma janela horária (ex.: 01:00 às 05:00, hora local de cada host, `window_start`/`window_end` na política SCA; agente 1.4.1+). O inventário de pacotes (`dpkg`, `rpm`, `apk`, somente leitura) é consultado no servidor na base OSV e vira itens `VULN [CVE] pacote`. Tabelas: `telemetry.sca_runs`, `telemetry.sca_rule_results`, `telemetry.sca_observations`, `app.sca_overrides`, `app.sca_exceptions`, `app.sca_catalog_profiles`, `app.sca_catalog_events`, `app.vuln_osv_cache`, `app.vuln_osv_details`. Configuração cifrada em `integration_settings.sca_settings` (desligada por padrão, 1 a 4 execuções por dia, aprendizado ligado, perfis por SO e categoria, CVE, feed mensal). Código: `sca_catalog.py`, `sca_catalog_store.py` (versões, aprovação, bundles HMAC, feed e consulta mensal às fontes oficiais), `sca_vuln.py` (OSV), `security_sca.py`, `sca_ui.py`, `sca_ui_catalog.py`. Referência completa: [AVALIACAO_SEGURANCA_SCA.md](AVALIACAO_SEGURANCA_SCA.md).
+
+## 10.1 Blindagem do serviço do agente (Linux e Windows)
+
+O agente precisa de privilégio elevado para ler `/etc/shadow`, listar regras de firewall (`nft`/`iptables`), varrer arquivos SUID/SGID, executar scripts locais e atualizar o próprio binário. Para reduzir o impacto caso algum script, plugin ou falha do agente seja explorado, o serviço é instalado **blindado** em todos os caminhos de instalação (script interativo e `install-service` manual).
+
+#### Linux (systemd)
+
+`/etc/systemd/system/SynapseAgent.service` contém, além do `ExecStart` com o caminho real do binário e do `config.json`:
+
+| Diretiva | Efeito |
+|---|---|
+| `NoNewPrivileges=yes` | Processos e scripts não ganham privilégio extra (setuid/`sudo` interno falha). |
+| `CapabilityBoundingSet=...` | Só capacidades necessárias: leitura privilegiada, rede (SNMP, TCP/TLS/HTTP, ping, `nft list`), processos (`ps`/`ss -p`), SMART SATA/SCSI. Sem `CAP_SYS_ADMIN`, `CAP_SYS_MODULE`, `CAP_SYS_TIME`. |
+| `ProtectSystem=strict` + `ReadWritePaths=/etc/synapse-agent /usr/local/bin /var/log /var/tmp /run` | O resto do sistema de arquivos fica somente leitura; o agente só escreve onde precisa (config, spool, plugins, auto-atualização). |
+| `ProtectHome=read-only` | Diretórios de usuários não podem ser alterados. |
+| `PrivateTmp=yes` | `/tmp` privado do serviço. |
+| `ProtectKernelTunables/Modules/Logs`, `ProtectControlGroups`, `ProtectClock`, `ProtectHostname` | Kernel, módulos, `/proc/sys`, cgroups, relógio e hostname protegidos. |
+| `LockPersonality`, `RestrictRealtime`, `RestrictSUIDSGID` | Sem troca de personalidade, tempo real ou criação de arquivos SUID/SGID. |
+| `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK` | Só sockets usados pelo agente. |
+| `SystemCallFilter=@system-service` | Chamadas de sistema de serviço comum; as demais retornam `EPERM`. |
+
+Verificação no host:
+
+```bash
+sudo systemd-analyze security SynapseAgent.service   # exposição ~4.8 (OK)
+sudo systemctl cat SynapseAgent.service | grep -E 'ProtectSystem|CapabilityBoundingSet|NoNewPrivileges'
+```
+
+Ajustes pontuais sem editar o arquivo instalado (sobrevivem a atualizações do agente):
+
+```bash
+sudo systemctl edit SynapseAgent.service
+# Exemplo — script de cliente que precisa escrever em /opt:
+# [Service]
+# ReadWritePaths=/opt/meu-script
+# Exemplo — SMART de discos NVMe:
+# [Service]
+# CapabilityBoundingSet=... CAP_SYS_ADMIN
+```
+
+Efeitos conhecidos: plugins ou scripts que escrevem fora de `/etc/synapse-agent`, `/var/log`, `/tmp`, `/var/tmp` e `/run` falham (ponto de montagem somente leitura); SMART de NVMe pede `CAP_SYS_ADMIN` via drop-in; scripts com JIT (Node.js) funcionam, pois `MemoryDenyWriteExecute` não é usado; leitura de discos via SMART SATA/SCSI funciona (`CAP_SYS_RAWIO`).
+
+#### Windows (Serviço do Windows)
+
+`install_windows.ps1` protege as pastas antes de copiar o binário:
+
+```powershell
+icacls "C:\Program Files\SynapseAgent" /inheritance:r /grant:r "SYSTEM:(OI)(CI)F" "Administradores:(OI)(CI)F" "Usuários:(OI)(CI)RX"
+icacls "C:\ProgramData\SynapseAgent"     /inheritance:r /grant:r "SYSTEM:(OI)(CI)F" "Administradores:(OI)(CI)F" "Usuários:(OI)(CI)RX"
+```
+
+(Nomes dos grupos traduzidos automaticamente pelo SID em cada idioma do Windows.)
+
+Depois da instalação do serviço, o agente aplica (idempotente, também na atualização):
+
+- **DACL restrita do serviço**: somente `SYSTEM` e `Administradores` podem iniciar, parar, reconfigurar ou consultar o serviço; usuários interativos perdem até a leitura.
+- **Início automático atrasado** (`SERVICE_CONFIG_DELAYED_AUTO_START_INFO`), reduzindo a janela após o logon.
+- **Recuperação por falha**: reinício em 60 s, 2 min e 5 min, com contador reiniciado a cada 24 h (equivale a `sc failure SynapseAgent reset= 86400 actions= restart/60000/restart/120000/restart/300000`).
+
+O `config.json` continua protegido por DACL restrita aplicada pelo próprio agente (SYSTEM + Administradores).
+
+Verificação no host (PowerShell como Administrador):
+
+```powershell
+sc.exe sdshow SynapseAgent      # deve conter apenas (A;;...;;;SY) e (A;;...;;;BA)
+sc.exe qfailure SynapseAgent
+```
 
 ## 10. Agentes Go: instalação e operação
 

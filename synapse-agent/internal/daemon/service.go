@@ -33,11 +33,14 @@ type Program struct {
 	done   chan struct{}
 }
 
+// ServiceName is the native service identifier on Linux, Windows, macOS and BSD.
+const ServiceName = "SynapseAgent"
+
 // ServiceConfig builds the native OS service metadata.
 func ServiceConfig(configPath string) *service.Config {
 	args := []string{"run", "--config", configPath}
 	return &service.Config{
-		Name:        "SynapseAgent",
+		Name:        ServiceName,
 		DisplayName: "Synapse Admin Monitoring Agent",
 		Description: "Agente de monitoramento push criptografado do Synapse Admin (sistema, hardware, serviços e SNMP).",
 		Arguments:   args,

@@ -673,5 +673,11 @@ func cmdServiceControl(action string, args []string) error {
 		return fmt.Errorf("falha ao executar '%s' no serviço nativo: %w", action, err)
 	}
 	fmt.Printf("Serviço nativo SynapseAgent: ação '%s' executada com sucesso.\n", action)
+	if action == "install" {
+		if err := daemon.HardenInstalledService(*cfgPath); err != nil {
+			return fmt.Errorf("serviço instalado, mas a blindagem falhou: %w", err)
+		}
+		fmt.Println("Blindagem do serviço aplicada (Linux: unit systemd endurecido; Windows: DACL restrita, início atrasado e recuperação por falha).")
+	}
 	return nil
 }

@@ -14,10 +14,22 @@ if (-not (Test-Path $BinaryPath)) {
     throw "Binário não encontrado: $BinaryPath"
 }
 
+# Blindagem (fase 1): binário, configuração, spool e plugins só podem ser
+# alterados por SYSTEM/Administradores; usuários comuns ficam com leitura.
+function Protect-AgentDirectory([string]$Path) {
+    $system = (New-Object System.Security.Principal.SecurityIdentifier "S-1-5-18").Translate([System.Security.Principal.NTAccount]).Value
+    $admins = (New-Object System.Security.Principal.SecurityIdentifier "S-1-5-32-544").Translate([System.Security.Principal.NTAccount]).Value
+    $users  = (New-Object System.Security.Principal.SecurityIdentifier "S-1-5-32-545").Translate([System.Security.Principal.NTAccount]).Value
+    & icacls.exe $Path /inheritance:r /grant:r "${system}:(OI)(CI)F" "${admins}:(OI)(CI)F" "${users}:(OI)(CI)RX" | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Falha ao proteger as permissões de $Path." }
+}
+
 $InstallDir = Join-Path $env:ProgramFiles "SynapseAgent"
 $DataDir = Join-Path $env:ProgramData "SynapseAgent"
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
+Protect-AgentDirectory $InstallDir
+Protect-AgentDirectory $DataDir
 
 $TargetBin = Join-Path $InstallDir "synapse-agent.exe"
 $ConfigPath = Join-Path $DataDir "config.json"
@@ -54,6 +66,7 @@ if ((Test-Path $ConfigPath) -and (Test-Path $TargetBin)) {
     }
     Remove-Item -Force $BackupBin
     Write-Host "Agente atualizado sem novo pareamento; identidade, chaves e config.json foram preservados."
+    Write-Host "Blindagem: permissões de $InstallDir e $DataDir restritas a SYSTEM/Administradores."
     exit 0
 }
 
@@ -91,5 +104,7 @@ if ($CaCert) { $argsList += @("--ca-cert", $CaCert) }
 
 & $TargetBin @argsList
 & $TargetBin install-service --config $ConfigPath
+if ($LASTEXITCODE -ne 0) { throw "Falha ao instalar o serviço (veja a mensagem acima)." }
 & $TargetBin start-service --config $ConfigPath
 Write-Host "SynapseAgent instalado e iniciado como Serviço do Windows."
+Write-Host "Blindagem: permissões de $InstallDir e $DataDir restritas a SYSTEM/Administradores."

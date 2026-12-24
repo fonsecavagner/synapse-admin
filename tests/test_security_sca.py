@@ -340,3 +340,18 @@ def test_window_settings_and_policy():
     assert (clamped["window_start"], clamped["window_end"]) == (0, 23)
     assert "atravessa" in sca.window_label({"window_enabled": True, "window_start": 22, "window_end": 6})
     assert sca.window_label(off) == "qualquer horário"
+
+
+def test_window_controls_are_outside_settings_form():
+    """Regressão: dentro de st.form o toggle não libera os horários até salvar."""
+    from pathlib import Path
+
+    src = Path(__file__).resolve().parents[1].joinpath("sca_ui.py").read_text(encoding="utf-8")
+    general = src[src.index("def _render_general_tab"):]
+    before_form = general[: general.index("with st.form(")]
+    after_form = general[general.index("with st.form("): general.index("st.form_submit_button")]
+    assert 'key="sca_cfg_window_enabled"' in before_form
+    assert 'key="sca_cfg_window_start"' in before_form
+    assert 'key="sca_cfg_window_end"' in before_form
+    assert "sca_cfg_window_" not in after_form
+    assert '"window_enabled": bool(window_enabled)' in general
