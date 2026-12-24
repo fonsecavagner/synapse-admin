@@ -164,9 +164,14 @@ A aba **Vulnerabilidades (CVE)** ativa um inventário complementar, executado pe
 1. O agente lista os pacotes instalados, **somente leitura**: `dpkg-query` (Debian/Ubuntu), `rpm` (RHEL/Rocky/AlmaLinux/CentOS) ou `apk` (Alpine), incluindo o pacote de origem e a versão de origem (o que a distribuição realmente corrige). Máximo de 2.500 pacotes, saída limitada a 1 MiB.
 2. O servidor valida cada nome/versão (regex), detecta a distribuição (`/etc/os-release`) e consulta a **OSV** em lotes de 500 (`querybatch`). As respostas ficam em cache (`app.vuln_osv_cache`, 12 h) e os detalhes (CVSS v3.1 calculado segundo a especificação FIRST, severidade Ubuntu/Debian/Red Hat, versão corrigida) em `app.vuln_osv_details` (24 h). No máximo 25 detalhes novos por execução.
 3. Cada CVE vira o item `VULN [CVE-…] pacote` com estado `CRIT` (crítico/alto), `WARN` (médio/baixo) ou removido quando corrigido, mais o resumo `VULN: Vulnerabilidades conhecidas (CVE)`. Os itens seguem as mesmas regras de notificação, Telegram, e-mail e chamados do SCA, com eventos em **Segurança**.
-4. O painel da máquina (`Detalhes da Máquina`) mostra um submenu **Vulnerabilidades conhecidas (CVE) desta máquina** com contagens por severidade e a tabela (CVE, pacote, versão, CVSS, corrigido em).
+4. O painel da máquina (`Detalhes da Máquina`) mostra um submenu **Vulnerabilidades conhecidas (CVE) desta máquina** com contagens por severidade e a tabela (CVE, pacote, versão, CVSS, corrigido em, detalhe e **Recomendação da solução**: "Atualizar o pacote X para a versão corrigida ou superior" ou, sem correção publicada, aplicar a mitigação do fornecedor e restringir exposição).
 
 Limites: Linux (Ubuntu, Debian, RHEL, Rocky, AlmaLinux, CentOS 9, Alpine, Wolfi); Windows não é avaliado nesta versão. É um inventário **baseado em versão**: a OSV informa quais versões foram corrigidas em cada distribuição, então pacotes corrigidos com *backport* sem mudar a versão não são marcados. Nada é instalado ou atualizado na máquina. O número de CVEs monitoradas por máquina (padrão 40, até 200) evita poluir a monitoração em máquinas desatualizadas.
+
+
+### Recomendação da solução junto aos problemas
+
+Na tabela **Itens fora dos perfis avaliados** (WARN/CRIT) a coluna **Recomendação da solução** traz, para cada regra, o comando ou ajuste de configuração cadastrado no catálogo (`remediation` da regra) seguido da referência do benchmark (ex.: `chmod 400 /boot/grub/grub.cfg && chown root:root /boot/grub/grub.cfg (CIS 1.4.1)`). A mesma coluna aparece em **Itens não avaliados** (com o ajuste da regra correspondente). O texto vem do perfil ativo no banco (`app.sca_catalog_profiles`) ou, na ausência, do perfil embutido, sem consulta por regra (um único carregamento em cache por renderização). Os itens em conformidade não exibem recomendação.
 
 ## Conformidade CIS Controls v8
 
@@ -210,7 +215,7 @@ Para máquinas com muitos desvios, crie uma regra por item monitorado (ex.: esco
 | › **Conformidade (CIS Controls v8)** | Relatório por subcontrole, detalhe por máquina, CSV. |
 | › **Vulnerabilidades (CVE)** | Ativar, frequência, limite de CVEs por máquina, resumo por máquina e detalhe. |
 | › **Exceções e ajustes** | Exceções aprendidas e manuais (reativar, desativar, obsoleta, remover) e ajustes de regras por máquina (ativar/desativar, trocar CRIT/WARN) para todos os perfis ativos. |
-| Monitoração › Detalhes da Máquina › *Resultados da coleta SCA desta máquina* | Resumo na legenda; alertas; pontuação, geral, OK/falhas e duração; falhas com valores observados; Reconhecer e Criar exceção manual; itens não avaliados e em conformidade; comportamento observado; **Vulnerabilidades conhecidas (CVE)**. |
+| Monitoração › Detalhes da Máquina › *Resultados da coleta SCA desta máquina* | Resumo na legenda; alertas; pontuação, geral, OK/falhas e duração; falhas com valores observados e **Recomendação da solução** (comando/correção do benchmark + referência CIS); Reconhecer e Criar exceção manual; itens não avaliados (com recomendação) e em conformidade; comportamento observado; **Vulnerabilidades conhecidas (CVE)** com a coluna **Recomendação da solução** (versão corrigida ou mitigação do fornecedor). |
 | Visão Geral de Clientes e Dashboards Personalizados | Os itens SCA e VULN entram nas estatísticas de itens por estado. |
 | CLI no agente | `synapse-agent sca results`, `synapse-agent sca rules`, `synapse-agent sca run [--save]` e `synapse-agent checks results`. |
 
