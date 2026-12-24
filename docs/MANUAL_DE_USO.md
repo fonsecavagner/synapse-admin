@@ -230,6 +230,8 @@ Financeiro é **rascunho e acompanhamento manual**: não emite NFS-e automaticam
 
 O PDF usa empresa, título e logo configurados em **Minha empresa**, com data/hora do servidor e páginas. Logo PNG/JPEG é redimensionado e normalizado. **Relatórios de Monitoração** apresenta inventário, métricas e estados permitidos, com versão filtrada para contas de painéis.
 
+**Relatórios SCA de segurança** ficam no mesmo seletor **Tipo de relatório de monitoração** da aba **Relatórios de Monitoração**: *SCA — Avaliação de Segurança por Cliente (CIS)*, *SCA — Avaliação de Segurança de todas as máquinas* (com filtro de cliente opcional) e *SCA — Conformidade por controle CIS Controls v8*. O PDF traz o resumo por máquina da última avaliação (perfil, conformidade, OK, críticas, alertas, não avaliadas, estado geral, exceções ativas e se o resultado conta na saúde do host), as verificações com pendência ordenadas com críticas primeiro e a **Recomendação da solução** de cada regra, a conformidade por controle CIS v8 (todas as máquinas e detalhe por máquina) e o histórico das avaliações do período escolhido. O escopo respeita os clientes permitidos ao usuário.
+
 ## Minha empresa
 
 **Minha Empresa** mantém nome fantasia, razão social, CNPJ, inscrições, regime, descrição de serviço, contato, e-mail, telefone, WhatsApp, site, endereço e observações. Defina **Título de relatório** e envie **Logo** PNG/JPEG. Salve separadamente para persistir cadastro e identidade visual dos relatórios.

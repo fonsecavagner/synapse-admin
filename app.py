@@ -7896,6 +7896,7 @@ def _render_main_page_content():
                 report_logo_bytes=report_logo_bytes,
                 custom_report_title=custom_report_title,
                 key_prefix="reports_page_mon",
+                db_ctx=db,
             )
             st.stop()
         report_sections = []

@@ -1051,6 +1051,80 @@ def sca_machine_scores(tconn: Any, machine_ids: list[int] | None = None) -> dict
     return {int(row["machine_id"]): dict(row) for row in tconn.execute(sql, params).fetchall()}
 
 
+_SCA_REPORT_BATCH = 500
+
+
+def _sca_report_ids(machine_ids: Any) -> list[int]:
+    ids: set[int] = set()
+    for raw in machine_ids or []:
+        try:
+            ids.add(int(raw))
+        except (TypeError, ValueError):
+            continue
+    return sorted(ids)[:5000]
+
+
+def sca_report_bundle(
+    tconn: Any,
+    machine_ids: list[int],
+    *,
+    since_iso: str = "",
+    history_limit: int = 400,
+) -> dict[str, Any]:
+    """Dados para os relatórios SCA (PDF/CSV), consultados em lotes limitados.
+
+    Devolve ``latest`` (última avaliação por máquina), ``results`` (resultados atuais
+    por máquina), ``exceptions`` (exceções ativas por máquina) e ``history``
+    (avaliações do período, mais recentes primeiro, no máximo ``history_limit``).
+    """
+    ensure_sca_schema(tconn)
+    limit = max(1, min(int(history_limit or 1), 5000))
+    out: dict[str, Any] = {"latest": {}, "results": {}, "exceptions": {}, "history": []}
+    ids = _sca_report_ids(machine_ids)
+    if not ids:
+        return out
+    since = str(since_iso or "")
+    for start in range(0, len(ids), _SCA_REPORT_BATCH):
+        batch = ids[start:start + _SCA_REPORT_BATCH]
+        ph = ",".join("%s" for _ in batch)
+        for row in tconn.execute(
+            "SELECT DISTINCT ON (machine_id) machine_id, client_id, profile, evaluated_at, received_at, "
+            "duration_ms, pass_count, fail_count, unknown_count, score, overall, error FROM sca_runs "
+            f"WHERE machine_id IN ({ph}) ORDER BY machine_id, evaluated_at DESC, id DESC",
+            batch,
+        ):
+            out["latest"][int(row["machine_id"])] = dict(row)
+        for row in tconn.execute(
+            "SELECT machine_id, rule_id, item_name, status, raw_status, severity, summary, "
+            "acknowledged_by, acknowledged_at, updated_at FROM sca_rule_results "
+            f"WHERE machine_id IN ({ph}) ORDER BY machine_id, rule_id",
+            batch,
+        ):
+            out["results"].setdefault(int(row["machine_id"]), []).append(dict(row))
+        for row in tconn.execute(
+            "SELECT machine_id, COUNT(*) AS active_count FROM app.sca_exceptions "
+            f"WHERE status='active' AND machine_id IN ({ph}) GROUP BY machine_id",
+            batch,
+        ):
+            out["exceptions"][int(row["machine_id"])] = int(row["active_count"] or 0)
+        params: list[Any] = list(batch)
+        since_sql = ""
+        if since:
+            since_sql = " AND evaluated_at >= %s"
+            params.append(since)
+        params.append(limit)
+        for row in tconn.execute(
+            "SELECT machine_id, evaluated_at, profile, duration_ms, pass_count, fail_count, unknown_count, "
+            f"score, overall FROM sca_runs WHERE machine_id IN ({ph}){since_sql} "
+            "ORDER BY evaluated_at DESC, id DESC LIMIT %s",
+            params,
+        ):
+            out["history"].append(dict(row))
+    out["history"].sort(key=lambda r: (str(r.get("evaluated_at") or ""), int(r.get("machine_id") or 0)), reverse=True)
+    out["history"] = out["history"][:limit]
+    return out
+
+
 def sca_observation_rows(tconn: Any, machine_id: int) -> list[dict[str, Any]]:
     ensure_sca_schema(tconn)
     rows = tconn.execute(
