@@ -5019,7 +5019,7 @@ def _render_main_page_content():
 
         st.divider()
         st.subheader("Regras de classificação automática por cliente")
-        st.caption("As regras são avaliadas para cada mensagem que possa abrir novo chamado; todos os critérios da mesma regra precisam corresponder (E). Comparações são sem distinção entre maiúsculas/minúsculas. Há correspondência exata, trecho literal e regex restrita (até um quantificador; sem grupos/alternância, para reduzir risco de regex lenta). Regras conflitantes ou sem correspondência ficam para classificação manual; domínios cadastrados no cliente são usados apenas quando não há regra ativa. Assunto pode sugerir thread, mas associa automaticamente apenas com remetente igual, prefixo de resposta e uma única thread aberta; sugestões incertas ficam marcadas para revisão.")
+        st.caption("As regras são avaliadas para cada mensagem que possa abrir novo chamado. Com vários itens de comparação, a regra pode exigir todos eles (E) ou qualquer um deles (OU). Comparações são sem distinção entre maiúsculas/minúsculas. Há correspondência exata, trecho literal e regex restrita (até um quantificador; sem grupos/alternância, para reduzir risco de regex lenta). Regras conflitantes ou sem correspondência ficam para classificação manual; domínios cadastrados no cliente são usados apenas quando nenhuma regra corresponde. Assunto pode sugerir thread, mas associa automaticamente apenas com remetente igual, prefixo de resposta e uma única thread aberta; sugestões incertas ficam marcadas para revisão.")
         rule_config = load_integration_setting("ticket_email_classification_rules")
         classification_rules = rule_config.get("rules", [])
         if not isinstance(classification_rules, list):
@@ -5036,40 +5036,65 @@ def _render_main_page_content():
             "body_contains": "Corpo — contém parte",
             "body_regex": "Corpo — regex restrita",
         }
+        classification_match_mode_labels = {
+            "all": "Todos os itens (E)",
+            "any": "Qualquer item (OU)",
+        }
         if rule_client_options:
             with st.expander("Adicionar regra de classificação", expanded=not classification_rules):
                 if st.session_state.pop("_ticket_rule_new_clear", False):
                     for key in list(st.session_state):
-                        if key == "ticket_rule_new_count" or key.startswith("ticket_rule_new_"):
+                        if key.startswith("ticket_rule_new_"):
                             st.session_state.pop(key, None)
-                st.caption("Todos os critérios desta regra precisam corresponder (E). Você pode repetir tipos de critério com valores diferentes.")
-                if "ticket_rule_new_count" not in st.session_state:
-                    st.session_state["ticket_rule_new_count"] = 1
-                new_condition_count = st.selectbox("Quantidade de itens para comparação", range(1, 11), key="ticket_rule_new_count")
+                new_rule_notice = st.session_state.pop("_ticket_rule_new_notice", None)
+                if new_rule_notice:
+                    st.success(new_rule_notice)
+                # Cada criação/cancelamento incrementa a versão: as chaves mudam e todos os
+                # campos do formulário voltam aos valores padrão (mesmo reenviados pelo form).
+                new_rule_version = int(st.session_state.get("ticket_rule_new_version", 0) or 0)
+                new_prefix = f"ticket_rule_new_{new_rule_version}_"
+
+                def reset_new_rule_form():
+                    st.session_state["ticket_rule_new_version"] = new_rule_version + 1
+                    for key in [k for k in st.session_state if k.startswith("ticket_rule_new_") and not k.startswith(new_prefix)]:
+                        st.session_state.pop(key, None)
+
+                st.caption("Escolha se todos os itens de comparação precisam corresponder (E) ou se basta qualquer um (OU). Você pode repetir tipos de critério com valores diferentes.")
+                new_condition_count = st.selectbox("Quantidade de itens para comparação", range(1, 11), index=0, key=f"{new_prefix}count")
+                new_match_mode = "all"
+                if new_condition_count > 1:
+                    new_match_mode = st.selectbox(
+                        "Combinar os itens de comparação", list(classification_match_mode_labels),
+                        format_func=lambda item: classification_match_mode_labels[item], index=0,
+                        key=f"{new_prefix}mode",
+                        help="E: a regra só vale se todos os itens corresponderem. OU: a regra vale se pelo menos um item corresponder.",
+                    )
                 with st.form("ticket_email_classification_rule_new"):
-                    new_rule_name = st.text_input("Nome da regra", max_chars=100, placeholder="Ex.: Suporte do Cliente A", key="ticket_rule_new_name")
+                    new_rule_name = st.text_input("Nome da regra", max_chars=100, placeholder="Ex.: Suporte do Cliente A", key=f"{new_prefix}name")
                     new_conditions = []
                     for condition_index in range(new_condition_count):
                         st.markdown(f"**Item de comparação {condition_index + 1}**")
                         type_col, value_col = st.columns([1, 2])
-                        condition_type = type_col.selectbox("Critério", list(rule_type_labels), format_func=lambda item: rule_type_labels[item], key=f"ticket_rule_new_type_{condition_index}")
-                        condition_value = value_col.text_input("Valor a comparar", max_chars=1000, key=f"ticket_rule_new_value_{condition_index}", help="E-mail, domínio ou texto completo/parcial. Para regex: até 256 caracteres e um único quantificador; grupos e alternância não são aceitos.")
+                        condition_type = type_col.selectbox("Critério", list(rule_type_labels), format_func=lambda item: rule_type_labels[item], key=f"{new_prefix}type_{condition_index}")
+                        condition_value = value_col.text_input("Valor a comparar", max_chars=1000, key=f"{new_prefix}value_{condition_index}", help="E-mail, domínio ou texto completo/parcial. Para regex: até 256 caracteres e um único quantificador; grupos e alternância não são aceitos.")
                         new_conditions.append({"match_type": condition_type, "value": condition_value})
-                    new_rule_client = st.selectbox("Classificar para o cliente", list(rule_client_options), key="ticket_rule_new_client")
-                    new_rule_enabled = st.checkbox("Regra ativa", value=True, key="ticket_rule_new_enabled")
+                    new_rule_client = st.selectbox("Classificar para o cliente", list(rule_client_options), key=f"{new_prefix}client")
+                    new_rule_enabled = st.checkbox("Regra ativa", value=True, key=f"{new_prefix}enabled")
                     create_classification_rule = st.form_submit_button("Adicionar regra", type="primary")
                     cancel_new_classification_rule = st.form_submit_button("Cancelar e limpar campos")
                 if cancel_new_classification_rule:
+                    reset_new_rule_form()
                     st.session_state["_ticket_rule_new_clear"] = True
                     st.rerun(scope="fragment")
                 if create_classification_rule:
                     try:
-                        normalized_rule = validate_email_classification_rule({"id": secrets.token_hex(16), "name": new_rule_name, "conditions": new_conditions, "client_id": rule_client_options[new_rule_client], "enabled": new_rule_enabled, "sort_order": len(classification_rules)})
+                        normalized_rule = validate_email_classification_rule({"id": secrets.token_hex(16), "name": new_rule_name, "conditions": new_conditions, "match_mode": new_match_mode, "client_id": rule_client_options[new_rule_client], "enabled": new_rule_enabled, "sort_order": len(classification_rules)})
                         classification_rules.append(normalized_rule)
                         save_integration_setting("ticket_email_classification_rules", {"rules": classification_rules})
-                        audit_event("CREATE_TICKET_EMAIL_CLASSIFICATION_RULE", "integration", normalized_rule["id"], {"condition_count": len(normalized_rule["conditions"]), "client_id": normalized_rule["client_id"], "enabled": normalized_rule["enabled"]})
+                        audit_event("CREATE_TICKET_EMAIL_CLASSIFICATION_RULE", "integration", normalized_rule["id"], {"condition_count": len(normalized_rule["conditions"]), "match_mode": normalized_rule["match_mode"], "client_id": normalized_rule["client_id"], "enabled": normalized_rule["enabled"]})
+                        reset_new_rule_form()
                         st.session_state["_ticket_rule_new_clear"] = True
-                        st.success("Regra salva. Todos os itens de comparação foram armazenados cifrados.")
+                        st.session_state["_ticket_rule_new_notice"] = "Regra salva. Os campos foram limpos para a próxima regra; todos os itens de comparação foram armazenados cifrados."
                         st.rerun(scope="fragment")
                     except ValueError as exc:
                         st.error(str(exc))
@@ -5085,9 +5110,11 @@ def _render_main_page_content():
                 current_client_label = next((label for label, client_id in rule_client_options.items() if client_id == selected_client_id), None)
                 summary_conditions = stored_rule.get("conditions")
                 summary_count = len(summary_conditions) if isinstance(summary_conditions, list) and summary_conditions else 1
-                with st.expander(f"{stored_rule.get('name') or 'Regra sem nome'} · {summary_count} critério(s), todos obrigatórios · {'Ativa' if stored_rule.get('enabled', True) else 'Inativa'}"):
+                summary_combine = "qualquer critério (OU)" if stored_rule.get("match_mode") == "any" else "todos obrigatórios (E)"
+                with st.expander(f"{stored_rule.get('name') or 'Regra sem nome'} · {summary_count} critério(s), {summary_combine} · {'Ativa' if stored_rule.get('enabled', True) else 'Inativa'}"):
                     if rule_client_options:
                         selected_index = client_option_labels.index(current_client_label) if current_client_label else 0
+                        raw_match_mode = str(stored_rule.get("match_mode") or "all")
                         raw_conditions = stored_rule.get("conditions")
                         if not isinstance(raw_conditions, list) or not raw_conditions:
                             raw_conditions = [{"match_type": stored_rule.get("match_type"), "value": stored_rule.get("value", "")}]
@@ -5095,11 +5122,22 @@ def _render_main_page_content():
                         edit_count_key = f"ticket_rule_conditions_count_{rule_id}"
                         if st.session_state.pop(f"_ticket_rule_edit_clear_{rule_id}", False):
                             for key in list(st.session_state):
-                                if key.startswith(f"ticket_rule_name_{rule_id}") or key.startswith(f"ticket_rule_conditions_count_{rule_id}") or key.startswith(f"ticket_rule_condition_{rule_id}_") or key.startswith(f"ticket_rule_client_{rule_id}") or key.startswith(f"ticket_rule_enabled_{rule_id}"):
+                                if key.startswith(f"ticket_rule_name_{rule_id}") or key.startswith(f"ticket_rule_conditions_count_{rule_id}") or key.startswith(f"ticket_rule_condition_{rule_id}_") or key.startswith(f"ticket_rule_client_{rule_id}") or key.startswith(f"ticket_rule_enabled_{rule_id}") or key.startswith(f"ticket_rule_mode_{rule_id}"):
                                     st.session_state.pop(key, None)
                         if edit_count_key not in st.session_state:
                             st.session_state[edit_count_key] = len(raw_conditions)
                         edit_condition_count = st.selectbox("Quantidade de itens para comparação", range(1, 11), key=edit_count_key)
+                        edit_match_mode = "all"
+                        if edit_condition_count > 1:
+                            mode_key = f"ticket_rule_mode_{rule_id}"
+                            if mode_key not in st.session_state:
+                                st.session_state[mode_key] = raw_match_mode if raw_match_mode in classification_match_mode_labels else "all"
+                            edit_match_mode = st.selectbox(
+                                "Combinar os itens de comparação", list(classification_match_mode_labels),
+                                format_func=lambda item: classification_match_mode_labels[item],
+                                key=mode_key,
+                                help="E: a regra só vale se todos os itens corresponderem. OU: a regra vale se pelo menos um item corresponder.",
+                            )
                         for condition_index in range(edit_condition_count):
                             condition = raw_conditions[condition_index] if condition_index < len(raw_conditions) else {"match_type": "email_exact", "value": ""}
                             type_key = f"ticket_rule_condition_{rule_id}_{condition_index}_type"
@@ -5130,10 +5168,10 @@ def _render_main_page_content():
                             st.rerun(scope="fragment")
                         if save_rule:
                             try:
-                                normalized_rule = validate_email_classification_rule({"id": rule_id, "name": edit_rule_name, "conditions": edit_conditions, "client_id": rule_client_options[edit_rule_client], "enabled": edit_rule_enabled, "sort_order": stored_rule.get("sort_order", rule_index)})
+                                normalized_rule = validate_email_classification_rule({"id": rule_id, "name": edit_rule_name, "conditions": edit_conditions, "match_mode": edit_match_mode, "client_id": rule_client_options[edit_rule_client], "enabled": edit_rule_enabled, "sort_order": stored_rule.get("sort_order", rule_index)})
                                 classification_rules[rule_index] = normalized_rule
                                 save_integration_setting("ticket_email_classification_rules", {"rules": classification_rules})
-                                audit_event("UPDATE_TICKET_EMAIL_CLASSIFICATION_RULE", "integration", rule_id, {"condition_count": len(normalized_rule["conditions"]), "client_id": normalized_rule["client_id"], "enabled": normalized_rule["enabled"]})
+                                audit_event("UPDATE_TICKET_EMAIL_CLASSIFICATION_RULE", "integration", rule_id, {"condition_count": len(normalized_rule["conditions"]), "match_mode": normalized_rule["match_mode"], "client_id": normalized_rule["client_id"], "enabled": normalized_rule["enabled"]})
                                 st.success("Regra atualizada.")
                                 st.rerun(scope="fragment")
                             except ValueError as exc:
