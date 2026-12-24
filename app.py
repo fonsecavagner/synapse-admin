@@ -42,6 +42,7 @@ from ticket_history import administrator_can_reopen_ticket, operator_can_triage,
 from ticket_sla import ticket_sla_deadline, visible_overdue_ticket_ids
 from ticket_dashboard import DEFAULT_TICKET_QUEUE_CATEGORY, TICKET_QUEUE_CATEGORIES, aggregate_ticket_activity_by_month, clear_ticket_selection, ticket_chart_style, ticket_month_labels, ticket_queue_predicate
 from ticket_timeline import SERVICE_MODES, WORK_CAUSES, WORK_RESULTS, activity_kind_for_status, build_timeline, format_duration, format_local_activity_datetime, matching_reply_templates, total_activity_minutes, visible_timeline_events
+from ticket_fields_admin import ticket_field_removal_plan
 from report_layout import report_column_widths
 from activity_reporting import (
     ACTIVITY_ORDER_NEWEST_FIRST,
@@ -3802,7 +3803,7 @@ with st.sidebar:
     st.caption(f"{user['full_name']} · {visible_role}")
     st.divider()
     if is_dashboard_viewer():
-        allowed_pages = ["Monitoração"]
+        allowed_pages = ["Monitoração", "Licenças"]
         groups = {"CRM": [], "Configurações": []}
     elif is_admin():
         allowed_pages = ["Visão geral", "Monitoração", "Visualizar clientes", "Cadastrar clientes", "Visualizar máquinas", "Cadastrar máquinas", "Cadastrar acessos", "Visualizar acessos", "Relatórios", "CRM", "Propostas", "Minha empresa", "Licenças", "Certificado HTTPS", "Usuários", "Auditoria", "Backup e restauração", "Recriar banco", "Configuração de e-mail", "Configuração de chamados por e-mail", "Configuração do Telegram", "Notificações internas de chamados"]
@@ -3847,7 +3848,7 @@ with st.sidebar:
     if st.session_state.current_page not in allowed_pages: st.session_state.current_page = page_fallback
 
     groups["CRM"] = []
-    groups["Configurações"] = [] if is_dashboard_viewer() else []
+    groups["Configurações"] = []
     if is_admin():
         groups["Configurações"].extend([
             ("Usuários", "Usuários"),
@@ -3861,7 +3862,8 @@ with st.sidebar:
             ("Backup e Restauração", "Backup e restauração"),
             ("Licenças", "Licenças"),
         ])
-    elif not is_dashboard_viewer():
+    else:
+        # Operador e visualizador: em Configurações apenas Personalizar Interface e Licenças.
         groups["Configurações"].append(("Licenças", "Licenças"))
 
     if not is_dashboard_viewer() and st.button("Visão Geral", key="menu_overview", width="stretch", type="primary" if st.session_state.current_page == "Visão geral" else "secondary"):
@@ -4776,6 +4778,43 @@ def _render_main_page_content():
                         st.rerun(scope="fragment")
                     except ValueError as exc:
                         st.error(str(exc))
+        st.markdown("#### Remover campos de chamado")
+        st.caption("Um campo só pode ser removido quando não tiver campos dependentes: remova primeiro os campos filhos, na ordem inversa da criação. As opções do campo e os valores já gravados nos chamados para ele também são removidos; o restante do chamado não muda.")
+        if custom_fields:
+            removable_fields, children_of = ticket_field_removal_plan(list(custom_fields))
+            blocked_fields = [row for row in custom_fields if int(row["id"]) in children_of]
+            if blocked_fields:
+                st.info("Ainda têm campos dependentes (remova os filhos primeiro): " + " · ".join(f"{row['name']} (#{row['id']}) → {', '.join(children_of[int(row['id'])])}" for row in sorted(blocked_fields, key=lambda row: int(row["id"]))))
+            if not removable_fields:
+                st.caption("Nenhum campo pode ser removido enquanto todos tiverem dependentes.")
+            else:
+                remove_field_options = {f"{row['name']} (#{row['id']})": row for row in removable_fields}
+                with st.form("ticket_custom_field_delete"):
+                    remove_field_label = st.selectbox("Campo para remover (somente campos sem dependentes)", list(remove_field_options), key="ticket_custom_field_delete_choice")
+                    confirm_field_delete = st.checkbox("Confirmo remover este campo, suas opções e os valores gravados nos chamados")
+                    remove_field_submit = st.form_submit_button("Remover campo")
+                if remove_field_submit:
+                    target_field = remove_field_options[remove_field_label]
+                    target_field_id = int(target_field["id"])
+                    if not confirm_field_delete:
+                        st.error("Marque a confirmação para remover o campo.")
+                    else:
+                        try:
+                            with db() as conn:
+                                still_children = conn.execute("SELECT COUNT(*) FROM ticket_custom_fields WHERE parent_field_id=%s", (target_field_id,)).fetchone()[0]
+                                if still_children:
+                                    raise ValueError("Este campo passou a ter campos dependentes; remova os filhos primeiro.")
+                                deleted_values = conn.execute("DELETE FROM ticket_custom_field_values WHERE field_id=%s", (target_field_id,)).rowcount
+                                deleted_field = conn.execute("DELETE FROM ticket_custom_fields WHERE id=%s", (target_field_id,)).rowcount
+                                if not deleted_field:
+                                    raise ValueError("O campo já não existe.")
+                            audit_event("DELETE_TICKET_CUSTOM_FIELD", "ticket_custom_field", target_field_id, {"name": target_field["name"], "deleted_ticket_values": int(deleted_values or 0)})
+                            st.success(f"Campo {target_field['name']} removido" + (f"; valores apagados em {int(deleted_values)} chamado(s)." if deleted_values else "."))
+                            st.rerun(scope="fragment")
+                        except ValueError as exc:
+                            st.error(str(exc))
+                        except Exception:
+                            st.error("Não foi possível remover o campo. Verifique dependências e tente novamente.")
         if custom_fields:
             st.markdown("#### Opções dos campos")
             field_by_label = {f"{row['name']} (#{row['id']})": row for row in custom_fields}
@@ -4830,6 +4869,9 @@ def _render_main_page_content():
                 st.error(str(exc))
             except Exception:
                 st.error("Não foi possível salvar; verifique se já existe um modelo com esse nome.")
+        deleted_template_name = st.session_state.pop("ticket_template_deleted", None)
+        if deleted_template_name:
+            st.success(f"Modelo {deleted_template_name} removido.")
         for template in reply_templates:
             with st.expander(f"{template['name']} · {'Ativo' if template['enabled'] else 'Inativo'}"):
                 with st.form(f"ticket_reply_template_edit_{template['id']}"):
@@ -4856,6 +4898,7 @@ def _render_main_page_content():
                         with db() as conn:
                             conn.execute("DELETE FROM ticket_reply_templates WHERE id=%s", (int(template["id"]),))
                         audit_event("DELETE_TICKET_REPLY_TEMPLATE", "ticket_reply_template", template["id"], {"name": template["name"]})
+                        st.session_state["ticket_template_deleted"] = template["name"]
                         st.rerun(scope="fragment")
                     else:
                         st.error("Marque a confirmação para remover o modelo.")

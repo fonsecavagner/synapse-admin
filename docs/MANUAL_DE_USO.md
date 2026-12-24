@@ -270,7 +270,7 @@ Referência completa de cada campo (o que preencher em e-mail, domínio, assunto
 
 Crie campos com nome/chave, rótulo, tipo, obrigatoriedade, opções e estado. **Campos encadeados** dependem do campo pai e das opções disponíveis. O chamado conserva as respostas como snapshot; alterar opções depois não reescreve registros antigos.
 
-**Respostas prontas** têm nome, texto e modelo ativo; edite/remova com confirmação. **Padrões de sugestão manual** escolhem resposta, status, forma e causa. Somente sugerem texto editável, sem envio automático. A retenção de chamados oferece **6 meses, 1 ano, 3 anos, 5 anos e 10 anos**, desabilitada por padrão; só remove com política habilitada e criação/última atualização anteriores ao corte.
+**Campos** só podem ser removidos quando não tiverem dependentes: remova primeiro os campos filhos, na ordem inversa da criação; a remoção apaga as opções e os valores gravados nos chamados para o campo e fica na auditoria. **Respostas prontas** têm nome, texto e modelo ativo; edite/remova com confirmação. A tela é exclusiva do administrador. **Padrões de sugestão manual** escolhem resposta, status, forma e causa. Somente sugerem texto editável, sem envio automático. A retenção de chamados oferece **6 meses, 1 ano, 3 anos, 5 anos e 10 anos**, desabilitada por padrão; só remove com política habilitada e criação/última atualização anteriores ao corte.
 
 ### Configuração do Telegram
 
@@ -289,6 +289,8 @@ Crie **backup PostgreSQL criptografado** com senha dedicada e limite de armazena
 ### Personalizar Interface e Licenças
 
 **Configurações → Personalizar Interface** permite **Tema** e **Paleta de cores**. **Salvar personalização no meu perfil** persiste a preferência. Não concede direitos nem altera cadastros.
+
+Operadores e visualizadores (inclusive o visualizador de painéis) veem no menu **Configurações** apenas **Personalizar Interface** e **Licenças**; os demais itens, incluindo campos e respostas dos chamados, ficam restritos ao administrador.
 
 **Licenças** mostra licença principal **GNU AGPL-3.0**, avisos/dependências de terceiros, documentos e link do código-fonte público. Use o catálogo e o texto integral para auditoria da distribuição.
 
