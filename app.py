@@ -36,7 +36,7 @@ from licensing import render_source_offer
 from mfa import consume_recovery_code, encode_recovery_digests, generate_recovery_codes, generate_totp_secret, matching_totp_counter, otpauth_uri, verify_totp
 from ticket_email import fetch_recent_emails, format_ticket_reply_subject, match_client_domain, move_processed_emails, normalize_client_domains, persist_incoming_tickets, test_mailbox_connection, validate_email_classification_rule, validate_mailbox_settings
 from ticket_customization import ALLOWED_VARIABLES, DEFAULT_REPLY_TEMPLATES, interpolate_ticket_reply, validate_field_name, validate_option, validate_selected_options, validate_template
-from ticket_classification import classification_fields, classification_label, classification_levels, classification_options, descendant_ids, selected_path, validate_classification
+from ticket_classification import classification_fields, classification_label, classification_levels, classification_options, descendant_ids, pending_child_fields, selected_path, validate_classification
 from ticket_attachments import MAX_ATTACHMENT_BYTES, MAX_SUBMISSION_BYTES, collect_orphaned_objects, persist_attachment, read_blob, remove_blob, validate_upload, validate_uploads
 from ticket_retention import RETENTION_PERIODS, count_expired_tickets, validate_retention_config
 from ticket_history import administrator_can_reopen_ticket, operator_can_triage, ticket_history_query, ticket_is_read_only
@@ -44,6 +44,7 @@ from ticket_sla import ticket_sla_deadline, visible_overdue_ticket_ids
 from ticket_dashboard import DEFAULT_TICKET_QUEUE_CATEGORY, TICKET_QUEUE_CATEGORIES, aggregate_ticket_activity_by_month, clear_ticket_selection, ticket_chart_style, ticket_month_labels, ticket_queue_predicate, visible_ticket_queue_categories
 from ticket_timeline import SERVICE_MODES, WORK_CAUSES, WORK_RESULTS, activity_kind_for_status, build_timeline, format_duration, format_local_activity_datetime, matching_reply_templates, total_activity_minutes, visible_timeline_events
 from ticket_fields_admin import ticket_field_removal_plan
+from ticket_field_presets import INDEPENDENT_FIELDS, SUPPORT_TREE, import_ticket_field_preset, preset_definition, preset_summary
 from report_layout import report_column_widths
 from activity_reporting import (
     ACTIVITY_ORDER_NEWEST_FIRST,
@@ -900,7 +901,7 @@ def _initialize_db_schema():
                 sort_order INTEGER NOT NULL DEFAULT 0,
                 enabled BOOLEAN NOT NULL DEFAULT TRUE,
                 created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                UNIQUE(field_id,label)
+                CONSTRAINT uq_ticket_custom_options_field_label_parent UNIQUE(field_id,label,parent_option_id)
             );
             CREATE INDEX IF NOT EXISTS idx_ticket_custom_options_field_parent ON ticket_custom_field_options(field_id,parent_option_id,sort_order,id);
             CREATE TABLE IF NOT EXISTS ticket_custom_field_values (
@@ -2020,6 +2021,13 @@ def _classification_parent_changed(ticket_id, field_id, fields):
         st.session_state.pop(_classification_widget_key(ticket_id, child_id), None)
 
 
+def _classification_clear_widgets(ticket_id, field_ids):
+    """Button callback: widget keys can only be reset before the widgets are created again."""
+    for field_id in field_ids:
+        st.session_state[_classification_widget_key(ticket_id, field_id)] = None
+    st.session_state[f"ticket_class_clear_pending_{int(ticket_id)}"] = True
+
+
 def save_ticket_classification(ticket_id, fields, options, selected):
     if not can_manage_tickets():
         raise PermissionError("Você não tem permissão para classificar chamados.")
@@ -2085,29 +2093,50 @@ def render_ticket_classification(ticket, can_edit):
                    "Cada nível aparece quando o nível anterior é escolhido; trocar um nível limpa automaticamente os níveis abaixo.")
         levels = classification_levels(fields, options, current)
         selections: dict[int, int | None] = {}
+        parent_field_ids = {field["parent_field_id"] for field in fields if field["parent_field_id"] is not None}
+
+        def render_classification_entry(entry, depth, target):
+            field_id = entry["id"]
+            option_ids = [None] + [int(opt["id"]) for opt in entry["options"]]
+            labels = {None: "— Selecione —"}
+            labels.update({int(opt["id"]): str(opt["label"]) for opt in entry["options"]})
+            default = st.session_state.get(_classification_widget_key(ticket_id, field_id))
+            if default not in option_ids:
+                default = None
+                st.session_state[_classification_widget_key(ticket_id, field_id)] = None
+            if depth == 0:
+                label, visibility = entry["name"], "visible"
+            else:
+                indent = min(depth, 4) * 0.07
+                arrow_col, target = target.columns([indent, 1 - indent], vertical_alignment="bottom")
+                arrow_col.markdown(f"<div style='text-align:center;color:var(--syn-muted,#8b98a5);font-size:1.1rem;padding-bottom:0.55rem;' aria-hidden='true'>↳</div>", unsafe_allow_html=True)
+                label, visibility = f"↳ {entry['name']}", "visible"
+            selections[field_id] = target.selectbox(
+                label, option_ids, index=option_ids.index(default), format_func=lambda value, labels=labels: labels.get(value, ""),
+                key=_classification_widget_key(ticket_id, field_id), label_visibility=visibility,
+                on_change=_classification_parent_changed, args=(ticket_id, field_id, fields),
+            )
+
+        complementary_entries: list[dict] = []
         for depth, level in enumerate(levels):
             for entry in level:
-                field_id = entry["id"]
-                option_ids = [None] + [int(opt["id"]) for opt in entry["options"]]
-                labels = {None: "— Selecione —"}
-                labels.update({int(opt["id"]): str(opt["label"]) for opt in entry["options"]})
-                default = st.session_state.get(_classification_widget_key(ticket_id, field_id))
-                if default not in option_ids:
-                    default = None
-                    st.session_state[_classification_widget_key(ticket_id, field_id)] = None
-                if depth == 0:
-                    target = st
-                    label, visibility = entry["name"], "visible"
-                else:
-                    indent = min(depth, 4) * 0.07
-                    arrow_col, target = st.columns([indent, 1 - indent], vertical_alignment="bottom")
-                    arrow_col.markdown(f"<div style='text-align:center;color:var(--syn-muted,#8b98a5);font-size:1.1rem;padding-bottom:0.55rem;' aria-hidden='true'>↳</div>", unsafe_allow_html=True)
-                    label, visibility = "↳", "collapsed"
-                selections[field_id] = target.selectbox(
-                    label, option_ids, index=option_ids.index(default), format_func=lambda value, labels=labels: labels.get(value, ""),
-                    key=_classification_widget_key(ticket_id, field_id), label_visibility=visibility,
-                    on_change=_classification_parent_changed, args=(ticket_id, field_id, fields),
-                )
+                if depth == 0 and entry["id"] not in parent_field_ids:
+                    complementary_entries.append(entry)
+                    continue
+                render_classification_entry(entry, depth, st)
+        if complementary_entries:
+            complementary_filled = sum(1 for entry in complementary_entries if selections.get(entry["id"]) or current.get(entry["id"]))
+            with st.expander(f"Campos complementares sem dependência ({complementary_filled}/{len(complementary_entries)} preenchidos)"):
+                for entry in complementary_entries:
+                    render_classification_entry(entry, 0, st)
+        for hint in pending_child_fields(fields, options, selections):
+            if hint["depends_on"]:
+                detail = "As opções cadastradas de " + hint["child"] + " estão ligadas a: " + ", ".join(hint["depends_on"]) + ". "
+            else:
+                detail = "As opções cadastradas de " + hint["child"] + " não têm opção superior definida. "
+            fix = ("Para liberar o campo derivado, em Configurações → Campos encadeados e modelos de resposta, "
+                   "ligue cada opção de " + hint["child"] + " à escolha “" + hint["parent_label"] + "” (ou cadastre novas opções ligadas a ela).")
+            st.info(f"O campo derivado **{hint['child']}** ainda não aparece para “{hint['parent_label']}” ({hint['parent']}). " + detail + fix)
         path = selected_path(fields, options, selections)
         if path:
             st.caption("Classificação atual: **" + classification_label(path) + "**")
@@ -2136,9 +2165,9 @@ def render_ticket_classification(ticket, can_edit):
             else:
                 st.success("Classificação salva e registrada no histórico.")
                 st.rerun(scope="fragment")
-        if clear_col.button("Limpar classificação", key=f"ticket_class_clear_{ticket_id}", disabled=not saved):
-            for field in fields:
-                st.session_state[_classification_widget_key(ticket_id, field["id"])] = None
+        clear_col.button("Limpar classificação", key=f"ticket_class_clear_{ticket_id}", disabled=not saved,
+                         on_click=_classification_clear_widgets, args=(ticket_id, [field["id"] for field in fields]))
+        if st.session_state.pop(f"ticket_class_clear_pending_{ticket_id}", False):
             try:
                 save_ticket_classification(ticket_id, fields, options, {})
             except (ValueError, PermissionError) as exc:
@@ -4918,6 +4947,54 @@ def _render_main_page_content():
             st.stop()
         st.subheader("Campos encadeados e modelos de resposta")
         st.caption("Campos e opções são configurados separadamente da classificação automática de e-mails. Alterações de opções não alteram snapshots já gravados nos chamados.")
+        _preset_summary = preset_summary()
+        if st.session_state.get("ticket_preset_import_result"):
+            st.session_state["ticket_preset_expander"] = True
+            st.success(st.session_state.pop("ticket_preset_import_result"))
+        with st.expander("Importar modelo de campos recomendado (Tipo de suporte › Sistema › Componente › Evento)", key="ticket_preset_expander"):
+            st.write(
+                "Cria a hierarquia de campos recomendada no documento *Recomendações para campos de chamados*: "
+                f"**{_preset_summary['fields']} campos**, **{_preset_summary['roots']} tipos de suporte** "
+                f"(TI, Comercial, Financeiro e Administrativo), **{_preset_summary['systems']} sistemas ou serviços** "
+                f"e **{_preset_summary['options']} opções**, com a opção “Outro” no fim de cada ramo. "
+                "Depois da importação os campos ficam como se tivessem sido criados manualmente: é possível renomear, "
+                "reordenar, trocar a opção superior, desativar, adicionar ou remover campos e opções nas telas abaixo."
+            )
+            preset_tree_lines = []
+            for _root, _systems in SUPPORT_TREE.items():
+                for _system, _components in _systems.items():
+                    for _component, _events in _components.items():
+                        preset_tree_lines.append(f"- **{_root} › {_system} › {_component}**: " + " · ".join([*_events, "Outro"]))
+            with st.expander("Ver a hierarquia que será criada"):
+                st.markdown("\n".join(preset_tree_lines))
+                st.markdown("**Campos independentes (sem dependência):** " + " · ".join(f"{name} ({', '.join(labels)})" for name, labels in INDEPENDENT_FIELDS))
+            st.caption("A importação é idempotente: campos e opções que já existirem com o mesmo nome (e a mesma opção superior) são reaproveitados, não duplicados.")
+            with st.form("ticket_custom_field_preset_import"):
+                include_independent = st.checkbox("Incluir também os campos independentes (Tipo de ocorrência, Origem, Impacto, Urgência, Ambiente, Reincidente, Aguardando terceiro)", value=True)
+                confirm_preset = st.checkbox("Confirmo importar o modelo recomendado")
+                submit_preset = st.form_submit_button("Importar modelo de campos recomendado")
+            if submit_preset:
+                if not confirm_preset:
+                    st.error("Marque a confirmação para importar o modelo.")
+                else:
+                    _preset_def = preset_definition()
+                    if not include_independent:
+                        _keep = {item["key"] for item in _preset_def["fields"] if not item["key"].startswith("independent-")}
+                        _preset_def = {
+                            "fields": [item for item in _preset_def["fields"] if item["key"] in _keep],
+                            "options": [item for item in _preset_def["options"] if item["field_key"] in _keep],
+                        }
+                    try:
+                        with db() as conn:
+                            preset_result = import_ticket_field_preset(conn, _preset_def)
+                        audit_event("IMPORT_TICKET_CUSTOM_FIELDS_PRESET", "ticket_custom_field", details={"include_independent": bool(include_independent), **preset_result})
+                        st.session_state["ticket_preset_import_result"] = (
+                            f"Modelo importado: {preset_result['fields_created']} campo(s) e {preset_result['options_created']} opção(ões) criados"
+                            f"; {preset_result['fields_reused']} campo(s) e {preset_result['options_reused']} opção(ões) já existiam e foram reaproveitados."
+                        )
+                        st.rerun(scope="fragment")
+                    except Exception:
+                        st.error("Não foi possível importar o modelo. Nenhuma alteração foi mantida; verifique os campos existentes e tente novamente.")
         with db() as conn:
             custom_fields = conn.execute("SELECT id,name,parent_field_id,sort_order,required,enabled FROM ticket_custom_fields ORDER BY sort_order,id").fetchall()
             custom_options = conn.execute("SELECT id,field_id,label,value,parent_option_id,sort_order,enabled FROM ticket_custom_field_options ORDER BY field_id,parent_option_id,sort_order,id").fetchall()
@@ -5020,16 +5097,41 @@ def _render_main_page_content():
                     audit_event("CREATE_TICKET_CUSTOM_OPTION", "ticket_custom_field", selected_field["id"], {"label": clean_label, "parent_option_id": parent_option_id})
                     st.success("Opção adicionada."); st.rerun(scope="fragment")
                 except Exception as exc:
-                    st.error(str(exc) if isinstance(exc, ValueError) else "Não foi possível adicionar a opção. Verifique se o rótulo já existe.")
+                    st.error(str(exc) if isinstance(exc, ValueError) else "Não foi possível adicionar a opção. Verifique se já existe uma opção com este rótulo no mesmo ramo (mesma opção superior).")
             existing_options = [row for row in custom_options if int(row["field_id"]) == int(selected_field["id"])]
+            parent_label_by_id = {int(row["id"]): str(row["label"]) for row in custom_options}
             for option in existing_options:
+                current_parent_id = int(option["parent_option_id"]) if option["parent_option_id"] else None
+                dependency_label = "raiz" if current_parent_id is None else f"mostra só após “{parent_label_by_id.get(current_parent_id, current_parent_id)}”"
+                option_key = f"ticket_option_parent_{option['id']}"
+                if option_key not in st.session_state:
+                    st.session_state[option_key] = current_parent_id if current_parent_id in parent_choice_labels.values() else None
                 with st.form(f"ticket_option_disable_{option['id']}"):
-                    st.write(f"{option['label']} · valor: {option['value'] or '—'} · dependência: {option['parent_option_id'] or 'raiz'}")
+                    st.write(f"{option['label']} · valor: {option['value'] or '—'} · dependência: {dependency_label}")
+                    parent_select_labels = list(parent_choice_labels)
+                    option_parent_label = st.selectbox(
+                        "Opção do campo superior que libera esta opção", parent_select_labels,
+                        index=parent_select_labels.index(next(label for label, value in parent_choice_labels.items() if value == st.session_state[option_key])),
+                        disabled=selected_field["parent_field_id"] is None,
+                        help="Campos derivados só mostram a opção quando o campo superior tem a escolha indicada aqui.",
+                    )
                     enable_option = st.checkbox("Opção ativa", value=bool(option["enabled"]), key=f"ticket_option_active_{option['id']}")
                     save_option_state = st.form_submit_button("Salvar estado")
                 if save_option_state:
+                    new_parent_id = parent_choice_labels[option_parent_label] if selected_field["parent_field_id"] is not None else None
+                    if new_parent_id != current_parent_id and new_parent_id is not None:
+                        with db() as conn:
+                            used_count = int(conn.execute("SELECT COUNT(*) FROM ticket_custom_field_values WHERE option_id=%s", (int(option["id"]),)).fetchone()[0])
+                        if used_count and not enable_option:
+                            st.warning(f"{used_count} chamado(s) usam esta opção; ela foi mantida ativa para não perder a classificação. Use “Limpar classificação” no chamado antes de desativá-la.")
+                            enable_option = True
+                        audit_event("UPDATE_TICKET_CUSTOM_OPTION_PARENT", "ticket_custom_field_option", option["id"],
+                                    {"label": option["label"], "previous_parent_option_id": current_parent_id, "parent_option_id": new_parent_id, "enabled": bool(enable_option)})
                     with db() as conn:
-                        conn.execute("UPDATE ticket_custom_field_options SET enabled=%s WHERE id=%s", (enable_option, int(option["id"])))
+                        conn.execute("UPDATE ticket_custom_field_options SET enabled=%s,parent_option_id=%s WHERE id=%s",
+                                     (bool(enable_option), new_parent_id, int(option["id"])))
+                    st.session_state[option_key] = new_parent_id
+                    st.success("Opção atualizada. Recarregue o chamado para ver a nova hierarquia.")
                     st.rerun(scope="fragment")
         st.divider()
         st.markdown("#### Modelos de resposta ao solicitante")

@@ -82,3 +82,40 @@ def test_reply_variables_categoria_and_default_templates():
         name, body = validate_template(item["name"], item["body"])
         assert "[chamado]" in body
     assert {item["status"] for item in DEFAULT_REPLY_TEMPLATES} == {"Cancelado", "Resolvido", "Em andamento", "Em triagem"}
+
+def test_pending_child_explains_missing_dependency():
+    from pathlib import Path
+    from ticket_classification import pending_child_fields
+    fields = classification_fields([
+        {"id": 1, "name": "Tipo de suporte", "parent_field_id": None, "sort_order": 1, "enabled": True},
+        {"id": 2, "name": "Categoria de suporte", "parent_field_id": 1, "sort_order": 1, "enabled": True},
+    ])
+    options = classification_options([
+        {"id": 10, "field_id": 1, "label": "Monitoração Synapse", "parent_option_id": None, "enabled": True},
+        {"id": 11, "field_id": 1, "label": "Outro", "parent_option_id": None, "enabled": True},
+        {"id": 20, "field_id": 2, "label": "Sem notificação", "parent_option_id": 11, "enabled": True},
+    ])
+    hints = pending_child_fields(fields, options, {1: 10})
+    assert hints == [{"child": "Categoria de suporte", "parent": "Tipo de suporte", "parent_label": "Monitoração Synapse", "depends_on": ["Outro"]}]
+    assert pending_child_fields(fields, options, {1: 11}) == []
+    assert pending_child_fields(fields, options, {}) == []
+    app_source = (Path(__file__).resolve().parent.parent / "app.py").read_text(encoding="utf-8")
+    # clearing the cascade must run in a button callback (widget keys cannot change after creation)
+    assert "on_click=_classification_clear_widgets" in app_source
+
+
+def test_independent_roots_advance_on_their_own():
+    fields = classification_fields([
+        {"id": 1, "name": "Tipo de chamado", "parent_field_id": None, "sort_order": 1, "enabled": True},
+        {"id": 2, "name": "Tipo de suporte", "parent_field_id": None, "sort_order": 2, "enabled": True},
+        {"id": 3, "name": "Categoria de suporte", "parent_field_id": 2, "sort_order": 1, "enabled": True},
+    ])
+    options = classification_options([
+        {"id": 10, "field_id": 1, "label": "Incidente", "parent_option_id": None, "enabled": True},
+        {"id": 20, "field_id": 2, "label": "Monitoração Synapse", "parent_option_id": None, "enabled": True},
+        {"id": 30, "field_id": 3, "label": "Agente não instalado", "parent_option_id": 20, "enabled": True},
+    ])
+    levels = classification_levels(fields, options, {2: 20})
+    assert [level["id"] for level in levels[1]] == [3]
+    assert classification_label(selected_path(fields, options, {2: 20, 3: 30})) == "Monitoração Synapse › Agente não instalado"
+    assert selected_path(fields, options, {2: 20, 3: 30})[1]["field_name"] == "Categoria de suporte"
