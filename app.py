@@ -6524,6 +6524,13 @@ def _render_main_page_content():
                 if not ticket_terminal_read_only and can_manage_tickets() and ticket_reply_available and re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", str(ticket["requester_email"] or "")):
                     with st.expander("Resposta por e-mail ao solicitante"):
                         st.caption("Escolher ou editar um modelo não envia a mensagem. O envio ocorre apenas ao pressionar o botão e fica registrado no histórico do chamado.")
+                        reply_body_key = f"ticket_reply_body_{ticket['id']}"
+                        # Limpar o editor só é permitido antes de o widget ser criado nesta execução.
+                        if st.session_state.pop(f"ticket_reply_sent_{ticket['id']}", False):
+                            st.session_state[reply_body_key] = ""
+                            st.session_state[f"ticket_reply_sent_notice_{ticket['id']}"] = "Resposta enviada e registrada no histórico."
+                        if st.session_state.get(f"ticket_reply_sent_notice_{ticket['id']}"):
+                            st.success(st.session_state.pop(f"ticket_reply_sent_notice_{ticket['id']}"))
                         try:
                             with db() as conn:
                                 available_reply_templates = conn.execute("SELECT id,name,body FROM ticket_reply_templates WHERE enabled=TRUE ORDER BY name,id").fetchall()
@@ -6570,9 +6577,9 @@ def _render_main_page_content():
                                         conn.execute("INSERT INTO ticket_reply_template_favorites(user_id,template_id) VALUES(%s,%s) ON CONFLICT DO NOTHING", (int(current_user()["id"]), selected_template_id))
                                 st.rerun(scope="fragment")
                         if st.button("Carregar modelo no editor", key=f"ticket_reply_load_{ticket['id']}"):
-                            st.session_state[f"ticket_reply_body_{ticket['id']}"] = selected_template["body"] if selected_template else ""
+                            st.session_state[reply_body_key] = selected_template["body"] if selected_template else ""
                             st.rerun(scope="fragment")
-                        reply_body = st.text_area("Mensagem", key=f"ticket_reply_body_{ticket['id']}", max_chars=10000, height=180, help="Variáveis permitidas: [chamado], [assunto], [solicitante], [email_solicitante], [cliente], [maquina], [status], [prioridade], [categoria], [resolucao]. Exemplo: \"Seu chamado com o Assunto: [assunto] e número: #[chamado] foi finalizado com sucesso.\"")
+                        reply_body = st.text_area("Mensagem", key=reply_body_key, max_chars=10000, height=180, help="Variáveis permitidas: [chamado], [assunto], [solicitante], [email_solicitante], [cliente], [maquina], [status], [prioridade], [categoria], [resolucao]. Exemplo: \"Seu chamado com o Assunto: [assunto] e número: #[chamado] foi finalizado com sucesso.\"")
                         reply_client_name = ticket["client_company"] or ticket["client_name"] or ""
                         reply_machine_name = ticket["machine_name"] or ""
                         try:
@@ -6613,11 +6620,13 @@ def _render_main_page_content():
                                     with db() as conn:
                                         conn.execute("UPDATE ticket_history SET event_type='Resposta por e-mail enviada' WHERE id=%s", (attempt["id"],))
                                         audit_event("SEND_TICKET_CUSTOMER_REPLY", "ticket", ticket["id"], {"recipient_domain": str(ticket["requester_email"] or "").rsplit("@", 1)[-1].casefold(), "body_chars": len(preview_reply)}, connection=conn)
-                                    st.session_state[f"ticket_reply_body_{ticket['id']}"] = ""
-                                    st.success("Resposta enviada e registrada no histórico.")
+                                    st.session_state[f"ticket_reply_sent_{ticket['id']}"] = True
                                     st.rerun(scope="fragment")
                                 except Exception as exc:
-                                    st.error(f"Não foi possível confirmar o envio da resposta ({type(exc).__name__}). A tentativa permanece no histórico para auditoria; verifique a caixa do solicitante antes de tentar novamente para evitar duplicidade.")
+                                    if isinstance(exc, (PermissionError, ValueError)) and str(exc):
+                                        st.error(str(exc))
+                                    else:
+                                        st.error(f"Não foi possível confirmar o envio da resposta ({type(exc).__name__}). A tentativa permanece no histórico para auditoria; verifique a caixa do solicitante antes de tentar novamente para evitar duplicidade.")
                 can_edit_any_ticket_action = is_admin() or can_manage_tickets() or can_delete("tickets")
                 ticket_lock_owned = False
                 if can_edit_any_ticket_action and not ticket_terminal_read_only:
