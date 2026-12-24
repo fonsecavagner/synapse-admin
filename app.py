@@ -1115,6 +1115,33 @@ def _initialize_db_schema():
                 updated_at TEXT NOT NULL,
                 updated_by TEXT NOT NULL DEFAULT ''
             );
+            CREATE TABLE IF NOT EXISTS sca_overrides (
+                scope_type TEXT NOT NULL CHECK(scope_type IN ('client','machine')),
+                scope_id INTEGER NOT NULL,
+                rule_id TEXT NOT NULL,
+                disabled INTEGER NOT NULL DEFAULT 0 CHECK(disabled IN (0,1)),
+                on_fail TEXT NOT NULL DEFAULT '' CHECK(on_fail IN ('','CRIT','WARN')),
+                updated_by TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY(scope_type, scope_id, rule_id)
+            );
+            CREATE TABLE IF NOT EXISTS sca_exceptions (
+                id BIGSERIAL PRIMARY KEY,
+                machine_id INTEGER NOT NULL REFERENCES machines(id) ON DELETE CASCADE,
+                rule_id TEXT NOT NULL,
+                value_key TEXT NOT NULL DEFAULT '',
+                label TEXT NOT NULL DEFAULT '',
+                source TEXT NOT NULL DEFAULT 'manual' CHECK(source IN ('manual','learned')),
+                status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','disabled','obsolete')),
+                reason TEXT NOT NULL DEFAULT '',
+                created_by TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                last_seen_at TEXT NOT NULL DEFAULT '',
+                expires_at TEXT NOT NULL DEFAULT '',
+                obsolete_at TEXT NOT NULL DEFAULT '',
+                UNIQUE(machine_id, rule_id, value_key, source)
+            );
+            CREATE INDEX IF NOT EXISTS idx_sca_exceptions_machine ON sca_exceptions(machine_id, status);
         """)
         conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_machines_client_number ON machines(client_id,client_machine_number)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_machines_client ON machines(client_id)")

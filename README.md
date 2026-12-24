@@ -37,7 +37,7 @@ A distribuição é destinada à **instalação nova** e cria os schemas `app` e
 | **Máquinas** | Inventário por cliente, identificador ID0001, SO/IP, serviços, atividades, virtualizadores/VM, tags e escolha agente/SNMP. |
 | **Acessos** | Credenciais cifradas por máquina/cliente, cadastro/edição e revelação de senha somente para contas autorizadas, com auditoria. |
 | **Chamados** | Fila, estados/triagem, responsáveis, anexos, histórico, respostas prontas, SLA, importação IMAP, arquivamento e reabertura exclusiva de admin. |
-| **Monitoração** | Visão Geral de Clientes, Dashboards Personalizados, Painel Geral, Detalhes da Máquina, Dispositivos SNMP, Agentes/Chaves/SNMP, relatórios e downloads. |
+| **Monitoração** | Visão Geral de Clientes, Dashboards Personalizados, Painel Geral, Detalhes da Máquina, Dispositivos SNMP, Agentes/Chaves/SNMP, relatórios e downloads. Inclui **Avaliação de Segurança (SCA · CIS Nível 1)** executada pelo agente. |
 | **CRM** | Oportunidades comerciais e Propostas com editor, modelos, link público e aceite. |
 | **Financeiro** | Sete abas de acompanhamento manual: faturas/NFS-e, contratos/cobranças, lançamentos, OFX, conciliação, meios de pagamento e relatórios. |
 | **Relatórios** | PDFs de cadastros, contratos, chamados, atividades por data (mais antigas primeiro por padrão) e monitoração autorizada. |
@@ -50,7 +50,7 @@ O menu muda com o perfil e as permissões. Configurações também permite escol
 
 Dashboards Personalizados tem páginas **Grade** ou **Mapa**, por cliente, rascunho de edição e bloqueio para evitar sobrescrita. Podem ser rotativos, em tela cheia e nas proporções **16:9, 16:10, 21:9 e Full**, com rodapé da aplicação oculto e área de fundo transparente. O layout salvo usa itens já coletados e pode ser ajustado conforme o usuário.
 
-Agentes Go recebem política cifrada/assinada e enviam telemetria. O token de pareamento é único e expira; chaves podem ser revogadas/renegociadas. A política define intervalos, limites de CPU/RAM/disco/TCP, itens habilitados, serviços, processos e plugins. SNMP v1/v2c/v3 é coletado localmente pelo agente.
+Agentes Go recebem política cifrada/assinada e enviam telemetria. A partir da versão 1.3.0 o agente também executa o **SCA (CIS Nível 1)** somente leitura: 52 regras no Linux e 16 no Windows, 1 vez por dia por padrão (até 4 vezes, com custo mostrado ao administrador), aprendizado de comportamento para reduzir falsos positivos, exceções, reconhecimento de falhas e chamados automáticos. O token de pareamento é único e expira; chaves podem ser revogadas/renegociadas. A política define intervalos, limites de CPU/RAM/disco/TCP, itens habilitados, serviços, processos e plugins. SNMP v1/v2c/v3 é coletado localmente pelo agente.
 
 Regras de notificação escolhem clientes/hosts/tags/items, têm IDs de cinco dígitos e agrupam alertas por quantidade, tempo ou ambos. O envio mostra a última notificação e conserva primeira/última ocorrência. Só transições de estado geram novo aviso. Telegram/e-mail, janelas de manutenção e abertura/fechamento de chamados são configuráveis.
 
@@ -115,6 +115,7 @@ Instalação do agente, plataformas e resolução de problemas: [INSTALACAO_AGEN
 - [Regras de classificação automática de chamados por e-mail](docs/REGRAS_CLASSIFICACAO_CHAMADOS.md)
 - [Segurança do servidor contra ataques web, DDoS, invasão, roubo de dados e fileless, com teste de carga e hardware](docs/SEGURANCA_SERVIDOR_ANTIATAQUES.md)
 - [Segurança e triagem de scripts](docs/SEGURANCA_TRIAGEM_SCRIPTS.md)
+- [Avaliação de Segurança (SCA · CIS Nível 1)](docs/AVALIACAO_SEGURANCA_SCA.md): regras, frequência de 1 a 4 vezes por dia com custo, aprendizado de falsos positivos, dependências por sistema operacional
 
 ## Estrutura do repositório
 

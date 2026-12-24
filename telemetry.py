@@ -23,6 +23,7 @@ import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from collections.abc import Callable, Iterable
 from typing import Any
 
 from cryptography.exceptions import InvalidSignature, InvalidTag
@@ -2046,6 +2047,89 @@ def cancel_agent_update_request(conn: Any, machine_id: int) -> bool:
     return cur.rowcount > 0
 
 
+MAX_BULK_AGENT_UPDATES = 2000
+
+
+def plan_agent_update_targets(
+    candidates: Iterable[dict[str, Any]],
+    target_version: str,
+    asset_available: Callable[[str, str], bool],
+) -> dict[str, list[dict[str, Any]]]:
+    """Split agent rows into bulk-update targets and skipped rows with the reason.
+
+    Only pre-filters what the inventory already exposes (status, version, pending
+    request and platform binary). The authoritative checks still run inside
+    ``request_agent_update`` for every selected machine.
+    """
+    target_tuple = _agent_version_tuple(target_version)
+    if target_tuple is None:
+        raise ValueError("Versão de atualização inválida.")
+    eligible: list[dict[str, Any]] = []
+    skipped: list[dict[str, Any]] = []
+    for machine in candidates:
+        try:
+            mid = int(machine.get("machine_id") or 0)
+        except (TypeError, ValueError):
+            continue
+        if mid <= 0:
+            continue
+        name = str(machine.get("machine_name") or machine.get("name") or mid)
+
+        def _skip(reason: str, _mid: int = mid, _name: str = name) -> None:
+            skipped.append({"machine_id": _mid, "machine_name": _name, "reason": reason})
+
+        if str(machine.get("status") or "") != "active":
+            _skip("agente inativo")
+            continue
+        if str(machine.get("effective_status") or "").upper() == "OFFLINE":
+            _skip("agente offline")
+            continue
+        current_tuple = _agent_version_tuple(machine.get("agent_version"))
+        if current_tuple is None:
+            _skip("versão instalada desconhecida")
+            continue
+        if current_tuple >= target_tuple:
+            _skip("já está na versão publicada")
+            continue
+        if str(machine.get("update_requested_version") or "").strip():
+            _skip("já existe pedido de atualização pendente")
+            continue
+        goos = str(machine.get("agent_os") or "").strip()
+        arch = str(machine.get("agent_arch") or "").strip()
+        if not asset_available(goos, arch):
+            _skip(f"sem binário para {goos or '?'}/{arch or '?'}")
+            continue
+        if len(eligible) >= MAX_BULK_AGENT_UPDATES:
+            _skip(f"limite de {MAX_BULK_AGENT_UPDATES} agentes por lote atingido; repita a operação")
+            continue
+        eligible.append({"machine_id": mid, "machine_name": name, "current_version": str(machine.get("agent_version"))})
+    return {"eligible": eligible, "skipped": skipped}
+
+
+def bulk_request_agent_updates(
+    conn: Any,
+    targets: Iterable[dict[str, Any]],
+    *,
+    target_version: str,
+    actor_username: str,
+    now_dt: datetime | None = None,
+) -> dict[str, list[dict[str, Any]]]:
+    """Queue the same release for several agents; per-machine failures never abort the batch."""
+    ensure_monitoring_schema(conn)
+    requested: list[dict[str, Any]] = []
+    failed: list[dict[str, Any]] = []
+    for target in targets:
+        mid = int(target.get("machine_id") or 0)
+        name = str(target.get("machine_name") or mid)
+        try:
+            requested.append(request_agent_update(
+                conn, mid, target_version=target_version, actor_username=actor_username, now_dt=now_dt,
+            ))
+        except ValueError as exc:
+            failed.append({"machine_id": mid, "machine_name": name, "reason": str(exc)})
+    return {"requested": requested, "failed": failed}
+
+
 def list_snmp_collector_agents(
     conn: Any,
     *,
@@ -2999,6 +3083,7 @@ def _build_agent_policy_reply(
             "rest_api_checks": rest_api_checks,
             "snmp_test_request": snmp_test_request,
             "agent_update": None,
+            "sca": _build_sca_reply(main_conn, fernet, reg),
         },
     }
     reply_nonce = os.urandom(12)
@@ -3105,6 +3190,16 @@ def prune_discovered_entities(conn: Any, *, retention_days: Any = _DISCOVERY_RET
 
 
 MAX_SEQ_JUMP = 10000  # Saltos de sequência maiores são rejeitados (proteção contra abuso).
+
+def _build_sca_reply(main_conn: Any, fernet: Any, reg: Any) -> dict[str, Any] | None:
+    """Política SCA (CIS Nível 1) para o agente, ou None quando desligada."""
+    try:
+        import security_sca as _sca
+        return _sca.build_sca_policy(main_conn, reg, _sca.load_sca_settings(main_conn, fernet))
+    except Exception:  # noqa: BLE001
+        logging.getLogger("synapse_sca").warning("sca_policy_build_failed", exc_info=True)
+        return None
+
 
 def ingest_encrypted_telemetry(
     main_conn: Any,
@@ -3323,6 +3418,34 @@ def ingest_encrypted_telemetry(
     _prune_monitoring_service_statuses(
         telemetry_conn, machine_id, service_states, current_is_newer=current_is_newer
     )
+    sca_payload = payload.get("sca") if isinstance(payload.get("sca"), dict) else None
+    sca_result: dict[str, Any] = {"states": {}, "alerts": [], "security_events": [], "overall": "OK"}
+    try:
+        import security_sca as _sca
+        sca_settings = _sca.load_sca_settings(main_conn, fernet)
+        if sca_payload is not None:
+            sca_result = _sca.process_sca_run(
+                telemetry_conn, machine_id, client_id, sca_payload, received_at,
+                settings=sca_settings, current_is_newer=current_is_newer,
+            )
+            if sca_result.get("states"):
+                service_states.update(sca_result["states"])
+                alerts.extend(sca_result["alerts"])
+                if sca_settings.get("elevate_overall"):
+                    overall_status = _sca.worst_status(overall_status, str(sca_result.get("overall") or "OK"))
+        elif current_is_newer:
+            # Sem resultado SCA nesta telemetria: mantém os itens SCA já avaliados.
+            restored, stale_warning = _sca.sca_previous_states(
+                telemetry_conn, machine_id, received_at, stale_hours=int(sca_settings["stale_hours"])
+            )
+            if restored:
+                service_states.update(restored)
+            if stale_warning and sca_settings.get("enabled") and sca_settings.get("notify"):
+                alerts.append({"level": "WARN", "code": "sca_stale", "message": stale_warning})
+                if sca_settings.get("elevate_overall"):
+                    overall_status = _sca.worst_status(overall_status, "WARN")
+    except Exception:  # noqa: BLE001 - SCA nunca deve impedir a ingestão de telemetria
+        logging.getLogger("synapse_sca").exception("sca_processing_failed")
     previous_service_statuses = (
         _load_monitoring_service_statuses(telemetry_conn, machine_id)
         if service_states and current_is_newer else {}
@@ -3391,6 +3514,8 @@ def ingest_encrypted_telemetry(
         None,
     )
     new_security_events: list[dict[str, Any]] = []
+    if sca_result.get("security_events"):
+        new_security_events.extend(sca_result["security_events"])
     if current_security and current_is_newer:
         sec_status = str(current_security.get("status") or "OK").upper()
         sec_summary = str(current_security.get("summary") or "").strip()[:500]
@@ -3755,6 +3880,7 @@ def ingest_encrypted_telemetry(
             "remote_plugins": remote_plugins,
             "disabled_plugin_names": monitoring_rules.get("disabled_plugin_names", []),
             "agent_update": agent_update,
+            "sca": _build_sca_reply(main_conn, fernet, reg),
         },
     }
     reply_nonce = os.urandom(12)
