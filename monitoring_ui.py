@@ -6282,17 +6282,28 @@ def render_monitoring_page(
                                     available_items.append((mib_key, f"{oid_label} · OID configurado (aguardando coleta)", None, "", False))
                                     present_policy_items.add(mib_key)
 
+                        # Vários alvos do mesmo coletor podem expor itens homônimos (ex.: interfaces "eth0");
+                        # remove duplicatas e inclui a identidade do alvo nas chaves dos widgets.
+                        target_key_tag = hashlib.sha256(f"{target_name}|{target_host}".encode("utf-8")).hexdigest()[:10]
+                        _unique_items: list[tuple[str, str, Any, str, bool]] = []
+                        _seen_items: set[str] = set()
+                        for _item in available_items:
+                            if _item[0] in _seen_items:
+                                continue
+                            _seen_items.add(_item[0])
+                            _unique_items.append(_item)
+                        available_items = _unique_items
                         new_item_rules: dict[str, dict[str, Any]] = {}
                         with st.expander("Habilitar/desabilitar itens e thresholds", expanded=False):
                             st.caption("Os thresholds numéricos atuam no status SNMP calculado pelo servidor. Interfaces/contadores sem threshold seguem disponíveis como itens individuais.")
-                            for item_key, item_label, current_value, unit, supports_threshold in available_items:
+                            for item_index, (item_key, item_label, current_value, unit, supports_threshold) in enumerate(available_items):
                                 old_rule = item_rules.get(item_key, {})
-                                digest = hashlib.sha256(item_key.encode("utf-8")).hexdigest()[:12]
+                                item_tag = f"{target_collector_id}_{target_key_tag}_{item_index}"
                                 row_cols = st.columns([3, 1, 1, 1])
-                                enabled = row_cols[0].checkbox(item_label, value=bool(old_rule.get("enabled", True)), key=f"snmp_item_enabled_{target_collector_id}_{digest}", help=f"Atual: {current_value if current_value is not None else 'sem valor reportado'} {unit}".strip())
+                                enabled = row_cols[0].checkbox(item_label, value=bool(old_rule.get("enabled", True)), key=f"snmp_item_enabled_{item_tag}", help=f"Atual: {current_value if current_value is not None else 'sem valor reportado'} {unit}".strip())
                                 item_rule: dict[str, Any] = {"enabled": enabled}
                                 if supports_threshold:
-                                    threshold_on = row_cols[1].checkbox("Threshold", value=old_rule.get("warn") is not None or old_rule.get("crit") is not None, key=f"snmp_item_thresh_on_{target_collector_id}_{digest}")
+                                    threshold_on = row_cols[1].checkbox("Threshold", value=old_rule.get("warn") is not None or old_rule.get("crit") is not None, key=f"snmp_item_thresh_on_{item_tag}")
                                     if threshold_on:
                                         try:
                                             default_value = float(current_value) if current_value is not None else 0.0
@@ -6300,8 +6311,8 @@ def render_monitoring_page(
                                             default_value = 0.0
                                         default_warn = float(old_rule.get("warn", max(1.0, default_value * 0.75)))
                                         default_crit = float(old_rule.get("crit", max(default_warn + 1.0, default_value * 0.9)))
-                                        warn_value = row_cols[2].number_input("Warn", min_value=0.0, max_value=1e15, value=default_warn, step=1.0, key=f"snmp_item_warn_{target_collector_id}_{digest}", label_visibility="collapsed")
-                                        crit_value = row_cols[3].number_input("Crit", min_value=0.0, max_value=1e15, value=max(default_warn, default_crit), step=1.0, key=f"snmp_item_crit_{target_collector_id}_{digest}", label_visibility="collapsed")
+                                        warn_value = row_cols[2].number_input("Warn", min_value=0.0, max_value=1e15, value=default_warn, step=1.0, key=f"snmp_item_warn_{item_tag}", label_visibility="collapsed")
+                                        crit_value = row_cols[3].number_input("Crit", min_value=0.0, max_value=1e15, value=max(default_warn, default_crit), step=1.0, key=f"snmp_item_crit_{item_tag}", label_visibility="collapsed")
                                         item_rule.update({"warn": warn_value, "crit": crit_value})
                                 new_item_rules[item_key] = item_rule
 
