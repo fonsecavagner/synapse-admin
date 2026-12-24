@@ -2,7 +2,7 @@
 
 O **Synapse Agent** é o agente oficial multiplataforma do Synapse Admin, escrito em **Go** e compilado como um **binário estático único (`CGO_ENABLED=0`)**. Ele opera em modo **push**: o agente sempre inicia a conexão de saída para a API do servidor Synapse Admin (porta padrão `8766`), usando criptografia assimétrica individual por máquina (`X25519 + Ed25519 + HKDF-SHA256 + AES-256-GCM`) e autenticação mútua.
 
-> **Versão 1.4.1.** Esta versão traz o SCA com múltiplos perfis (CIS, SSG, STIG e HardeningKitty selecionados pelo servidor conforme o sistema operacional e a categoria da máquina), política SCA com hash (`unchanged` evita reenvio de regras), inventário somente leitura de pacotes (`dpkg`, `rpm`, `apk`) para detecção de vulnerabilidades conhecidas (CVE) os comandos `synapse-agent sca results|rules|run` e a **janela horária** da coleta (ex.: só entre 01:00 e 05:00, no horário local do host). As máquinas devem ser atualizadas por **Solicitar atualização segura** ou **Atualizar todos os agentes** para receber as novas verificações.
+> **Versão 1.4.2.** A partir desta versão o serviço do agente é instalado blindado: no **Linux**, a unidade systemd `SynapseAgent.service` roda com capacidades mínimas, `ProtectSystem=strict`, `NoNewPrivileges` e escrita só nos diretórios do agente; no **Windows**, o serviço recebe DACL restrita (somente SYSTEM/Administradores), início automático atrasado, recuperação por falha e pastas com permissões protegidas. Veja a seção **Blindagem do serviço do agente** abaixo. > **Versão 1.4.1.** Esta versão traz o SCA com múltiplos perfis (CIS, SSG, STIG e HardeningKitty selecionados pelo servidor conforme o sistema operacional e a categoria da máquina), política SCA com hash (`unchanged` evita reenvio de regras), inventário somente leitura de pacotes (`dpkg`, `rpm`, `apk`) para detecção de vulnerabilidades conhecidas (CVE) os comandos `synapse-agent sca results|rules|run` e a **janela horária** da coleta (ex.: só entre 01:00 e 05:00, no horário local do host). As máquinas devem ser atualizadas por **Solicitar atualização segura** ou **Atualizar todos os agentes** para receber as novas verificações.
 
 ---
 
@@ -294,6 +294,75 @@ Verificação no macOS:
 ```bash
 sudo /usr/local/bin/synapse-agent status --config "/Library/Application Support/SynapseAgent/config.json"
 sudo launchctl list | grep SynapseAgent
+```
+
+---
+
+## 4.6 Blindagem do serviço do agente
+
+O agente precisa de privilégio elevado para ler `/etc/shadow`, listar regras de firewall (`nft`/`iptables`), varrer arquivos SUID/SGID, executar scripts locais e atualizar o próprio binário. Para reduzir o impacto caso algum script, plugin ou falha do agente seja explorado, o serviço é instalado **blindado** em todos os caminhos de instalação (script interativo e `install-service` manual).
+
+### Linux (systemd)
+
+`/etc/systemd/system/SynapseAgent.service` contém, além do `ExecStart` com o caminho real do binário e do `config.json`:
+
+| Diretiva | Efeito |
+|---|---|
+| `NoNewPrivileges=yes` | Processos e scripts não ganham privilégio extra (setuid/`sudo` interno falha). |
+| `CapabilityBoundingSet=...` | Só capacidades necessárias: leitura privilegiada, rede (SNMP, TCP/TLS/HTTP, ping, `nft list`), processos (`ps`/`ss -p`), SMART SATA/SCSI. Sem `CAP_SYS_ADMIN`, `CAP_SYS_MODULE`, `CAP_SYS_TIME`. |
+| `ProtectSystem=strict` + `ReadWritePaths=/etc/synapse-agent /usr/local/bin /var/log /var/tmp /run` | O resto do sistema de arquivos fica somente leitura; o agente só escreve onde precisa (config, spool, plugins, auto-atualização). |
+| `ProtectHome=read-only` | Diretórios de usuários não podem ser alterados. |
+| `PrivateTmp=yes` | `/tmp` privado do serviço. |
+| `ProtectKernelTunables/Modules/Logs`, `ProtectControlGroups`, `ProtectClock`, `ProtectHostname` | Kernel, módulos, `/proc/sys`, cgroups, relógio e hostname protegidos. |
+| `LockPersonality`, `RestrictRealtime`, `RestrictSUIDSGID` | Sem troca de personalidade, tempo real ou criação de arquivos SUID/SGID. |
+| `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK` | Só sockets usados pelo agente. |
+| `SystemCallFilter=@system-service` | Chamadas de sistema de serviço comum; as demais retornam `EPERM`. |
+
+Verificação no host:
+
+```bash
+sudo systemd-analyze security SynapseAgent.service   # exposição ~4.8 (OK)
+sudo systemctl cat SynapseAgent.service | grep -E 'ProtectSystem|CapabilityBoundingSet|NoNewPrivileges'
+```
+
+Ajustes pontuais sem editar o arquivo instalado (sobrevivem a atualizações do agente):
+
+```bash
+sudo systemctl edit SynapseAgent.service
+# Exemplo — script de cliente que precisa escrever em /opt:
+# [Service]
+# ReadWritePaths=/opt/meu-script
+# Exemplo — SMART de discos NVMe:
+# [Service]
+# CapabilityBoundingSet=... CAP_SYS_ADMIN
+```
+
+Efeitos conhecidos: plugins ou scripts que escrevem fora de `/etc/synapse-agent`, `/var/log`, `/tmp`, `/var/tmp` e `/run` falham (ponto de montagem somente leitura); SMART de NVMe pede `CAP_SYS_ADMIN` via drop-in; scripts com JIT (Node.js) funcionam, pois `MemoryDenyWriteExecute` não é usado; leitura de discos via SMART SATA/SCSI funciona (`CAP_SYS_RAWIO`).
+
+### Windows (Serviço do Windows)
+
+`install_windows.ps1` protege as pastas antes de copiar o binário:
+
+```powershell
+icacls "C:\Program Files\SynapseAgent" /inheritance:r /grant:r "SYSTEM:(OI)(CI)F" "Administradores:(OI)(CI)F" "Usuários:(OI)(CI)RX"
+icacls "C:\ProgramData\SynapseAgent"     /inheritance:r /grant:r "SYSTEM:(OI)(CI)F" "Administradores:(OI)(CI)F" "Usuários:(OI)(CI)RX"
+```
+
+(Nomes dos grupos traduzidos automaticamente pelo SID em cada idioma do Windows.)
+
+Depois da instalação do serviço, o agente aplica (idempotente, também na atualização):
+
+- **DACL restrita do serviço**: somente `SYSTEM` e `Administradores` podem iniciar, parar, reconfigurar ou consultar o serviço; usuários interativos perdem até a leitura.
+- **Início automático atrasado** (`SERVICE_CONFIG_DELAYED_AUTO_START_INFO`), reduzindo a janela após o logon.
+- **Recuperação por falha**: reinício em 60 s, 2 min e 5 min, com contador reiniciado a cada 24 h (equivale a `sc failure SynapseAgent reset= 86400 actions= restart/60000/restart/120000/restart/300000`).
+
+O `config.json` continua protegido por DACL restrita aplicada pelo próprio agente (SYSTEM + Administradores).
+
+Verificação no host (PowerShell como Administrador):
+
+```powershell
+sc.exe sdshow SynapseAgent      # deve conter apenas (A;;...;;;SY) e (A;;...;;;BA)
+sc.exe qfailure SynapseAgent
 ```
 
 ---

@@ -204,6 +204,40 @@ def _render_general_tab(st, *, db_ctx, db_path, get_fernet, settings, audit_even
     import sca_ui_catalog as ui_catalog
 
     if is_admin:
+        # Janela horária fora do formulário: o toggle libera os horários na hora,
+        # sem esperar o clique em "Salvar configuração SCA".
+        w1, w2, w3 = st.columns([1.6, 1, 1])
+        window_enabled = w1.toggle(
+            "Executar só dentro de uma janela horária",
+            value=bool(settings.get("window_enabled")),
+            key="sca_cfg_window_enabled",
+            help="Horário local de cada máquina (fuso do próprio host). Ex.: 01:00 às 05:00 evita a coleta no "
+                 "horário de pico. O agente espalha a coleta aleatoriamente dentro da janela. Fim menor que o "
+                 "início atravessa a meia-noite (ex.: 22:00 às 06:00). Vale para o SCA e para o inventário de CVE.",
+        )
+        hour_options = list(range(24))
+        window_start = w2.selectbox(
+            "Início da janela", hour_options,
+            index=hour_options.index(int(settings.get("window_start", 1))),
+            format_func=lambda h: f"{h:02d}:00", key="sca_cfg_window_start",
+            disabled=not window_enabled,
+        )
+        window_end = w3.selectbox(
+            "Fim da janela", hour_options,
+            index=hour_options.index(int(settings.get("window_end", 5))),
+            format_func=lambda h: f"{h:02d}:00", key="sca_cfg_window_end",
+            disabled=not window_enabled,
+        )
+        if window_enabled and int(window_start) == int(window_end):
+            st.warning("Início e fim iguais desligam a janela: a coleta vale para qualquer horário.")
+        elif window_enabled:
+            st.caption(f"Janela ativa: **{sca.window_label({'window_enabled': True, 'window_start': window_start, 'window_end': window_end})}** "
+                       "no horário local de cada máquina. Agentes fora desse intervalo fazem a coleta "
+                       "na próxima abertura da janela, sem perder a execução do dia. "
+                       "Clique em **Salvar configuração SCA** para enviar aos agentes.")
+        else:
+            st.caption("Janela desligada: cada agente coleta no horário em que completou o intervalo desde a última execução.")
+
         with st.form("sca_settings_form", clear_on_submit=False):
             c1, c2 = st.columns([1.2, 2])
             enabled = c1.toggle("Ativar a avaliação SCA nos agentes", value=bool(settings["enabled"]), key="sca_cfg_enabled")
@@ -215,36 +249,6 @@ def _render_general_tab(st, *, db_ctx, db_path, get_fernet, settings, audit_even
             cpu_day, cpu_month = FREQUENCY_COST[int(runs)]
             st.caption(f"Custo estimado por máquina: **{cpu_day}** ({cpu_month}) com o CIS Nível 1; "
                        f"{FREQUENCY_NOTES[int(runs)]} Com mais perfis: {ui_catalog.cost_label(chosen, int(runs))}.")
-            w1, w2, w3 = st.columns([1.6, 1, 1])
-            window_enabled = w1.toggle(
-                "Executar só dentro de uma janela horária",
-                value=bool(settings.get("window_enabled")),
-                key="sca_cfg_window_enabled",
-                help="Horário local de cada máquina (fuso do próprio host). Ex.: 01:00 às 05:00 evita a coleta no "
-                     "horário de pico. O agente espalha a coleta aleatoriamente dentro da janela. Fim menor que o "
-                     "início atravessa a meia-noite (ex.: 22:00 às 06:00). Vale para o SCA e para o inventário de CVE.",
-            )
-            hour_options = list(range(24))
-            window_start = w2.selectbox(
-                "Início da janela", hour_options,
-                index=hour_options.index(int(settings.get("window_start", 1))),
-                format_func=lambda h: f"{h:02d}:00", key="sca_cfg_window_start",
-                disabled=not window_enabled,
-            )
-            window_end = w3.selectbox(
-                "Fim da janela", hour_options,
-                index=hour_options.index(int(settings.get("window_end", 5))),
-                format_func=lambda h: f"{h:02d}:00", key="sca_cfg_window_end",
-                disabled=not window_enabled,
-            )
-            if window_enabled and int(window_start) == int(window_end):
-                st.warning("Início e fim iguais desligam a janela: a coleta vale para qualquer horário.")
-            elif window_enabled:
-                st.caption(f"Janela ativa: **{sca.window_label({'window_enabled': True, 'window_start': window_start, 'window_end': window_end})}** "
-                           "no horário local de cada máquina. Agentes desligados fora desse intervalo fazem a coleta "
-                           "na próxima abertura da janela, sem perder a execução do dia.")
-            else:
-                st.caption("Janela desligada: cada agente coleta no horário em que completou o intervalo desde a última execução.")
             c3, c4, c5 = st.columns(3)
             learning = c3.toggle("Aprender comportamento (reduzir falsos positivos)", value=bool(settings["learning_enabled"]), key="sca_cfg_learning")
             min_runs = c4.number_input("Execuções consecutivas para aprender", min_value=2, max_value=10, value=int(settings["learning_min_runs"]), step=1, key="sca_cfg_min_runs")

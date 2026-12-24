@@ -79,6 +79,7 @@ if [[ -f "$CFG" && -x "$TARGET_BIN" ]]; then
   trap - ERR INT TERM
   rm -f "$BACKUP_BIN"
   echo "Agente atualizado sem novo pareamento; identidade, token/chaves e config.json foram preservados."
+  echo "Blindagem systemd reaplicada; verifique com: systemd-analyze security SynapseAgent.service"
   exit 0
 fi
 
@@ -121,3 +122,5 @@ unset TOKEN
 
 start_agent_service
 echo "SynapseAgent instalado e iniciado como serviço systemd."
+echo "Blindagem systemd aplicada (capacidades mínimas, ProtectSystem=strict, NoNewPrivileges)."
+echo "Verifique com: systemd-analyze security SynapseAgent.service"
