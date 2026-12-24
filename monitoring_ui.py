@@ -6064,20 +6064,46 @@ def render_monitoring_page(
             _, editor_machine_entries = _build_agent_editor_machine_entries(
                 management_enriched, snmp_rows, selected_editor_client
             )
-            editor_sel_col, editor_new_col = st.columns([4, 1.5], vertical_alignment="bottom", gap="small")
-            with editor_sel_col:
-                if editor_machine_entries:
-                    selected_editor_machine_key = st.selectbox(
-                        "Máquina monitorada (agente ou SNMP)",
-                        options=list(editor_machine_entries),
-                        format_func=lambda key: editor_machine_entries[key]["label"],
-                        key="monitoring_agent_editor_machine_v2",
-                        help="A lista inclui as máquinas com agente e os dispositivos SNMP coletados. Escolha um cliente ou Todos os clientes.",
+            # Dois drop/downs: tipo (máquinas com agente ou dispositivos SNMP) e a máquina.
+            _editor_kind_labels = {"agent": "Máquinas com agente", "snmp": "Dispositivos SNMP"}
+            editor_kinds = [kind for kind in ("agent", "snmp")
+                            if any(entry["kind"] == kind for entry in editor_machine_entries.values())]
+            editor_cols = [1.45, 2.9, 1.5] if len(editor_kinds) > 1 else [4, 1.5]
+            editor_columns = st.columns(editor_cols, vertical_alignment="bottom", gap="small")
+            editor_kind = editor_kinds[0] if editor_kinds else "agent"
+            if len(editor_kinds) > 1:
+                with editor_columns[0]:
+                    editor_kind = st.selectbox(
+                        "Tipo de máquina monitorada", editor_kinds,
+                        format_func=_editor_kind_labels.get,
+                        key="monitoring_agent_editor_kind_v3",
+                        help="Máquinas com agente SynapseAgent ou dispositivos monitorados via SNMP por um agente coletor.",
                     )
-                    selected_editor_machine = editor_machine_entries[selected_editor_machine_key]
+            editor_sel_col, editor_new_col = editor_columns[-2], editor_columns[-1]
+            kind_entries = {key: entry for key, entry in editor_machine_entries.items() if entry["kind"] == editor_kind}
+            current_choice = st.session_state.get("monitoring_agent_editor_machine_v2")
+            if current_choice is not None and current_choice not in kind_entries:
+                # Evita "valor fora das opções" ao trocar o tipo ou o cliente.
+                st.session_state.pop("monitoring_agent_editor_machine_v2", None)
+            with editor_sel_col:
+                if kind_entries:
+                    snmp_count = sum(1 for entry in editor_machine_entries.values() if entry["kind"] == "snmp")
+                    selected_editor_machine_key = st.selectbox(
+                        "Máquina monitorada (agente)" if editor_kind == "agent" else "Dispositivo SNMP monitorado",
+                        options=list(kind_entries),
+                        format_func=lambda key: kind_entries[key]["label"],
+                        key="monitoring_agent_editor_machine_v2",
+                        help=("Máquinas com agente SynapseAgent. Os dispositivos SNMP aparecem no tipo "
+                              f"'Dispositivos SNMP' ({snmp_count}). Escolha um cliente ou Todos os clientes.")
+                        if editor_kind == "agent" else
+                        "Dispositivos monitorados via SNMP por um agente coletor do mesmo cliente.",
+                    )
+                    selected_editor_machine = kind_entries[selected_editor_machine_key]
                 else:
                     selected_editor_machine = None
-                    st.info("Nenhuma máquina monitorada por agente ou SNMP encontrada para este cliente.")
+                    st.info("Nenhuma máquina monitorada por agente ou SNMP encontrada para este cliente."
+                            if editor_kind == "agent" and not editor_machine_entries
+                            else "Nenhuma máquina deste tipo encontrada para este cliente.")
             new_target_allowed = bool(can_edit_monitoring or is_admin_user)
             if editor_new_col.button(
                 "Cadastrar alvo SNMP", key="snmp_new_target_toggle", disabled=not new_target_allowed,
@@ -6421,6 +6447,8 @@ def render_monitoring_page(
                     if (snmp_row and int(snmp_row.get("collector_machine_id") or 0) == int(collector_id)
                             and str(snmp_row.get("target_name") or "").casefold() == str(target_name).casefold()
                             and str(snmp_row.get("target_host") or "").casefold() == str(target_host).casefold()):
+                        if "monitoring_agent_editor_kind_v3" in st.session_state:
+                            st.session_state["monitoring_agent_editor_kind_v3"] = "snmp"
                         st.session_state["monitoring_agent_editor_machine_v2"] = entry_key
                         return
 

@@ -165,9 +165,10 @@ def render_sca_admin_panel(st, *, db_ctx, db_path, get_fernet, audit_event, user
         state = "ATIVA" if settings["enabled"] else "DESATIVADA"
         labels = ", ".join(sca.profile_label(profile) for profile in chosen) or "—"
         vuln_state = " · vulnerabilidades (CVE) ativas" if settings["vuln_enabled"] else ""
+        window_state = f" · janela {sca.window_label(settings)}" if sca.sca_window(settings) else ""
         st.caption(
             "O agente executa localmente, somente leitura, os catálogos selecionados e envia o resultado pela telemetria "
-            f"criptografada. Perfis: **{labels}**{vuln_state}. Situação atual: **{state}**."
+            f"criptografada. Perfis: **{labels}**{vuln_state}{window_state}. Situação atual: **{state}**."
         )
         tabs = st.tabs([
             "Geral", "Perfis de verificação", "Catálogos e atualizações", "Conformidade (CIS Controls v8)",
@@ -214,6 +215,36 @@ def _render_general_tab(st, *, db_ctx, db_path, get_fernet, settings, audit_even
             cpu_day, cpu_month = FREQUENCY_COST[int(runs)]
             st.caption(f"Custo estimado por máquina: **{cpu_day}** ({cpu_month}) com o CIS Nível 1; "
                        f"{FREQUENCY_NOTES[int(runs)]} Com mais perfis: {ui_catalog.cost_label(chosen, int(runs))}.")
+            w1, w2, w3 = st.columns([1.6, 1, 1])
+            window_enabled = w1.toggle(
+                "Executar só dentro de uma janela horária",
+                value=bool(settings.get("window_enabled")),
+                key="sca_cfg_window_enabled",
+                help="Horário local de cada máquina (fuso do próprio host). Ex.: 01:00 às 05:00 evita a coleta no "
+                     "horário de pico. O agente espalha a coleta aleatoriamente dentro da janela. Fim menor que o "
+                     "início atravessa a meia-noite (ex.: 22:00 às 06:00). Vale para o SCA e para o inventário de CVE.",
+            )
+            hour_options = list(range(24))
+            window_start = w2.selectbox(
+                "Início da janela", hour_options,
+                index=hour_options.index(int(settings.get("window_start", 1))),
+                format_func=lambda h: f"{h:02d}:00", key="sca_cfg_window_start",
+                disabled=not window_enabled,
+            )
+            window_end = w3.selectbox(
+                "Fim da janela", hour_options,
+                index=hour_options.index(int(settings.get("window_end", 5))),
+                format_func=lambda h: f"{h:02d}:00", key="sca_cfg_window_end",
+                disabled=not window_enabled,
+            )
+            if window_enabled and int(window_start) == int(window_end):
+                st.warning("Início e fim iguais desligam a janela: a coleta vale para qualquer horário.")
+            elif window_enabled:
+                st.caption(f"Janela ativa: **{sca.window_label({'window_enabled': True, 'window_start': window_start, 'window_end': window_end})}** "
+                           "no horário local de cada máquina. Agentes desligados fora desse intervalo fazem a coleta "
+                           "na próxima abertura da janela, sem perder a execução do dia.")
+            else:
+                st.caption("Janela desligada: cada agente coleta no horário em que completou o intervalo desde a última execução.")
             c3, c4, c5 = st.columns(3)
             learning = c3.toggle("Aprender comportamento (reduzir falsos positivos)", value=bool(settings["learning_enabled"]), key="sca_cfg_learning")
             min_runs = c4.number_input("Execuções consecutivas para aprender", min_value=2, max_value=10, value=int(settings["learning_min_runs"]), step=1, key="sca_cfg_min_runs")
@@ -234,9 +265,13 @@ def _render_general_tab(st, *, db_ctx, db_path, get_fernet, settings, audit_even
                     "learning_min_runs": int(min_runs), "learning_max_days": int(max_days),
                     "stale_hours": int(stale), "elevate_overall": elevate, "notify": notify,
                     "os_enabled": {"linux": os_linux, "windows": os_windows},
+                    "window_enabled": bool(window_enabled), "window_start": int(window_start),
+                    "window_end": int(window_end),
                 }, actor=_actor(user))
                 _safe_audit(audit_event, "UPDATE_SCA_SETTINGS", "integration_settings", "sca_settings",
-                            {"enabled": enabled, "runs_per_day": int(runs), "learning": learning})
+                            {"enabled": enabled, "runs_per_day": int(runs), "learning": learning,
+                             "window": sca.window_label({"window_enabled": window_enabled, "window_start": window_start,
+                                                         "window_end": window_end})})
                 st.success("Configuração salva. Os agentes recebem a nova política na próxima telemetria.")
                 st.rerun()
             except Exception as exc:  # noqa: BLE001
@@ -512,7 +547,7 @@ def render_sca_machine_body(
         st.info(
             "Esta máquina ainda não enviou avaliação SCA. Ative a avaliação em "
             "'Agentes, Chaves e SNMP' › 'Avaliação de Segurança (SCA)' › 'Perfis de verificação' "
-            "(é preciso o agente 1.4.0 ou superior)."
+            "(é preciso o agente 1.4.1 ou superior)."
         )
         return
     if sca_alerts:

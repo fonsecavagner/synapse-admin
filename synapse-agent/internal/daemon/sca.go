@@ -20,6 +20,64 @@ const (
 	scaJitterMaxSeconds   = 900   // espalha execuções de agentes no mesmo horário
 )
 
+// scaWindow devolve a janela horária local ativa (início, fim, true). Sem janela,
+// janela inválida ou início igual ao fim, devolve false.
+func scaWindow(p *config.SCAPolicy) (int, int, bool) {
+	if p == nil || p.WindowStart == nil || p.WindowEnd == nil {
+		return 0, 0, false
+	}
+	start, end := *p.WindowStart, *p.WindowEnd
+	if start < 0 || start > 23 || end < 0 || end > 23 || start == end {
+		return 0, 0, false
+	}
+	return start, end, true
+}
+
+// inSCAWindow informa se a hora local de t está dentro da janela [start, end).
+func inSCAWindow(t time.Time, start, end int) bool {
+	h := t.Hour()
+	if start < end {
+		return h >= start && h < end
+	}
+	return h >= start || h < end // atravessa a meia-noite
+}
+
+// nextWindowOpen devolve o instante em que a janela abre a partir de t (inclusive).
+func nextWindowOpen(t time.Time, start int) time.Time {
+	open := time.Date(t.Year(), t.Month(), t.Day(), start, 0, 0, 0, t.Location())
+	if !t.Before(open) {
+		open = open.AddDate(0, 0, 1)
+	}
+	return open
+}
+
+// windowSpread espalha a coleta dentro da janela: até 1 hora ou até o tamanho da janela.
+func windowSpread(start, end int) time.Duration {
+	hours := end - start
+	if hours <= 0 {
+		hours += 24
+	}
+	limit := time.Duration(hours) * time.Hour
+	if limit > time.Hour {
+		limit = time.Hour
+	}
+	return time.Duration(rand.Int64N(int64(limit/time.Minute)+1)) * time.Minute
+}
+
+// scaNextRun calcula o horário da próxima coleta. Com janela, a coleta cai sempre
+// dentro dela (a janela só atrasa, nunca antecipa, o intervalo configurado).
+func scaNextRun(now time.Time, iv time.Duration, p *config.SCAPolicy) time.Time {
+	start, end, ok := scaWindow(p)
+	if !ok {
+		return now.Add(iv).Add(time.Duration(rand.Int64N(int64(scaJitterMaxSeconds))) * time.Second)
+	}
+	candidate := now.Add(iv)
+	if inSCAWindow(candidate, start, end) {
+		return candidate
+	}
+	return nextWindowOpen(candidate, start).Add(windowSpread(start, end))
+}
+
 func scaInterval(p *config.SCAPolicy) time.Duration {
 	iv := p.IntervalSeconds
 	if iv < scaMinIntervalSeconds || iv > scaMaxIntervalSeconds {
@@ -43,6 +101,7 @@ func applySCAPolicy(cfg *config.Config, p *config.SCAPolicy) bool {
 			cfg.SCA.IntervalSeconds = p.IntervalSeconds
 			cfg.SCA.Learning = p.Learning
 			cfg.SCA.Profile, cfg.SCA.Profiles, cfg.SCA.Benchmark, cfg.SCA.Category = p.Profile, p.Profiles, p.Benchmark, p.Category
+			cfg.SCA.WindowStart, cfg.SCA.WindowEnd = p.WindowStart, p.WindowEnd
 			return applySCAVulnPolicy(cfg, p)
 		}
 		if cfg.SCA == nil {
@@ -106,9 +165,13 @@ func maybeRunVuln(ctx context.Context, cfg *config.Config, logger *log.Logger) {
 	if cfg.VulnLastRun != nil && now.Unix() < cfg.VulnNextRunAt {
 		return
 	}
+	if start, end, ok := scaWindow(p); ok && !inSCAWindow(now, start, end) {
+		cfg.VulnNextRunAt = nextWindowOpen(now, start).Unix()
+		return
+	}
 	inv := collector.CollectVulnInventory(ctx)
 	cfg.VulnLastRun = &inv
-	cfg.VulnNextRunAt = now.Add(vulnInterval(p)).Add(time.Duration(rand.Int64N(int64(scaJitterMaxSeconds))) * time.Second).Unix()
+	cfg.VulnNextRunAt = scaNextRun(now, vulnInterval(p), p).Unix()
 	if logger != nil {
 		extra := ""
 		if inv.Error != "" {
@@ -136,9 +199,18 @@ func maybeRunSCA(ctx context.Context, cfg *config.Config, logger *log.Logger) {
 	if !due {
 		return
 	}
+	if start, end, ok := scaWindow(p); ok && !inSCAWindow(now, start, end) {
+		// Fora da janela: espera a próxima abertura sem perder a execução.
+		cfg.SCANextRunAt = nextWindowOpen(now, start).Unix()
+		if logger != nil {
+			logger.Printf("SCA %02d:00-%02d:00: coleta adiada para a janela horária (%s)", start, end,
+				nextWindowOpen(now, start).Format(time.RFC3339))
+		}
+		return
+	}
 	run := collector.RunSCA(ctx, *p)
 	cfg.SCALastRun = &run
-	cfg.SCANextRunAt = now.Add(iv).Add(time.Duration(rand.Int64N(int64(scaJitterMaxSeconds))) * time.Second).Unix()
+	cfg.SCANextRunAt = scaNextRun(now, iv, p).Unix()
 	if logger != nil {
 		extra := ""
 		if run.Error != "" {

@@ -324,3 +324,19 @@ def test_every_bundled_profile_validates_and_has_unique_ids():
         names.add(path.stem)
         assert sca_catalog.profile_platform(doc)
     assert {"linux-cis-l1", "windows-cis-l1", "ssg-rhel9-stig", "hardeningkitty-ms-baseline"} <= names
+
+
+def test_window_settings_and_policy():
+    off = sca.normalize_sca_settings({})
+    assert off["window_enabled"] is False and sca.sca_window(off) is None
+    assert "window_start" not in sca.build_sca_policy(FakeConn(), _reg(), sca.normalize_sca_settings({"enabled": True}))
+    on = sca.normalize_sca_settings({"enabled": True, "window_enabled": True, "window_start": 1, "window_end": 5})
+    assert sca.sca_window(on) == (1, 5)
+    policy = sca.build_sca_policy(FakeConn(), _reg(), on)
+    assert (policy["window_start"], policy["window_end"]) == (1, 5)
+    assert sca.sca_window(sca.normalize_sca_settings({"window_enabled": True, "window_start": 22, "window_end": 6})) == (22, 6)
+    assert sca.sca_window(sca.normalize_sca_settings({"window_enabled": True, "window_start": 4, "window_end": 4})) is None
+    clamped = sca.normalize_sca_settings({"window_enabled": True, "window_start": -3, "window_end": 40})
+    assert (clamped["window_start"], clamped["window_end"]) == (0, 23)
+    assert "atravessa" in sca.window_label({"window_enabled": True, "window_start": 22, "window_end": 6})
+    assert sca.window_label(off) == "qualquer horário"

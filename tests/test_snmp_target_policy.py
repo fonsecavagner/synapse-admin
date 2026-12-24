@@ -197,9 +197,17 @@ def test_snmp_target_save_and_remove_buttons_share_bottom_aligned_row():
 def test_snmp_new_target_button_next_to_machine_selector():
     root = Path(__file__).resolve().parents[1]
     source = (root / "monitoring_ui.py").read_text(encoding="utf-8")
-    start = source.index('editor_sel_col, editor_new_col = st.columns([4, 1.5]')
+    start = source.index('editor_columns = st.columns(editor_cols')
     section = source[start:source.index("if selected_editor_machine and selected_editor_machine.get", start)]
-    assert '"Máquina monitorada (agente ou SNMP)"' in section
+    assert '"Tipo de máquina monitorada"' in section
+    assert 'key="monitoring_agent_editor_kind_v3"' in section
+    assert '"Máquina monitorada (agente)" if editor_kind == "agent" else "Dispositivo SNMP monitorado"' in section
+    assert '"Cadastrar alvo SNMP"' in section
+    assert "_render_snmp_target_registration(" in section
+    # Ao abrir um alvo pela lista de coletores, o tipo muda para Dispositivos SNMP.
+    opener = source[source.index("def _open_snmp_target_entry"):]
+    opener = opener[:opener.index("for item in management_enriched")]
+    assert 'st.session_state["monitoring_agent_editor_kind_v3"] = "snmp"' in opener
     assert '"Cadastrar alvo SNMP"' in section
     assert "_render_snmp_target_registration(" in section
 
