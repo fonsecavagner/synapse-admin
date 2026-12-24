@@ -3191,11 +3191,44 @@ def prune_discovered_entities(conn: Any, *, retention_days: Any = _DISCOVERY_RET
 
 MAX_SEQ_JUMP = 10000  # Saltos de sequência maiores são rejeitados (proteção contra abuso).
 
-def _build_sca_reply(main_conn: Any, fernet: Any, reg: Any) -> dict[str, Any] | None:
-    """Política SCA (CIS Nível 1) para o agente, ou None quando desligada."""
+def _process_vuln_payload(
+    telemetry_conn: Any, main_conn: Any, machine_id: int, client_id: int, vuln_payload: dict[str, Any],
+    received_at: str, sca_settings: dict[str, Any], *, current_is_newer: bool,
+) -> dict[str, Any]:
+    """Processa o inventário só quando ele muda; nos demais ciclos reaproveita o resultado."""
+    import sca_vuln as _vuln
+    collected_at = str(vuln_payload.get("collected_at") or "")[:40]
+    if collected_at and current_is_newer:
+        _vuln.ensure_vuln_schema(telemetry_conn)
+        last = telemetry_conn.execute(
+            "SELECT collected_at FROM vuln_runs WHERE machine_id=%s ORDER BY received_at DESC, id DESC LIMIT 1",
+            (int(machine_id),),
+        ).fetchone()
+        if last and str(last["collected_at"] or "") == collected_at:
+            states = _vuln.vuln_previous_states(telemetry_conn, machine_id)
+            overall = "CRIT" if any(v == "CRIT" for v in states.values()) else ("WARN" if states else "OK")
+            return {"states": states, "alerts": [], "security_events": [], "overall": overall}
+    return _vuln.process_vuln_inventory(
+        telemetry_conn, main_conn, machine_id, client_id, vuln_payload, received_at,
+        settings=sca_settings, current_is_newer=current_is_newer,
+    )
+
+
+def _build_sca_reply(main_conn: Any, fernet: Any, reg: Any, sca_payload: Any = None) -> dict[str, Any] | None:
+    """Política SCA para o agente, ou None quando desligada.
+
+    Quando a telemetria trouxe o último resultado SCA com o mesmo hash de regras
+    e o agente anuncia ``supports_delta``, a resposta leva só o hash (as regras já
+    estão aplicadas no agente), reduzindo a banda da telemetria.
+    """
     try:
         import security_sca as _sca
-        return _sca.build_sca_policy(main_conn, reg, _sca.load_sca_settings(main_conn, fernet))
+        payload = sca_payload if isinstance(sca_payload, dict) else {}
+        return _sca.build_sca_policy(
+            main_conn, reg, _sca.load_sca_settings(main_conn, fernet),
+            agent_policy_hash=str(payload.get("policy_hash") or "")[:64],
+            agent_supports_delta=bool(payload.get("supports_delta")),
+        )
     except Exception:  # noqa: BLE001
         logging.getLogger("synapse_sca").warning("sca_policy_build_failed", exc_info=True)
         return None
@@ -3420,6 +3453,7 @@ def ingest_encrypted_telemetry(
     )
     sca_payload = payload.get("sca") if isinstance(payload.get("sca"), dict) else None
     sca_result: dict[str, Any] = {"states": {}, "alerts": [], "security_events": [], "overall": "OK"}
+    sca_settings: dict[str, Any] = {}
     try:
         import security_sca as _sca
         sca_settings = _sca.load_sca_settings(main_conn, fernet)
@@ -3446,6 +3480,30 @@ def ingest_encrypted_telemetry(
                     overall_status = _sca.worst_status(overall_status, "WARN")
     except Exception:  # noqa: BLE001 - SCA nunca deve impedir a ingestão de telemetria
         logging.getLogger("synapse_sca").exception("sca_processing_failed")
+    vuln_result: dict[str, Any] = {"states": {}, "alerts": [], "security_events": [], "overall": "OK"}
+    try:
+        import sca_vuln as _vuln
+        if not sca_settings:
+            import security_sca as _sca_mod
+            sca_settings = _sca_mod.load_sca_settings(main_conn, fernet)
+        vuln_payload = payload.get("vuln") if isinstance(payload.get("vuln"), dict) else None
+        if vuln_payload is not None:
+            vuln_result = _process_vuln_payload(
+                telemetry_conn, main_conn, machine_id, client_id, vuln_payload, received_at,
+                sca_settings, current_is_newer=current_is_newer,
+            )
+            if vuln_result.get("states"):
+                service_states.update(vuln_result["states"])
+                alerts.extend(vuln_result["alerts"])
+                if sca_settings.get("elevate_overall"):
+                    overall_status = _sca_mod.worst_status(overall_status, str(vuln_result.get("overall") or "OK"))
+        elif current_is_newer and sca_settings.get("vuln_enabled"):
+            restored = _vuln.vuln_previous_states(telemetry_conn, machine_id)
+            service_states.update(restored)
+        elif current_is_newer:
+            _vuln.prune_machine(telemetry_conn, machine_id)
+    except Exception:  # noqa: BLE001 - inventário de vulnerabilidades nunca impede a ingestão
+        logging.getLogger("synapse_sca_vuln").exception("vuln_processing_failed")
     previous_service_statuses = (
         _load_monitoring_service_statuses(telemetry_conn, machine_id)
         if service_states and current_is_newer else {}
@@ -3514,6 +3572,8 @@ def ingest_encrypted_telemetry(
         None,
     )
     new_security_events: list[dict[str, Any]] = []
+    if vuln_result.get("security_events"):
+        new_security_events.extend(vuln_result["security_events"])
     if sca_result.get("security_events"):
         new_security_events.extend(sca_result["security_events"])
     if current_security and current_is_newer:
@@ -3880,7 +3940,7 @@ def ingest_encrypted_telemetry(
             "remote_plugins": remote_plugins,
             "disabled_plugin_names": monitoring_rules.get("disabled_plugin_names", []),
             "agent_update": agent_update,
-            "sca": _build_sca_reply(main_conn, fernet, reg),
+            "sca": _build_sca_reply(main_conn, fernet, reg, payload.get("sca")),
         },
     }
     reply_nonce = os.urandom(12)

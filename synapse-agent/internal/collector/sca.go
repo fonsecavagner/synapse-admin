@@ -25,7 +25,7 @@ import (
 )
 
 const (
-	scaMaxRules      = 200
+	scaMaxRules      = 600
 	scaMaxListItems  = 64
 	scaMaxFieldLen   = 300
 	scaExecTimeout   = 150 * time.Second
@@ -208,6 +208,20 @@ func buildSCAInput(policy config.SCAPolicy) (string, error) {
 	return b.String(), nil
 }
 
+// scaProfiles normaliza a lista de perfis aplicados (máx. 10).
+func scaProfiles(policy config.SCAPolicy) []string {
+	out := make([]string, 0, len(policy.Profiles))
+	for _, name := range policy.Profiles {
+		if f := scaField(name); f != "" && len(out) < 10 {
+			out = append(out, f)
+		}
+	}
+	if len(out) == 0 && policy.Profile != "" {
+		out = append(out, scaField(policy.Profile))
+	}
+	return out
+}
+
 func sortStrings(s []string) {
 	for i := 1; i < len(s); i++ {
 		for j := i; j > 0 && s[j] < s[j-1]; j-- {
@@ -239,10 +253,12 @@ func scaWorst(a, b string) string {
 func RunSCA(ctx context.Context, policy config.SCAPolicy) config.SCARun {
 	started := time.Now()
 	run := config.SCARun{
-		Profile:     scaField(policy.Profile),
-		PolicyHash:  scaField(policy.RulesHash),
-		EvaluatedAt: started.UTC().Format(time.RFC3339),
-		Overall:     "OK",
+		Profile:       scaField(policy.Profile),
+		Profiles:      scaProfiles(policy),
+		SupportsDelta: true,
+		PolicyHash:    scaField(policy.RulesHash),
+		EvaluatedAt:   started.UTC().Format(time.RFC3339),
+		Overall:       "OK",
 	}
 	finish := func(err error) config.SCARun {
 		if err != nil {

@@ -1142,6 +1142,56 @@ def _initialize_db_schema():
                 UNIQUE(machine_id, rule_id, value_key, source)
             );
             CREATE INDEX IF NOT EXISTS idx_sca_exceptions_machine ON sca_exceptions(machine_id, status);
+            CREATE TABLE IF NOT EXISTS sca_catalog_profiles (
+                profile TEXT NOT NULL,
+                version INTEGER NOT NULL,
+                status TEXT NOT NULL CHECK(status IN ('active','superseded','pending','rejected','retired')),
+                os TEXT NOT NULL,
+                categories TEXT NOT NULL DEFAULT '[]',
+                family TEXT NOT NULL DEFAULT 'custom',
+                benchmark TEXT NOT NULL DEFAULT '',
+                description TEXT NOT NULL DEFAULT '',
+                upstream_version TEXT NOT NULL DEFAULT '',
+                source_json TEXT NOT NULL DEFAULT '{}',
+                rules_json TEXT NOT NULL,
+                rules_count INTEGER NOT NULL DEFAULT 0,
+                checksum TEXT NOT NULL DEFAULT '',
+                origin TEXT NOT NULL DEFAULT 'builtin' CHECK(origin IN ('builtin','import','feed')),
+                origin_ref TEXT NOT NULL DEFAULT '',
+                changelog_json TEXT NOT NULL DEFAULT '{}',
+                created_by TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                approved_by TEXT NOT NULL DEFAULT '',
+                approved_at TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY(profile, version)
+            );
+            CREATE INDEX IF NOT EXISTS idx_sca_catalog_status ON sca_catalog_profiles(status, profile);
+            CREATE TABLE IF NOT EXISTS sca_catalog_events (
+                id BIGSERIAL PRIMARY KEY,
+                profile TEXT NOT NULL DEFAULT '',
+                version INTEGER NOT NULL DEFAULT 0,
+                action TEXT NOT NULL,
+                actor TEXT NOT NULL DEFAULT '',
+                detail_json TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS vuln_osv_cache (
+                qkey TEXT PRIMARY KEY,
+                ecosystem TEXT NOT NULL,
+                name TEXT NOT NULL,
+                version TEXT NOT NULL,
+                checked_at TEXT NOT NULL,
+                findings_json TEXT NOT NULL DEFAULT '[]'
+            );
+            CREATE TABLE IF NOT EXISTS vuln_osv_details (
+                vuln_id TEXT PRIMARY KEY,
+                checked_at TEXT NOT NULL,
+                severity TEXT NOT NULL DEFAULT 'unknown',
+                cvss REAL NOT NULL DEFAULT 0,
+                summary TEXT NOT NULL DEFAULT '',
+                fixed_version TEXT NOT NULL DEFAULT '',
+                aliases_json TEXT NOT NULL DEFAULT '[]'
+            );
         """)
         conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_machines_client_number ON machines(client_id,client_machine_number)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_machines_client ON machines(client_id)")
@@ -3653,6 +3703,19 @@ def monitor_idle_session():
 get_fernet()
 configure_session_logger()
 init_db()
+_SCA_CATALOG_BOOTSTRAPPED = globals().get("_SCA_CATALOG_BOOTSTRAPPED", False)
+if not _SCA_CATALOG_BOOTSTRAPPED:
+    try:
+        import sca_catalog_store as _sca_catalog_store
+        import security_sca as _security_sca_boot
+        with db() as _sca_conn:
+            _sca_boot_settings = _security_sca_boot.load_sca_settings(_sca_conn, get_fernet())
+            _sca_catalog_store.sync_builtin_profiles(
+                _sca_conn, auto_approve=bool(_sca_boot_settings.get("auto_approve_builtin")))
+        _SCA_CATALOG_BOOTSTRAPPED = True
+    except Exception:  # noqa: BLE001 - catálogo nunca deve impedir a inicialização do painel
+        import logging as _sca_logging
+        _sca_logging.getLogger("synapse_sca").warning("sca_catalog_bootstrap_failed", exc_info=True)
 if os.getenv("SYNAPSE_TICKET_WORKER_MANAGED") != "1" and os.getenv("SYNAPSE_DISABLE_INLINE_TICKET_WORKER") != "1":
     start_background_worker(DB_PATH)
 auth_cookie_controller = HttpOnlyAuthCookieController(key=AUTH_COOKIE_CONTROLLER_KEY)

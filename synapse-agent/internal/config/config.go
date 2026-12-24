@@ -17,7 +17,7 @@ import (
 	agentcrypto "synapse-agent/internal/crypto"
 )
 
-const AgentVersion = "1.3.0"
+const AgentVersion = "1.4.0"
 
 // AllowedIntervals defines the installation-selectable push intervals in seconds:
 // 1m (default), 2m, 3m, 5m.
@@ -135,12 +135,15 @@ type Config struct {
 	ServerRESTSealedB64 string             `json:"server_rest_api_sealed_b64,omitempty"`
 	// Security Configuration Assessment (SCA): política selada em disco, última
 	// execução (enviada na telemetria em "sca") e próximo horário agendado (epoch).
-	SCA           *SCAPolicy `json:"-"`
-	SCASealedB64  string     `json:"sca_sealed_b64,omitempty"`
-	SCALastRun    *SCARun    `json:"sca_last_run,omitempty"`
-	SCANextRunAt  int64      `json:"sca_next_run_at,omitempty"`
-	Revoked       bool       `json:"revoked,omitempty"`
-	RevokedReason string     `json:"revoked_reason,omitempty"`
+	SCA           *SCAPolicy     `json:"-"`
+	SCASealedB64  string         `json:"sca_sealed_b64,omitempty"`
+	SCALastRun    *SCARun        `json:"sca_last_run,omitempty"`
+	VulnLastRun   *VulnInventory `json:"vuln_last_run,omitempty"`
+	VulnNextRunAt int64          `json:"vuln_next_run_at,omitempty"`
+	VulnHash      string         `json:"vuln_hash,omitempty"`
+	SCANextRunAt  int64          `json:"sca_next_run_at,omitempty"`
+	Revoked       bool           `json:"revoked,omitempty"`
+	RevokedReason string         `json:"revoked_reason,omitempty"`
 }
 
 // DefaultConfigPath returns the standard OS-specific configuration file path.

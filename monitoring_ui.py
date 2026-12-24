@@ -30,7 +30,7 @@ from client_scope import client_selector_options
 from monitoring_check_ui import render_rest_api_checks_ui
 from monitoring_discovery_ui import discovery_host_pairs, filter_discovered_entities, filter_unmonitored_entities
 from sca_ui import render_sca_admin_panel, render_sca_machine_panel, sca_machine_summary
-from server_time import format_server_datetime, parse_timestamp, server_now
+from server_time import format_server_datetime, parse_timestamp, server_now, server_now_iso
 from monitoring_notifications import (
     clear_pending_monitoring_notifications,
     duplicate_pending_notification_ids,
@@ -248,6 +248,114 @@ def _build_agent_editor_machine_entries(
 
 
 _BULK_AGENT_UPDATE_FEEDBACK_KEY = "monitoring_bulk_agent_update_feedback"
+
+
+def _reset_snmp_target_widgets(state: Any, collector_id: int, target_name: str, target_host: str) -> None:
+    """Remove o estado das chaves do editor do alvo SNMP (botão Cancelar): os widgets voltam aos valores salvos."""
+    name_digest = hashlib.sha256(target_name.encode()).hexdigest()[:10]
+    marker = f"_{int(collector_id)}_"
+    for key in list(state.keys()):
+        if not isinstance(key, str):
+            continue
+        if key.startswith("snmp_host_") and key.endswith(name_digest):
+            state.pop(key, None)
+        elif key.startswith("snmp_item_") and marker in key:
+            state.pop(key, None)
+
+
+def _next_local_machine_number(conn: Any, client_id: int) -> int:
+    used = {row[0] for row in conn.execute("SELECT client_machine_number FROM machines WHERE client_id=%s AND client_machine_number IS NOT NULL", (int(client_id),))}
+    for number in range(1, 10000):
+        if number not in used:
+            return number
+    raise ValueError("Este cliente já atingiu o limite de 9.999 máquinas cadastradas.")
+
+
+def _render_snmp_target_registration(st, *, management_enriched, selected_client, fernet, db_ctx, audit_event, user) -> None:
+    """Cadastro de um novo alvo SNMP (máquina monitorada via SNMP por um agente coletor)."""
+    from sca_catalog import MACHINE_CATEGORIES
+
+    collectors = [m for m in management_enriched if m.get("snmp_enabled")]
+    if selected_client:
+        scoped = [m for m in collectors if str(m.get("client_label") or "").casefold() == str(selected_client).casefold()]
+        collectors = scoped or collectors
+    with st.container(border=True):
+        st.markdown("**Cadastrar alvo SNMP**")
+        st.caption("Cria uma máquina do cliente do agente coletor monitorada via SNMP. Depois de salva, o alvo ganha entrada individual em 'Máquina monitorada' para itens, thresholds, edição e remoção. As credenciais são enviadas cifradas.")
+        if not collectors:
+            st.warning("Nenhum agente com coleta SNMP habilitada. Habilite a coleta SNMP em um agente antes de cadastrar o alvo.")
+            _snmp_new_target_actions(st)
+            return
+        collector_ids = [int(m["machine_id"]) for m in collectors]
+        labels = {int(m["machine_id"]): f"{m.get('client_label') or 'Cliente'} · {m.get('machine_name') or m['machine_id']}" for m in collectors}
+        c1, c2 = st.columns([1.3, 1], vertical_alignment="bottom")
+        collector_id = c1.selectbox("Agente coletor", collector_ids, format_func=lambda mid: labels[mid], key="snmp_new_collector")
+        name = c2.text_input("Nome do dispositivo", max_chars=100, key="snmp_new_name")
+        c3, c4, c5 = st.columns([3, 1, 1.6], vertical_alignment="bottom")
+        host = c3.text_input("IP ou hostname do dispositivo", max_chars=255, key="snmp_new_host")
+        port = c4.number_input("Porta", min_value=1, max_value=65535, value=161, step=1, key="snmp_new_port")
+        default_category = "Outro"
+        category = c5.selectbox("Categoria da máquina", MACHINE_CATEGORIES, index=MACHINE_CATEGORIES.index(default_category), key="snmp_new_category")
+        version = st.selectbox("Versão SNMP", list(SNMP_VERSIONS), index=list(SNMP_VERSIONS).index("v2c") if "v2c" in SNMP_VERSIONS else 1, key="snmp_new_version")
+        cfg: dict[str, Any] = {"name": name.strip(), "host": host.strip(), "port": int(port), "version": version}
+        if version in ("v1", "v2c"):
+            cfg["community"] = st.text_input("Community SNMP", type="password", key="snmp_new_community")
+        else:
+            v1, v2 = st.columns(2, vertical_alignment="bottom")
+            cfg["v3_username"] = v1.text_input("Usuário SNMPv3", max_chars=64, key="snmp_new_v3_user")
+            sec = v2.selectbox("Nível de segurança", list(SNMP_V3_SECURITY_LEVELS), index=list(SNMP_V3_SECURITY_LEVELS).index("authPriv") if "authPriv" in SNMP_V3_SECURITY_LEVELS else 0, key="snmp_new_v3_sec")
+            cfg["v3_security_level"] = sec
+            if sec != "noAuthNoPriv":
+                a1, a2, a3 = st.columns(3, vertical_alignment="bottom")
+                cfg["v3_auth_protocol"] = a1.selectbox("Protocolo autenticação", list(SNMP_V3_AUTH_PROTOCOLS), key="snmp_new_v3_auth")
+                cfg["v3_auth_password"] = a2.text_input("Senha autenticação", type="password", key="snmp_new_v3_authp")
+                if sec == "authPriv":
+                    cfg["v3_priv_protocol"] = a3.selectbox("Protocolo privacidade", list(SNMP_V3_PRIV_PROTOCOLS), index=1 if len(SNMP_V3_PRIV_PROTOCOLS) > 1 else 0, key="snmp_new_v3_priv")
+                    cfg["v3_priv_password"] = st.text_input("Senha privacidade", type="password", key="snmp_new_v3_privp")
+        saved, cancelled = _snmp_new_target_actions(st)
+        if cancelled:
+            for key in [k for k in st.session_state.keys() if isinstance(k, str) and k.startswith("snmp_new_") and k != "snmp_new_target_open"]:
+                st.session_state.pop(key, None)
+            st.session_state["snmp_new_target_open"] = False
+            st.rerun()
+        if saved:
+            if not name.strip():
+                st.error("Informe o nome do dispositivo.")
+            elif not host.strip():
+                st.error("Informe o IP ou hostname do dispositivo.")
+            else:
+                try:
+                    with db_ctx() as conn:
+                        owner = conn.execute("SELECT client_id FROM machines WHERE id=%s", (int(collector_id),)).fetchone()
+                        if not owner:
+                            raise ValueError("Agente coletor não encontrado.")
+                        machine_number = _next_local_machine_number(conn, int(owner["client_id"]))
+                        row = conn.execute(
+                            "INSERT INTO machines(client_id,client_machine_number,name,hostname,category,operating_system,ip_address,created_at) "
+                            "VALUES(%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
+                            (int(owner["client_id"]), machine_number, name.strip(), "", category, "SNMP", host.strip(), server_now_iso()),
+                        ).fetchone()
+                        new_machine_id = int(row["id"])
+                        configure_machine_monitoring(
+                            conn, new_machine_id, monitoring_mode="snmp", fernet=fernet,
+                            snmp_collector_machine_id=int(collector_id), snmp_config=cfg,
+                            actor_username=str(user.get("username") or ""),
+                        )
+                    audit_event("CREATE_SNMP_TARGET", "machine", new_machine_id, {"collector_machine_id": int(collector_id), "name": name.strip(), "version": version})
+                    for key in [k for k in st.session_state.keys() if isinstance(k, str) and k.startswith("snmp_new_") and k != "snmp_new_target_open"]:
+                        st.session_state.pop(key, None)
+                    st.session_state["snmp_new_target_open"] = False
+                    st.success(f"Alvo SNMP '{name.strip()}' cadastrado. O coletor receberá a configuração no próximo contato.")
+                    st.rerun()
+                except (ValueError, TypeError, KeyError) as exc:
+                    st.error(f"Não foi possível cadastrar o alvo SNMP: {exc}")
+
+
+def _snmp_new_target_actions(st) -> tuple[bool, bool]:
+    b1, b2, _b3 = st.columns([1.4, 1, 3], vertical_alignment="bottom", gap="small")
+    saved = b1.button("Cadastrar alvo SNMP", key="snmp_new_target_save", type="primary", width="stretch")
+    cancelled = b2.button("Cancelar", key="snmp_new_target_cancel", width="stretch")
+    return saved, cancelled
 
 
 def _render_bulk_agent_update_controls(
@@ -5956,18 +6064,32 @@ def render_monitoring_page(
             _, editor_machine_entries = _build_agent_editor_machine_entries(
                 management_enriched, snmp_rows, selected_editor_client
             )
-            if editor_machine_entries:
-                selected_editor_machine_key = st.selectbox(
-                    "Máquina monitorada (agente ou SNMP)",
-                    options=list(editor_machine_entries),
-                    format_func=lambda key: editor_machine_entries[key]["label"],
-                    key="monitoring_agent_editor_machine_v2",
-                    help="A lista inclui as máquinas com agente e os dispositivos SNMP coletados. Escolha um cliente ou Todos os clientes.",
+            editor_sel_col, editor_new_col = st.columns([4, 1.5], vertical_alignment="bottom", gap="small")
+            with editor_sel_col:
+                if editor_machine_entries:
+                    selected_editor_machine_key = st.selectbox(
+                        "Máquina monitorada (agente ou SNMP)",
+                        options=list(editor_machine_entries),
+                        format_func=lambda key: editor_machine_entries[key]["label"],
+                        key="monitoring_agent_editor_machine_v2",
+                        help="A lista inclui as máquinas com agente e os dispositivos SNMP coletados. Escolha um cliente ou Todos os clientes.",
+                    )
+                    selected_editor_machine = editor_machine_entries[selected_editor_machine_key]
+                else:
+                    selected_editor_machine = None
+                    st.info("Nenhuma máquina monitorada por agente ou SNMP encontrada para este cliente.")
+            new_target_allowed = bool(can_edit_monitoring or is_admin_user)
+            if editor_new_col.button(
+                "Cadastrar alvo SNMP", key="snmp_new_target_toggle", disabled=not new_target_allowed,
+                help="Cadastra um novo dispositivo (máquina) monitorado via SNMP, coletado por um agente existente do mesmo cliente.",
+                width="stretch",
+            ):
+                st.session_state["snmp_new_target_open"] = not bool(st.session_state.get("snmp_new_target_open"))
+            if st.session_state.get("snmp_new_target_open") and new_target_allowed:
+                _render_snmp_target_registration(
+                    st, management_enriched=management_enriched, selected_client=selected_editor_client,
+                    fernet=fernet, db_ctx=db_ctx, audit_event=audit_event, user=user,
                 )
-                selected_editor_machine = editor_machine_entries[selected_editor_machine_key]
-            else:
-                selected_editor_machine = None
-                st.info("Nenhuma máquina monitorada por agente ou SNMP encontrada para este cliente.")
             if selected_editor_machine and selected_editor_machine.get("kind") == "snmp":
                 selected_snmp_editor_row = selected_editor_machine["snmp"]
                 collector = collector_by_id.get(int(selected_snmp_editor_row.get("collector_machine_id") or 0), {})
@@ -6141,14 +6263,20 @@ def render_monitoring_page(
                         </style>
                         """, unsafe_allow_html=True)
                         if is_admin_user:
-                            action_cols = st.columns([3.5, 2.5, 1.45, 1.65], vertical_alignment="bottom", gap="small")
+                            action_cols = st.columns([3.2, 2.2, 1.05, 1.35, 1.5], vertical_alignment="bottom", gap="small")
                         else:
-                            action_cols = st.columns([4.8, 1.45, 1.65], vertical_alignment="bottom", gap="small")
+                            action_cols = st.columns([4.3, 1.05, 1.35, 1.5], vertical_alignment="bottom", gap="small")
                         save_target = action_cols[0].button("Salvar configuração e política deste alvo", type="primary", key=f"snmp_target_save_{target_collector_id}_{hashlib.sha256(target_name.encode()).hexdigest()[:10]}", width="stretch")
                         test_target = False
-                        confirm_col, remove_button_col = action_cols[-2:]
                         if is_admin_user:
                             test_target = action_cols[1].button("Testar somente a comunicação via agente", key=f"snmp_target_test_{target_collector_id}_{hashlib.sha256((target_name + target_host).encode()).hexdigest()[:12]}", help="O agente fará uma consulta SNMP curta e retornará somente sucesso/falha, sem armazenar medições.", width="stretch")
+                        cancel_col = action_cols[2] if is_admin_user else action_cols[1]
+                        confirm_col, remove_button_col = action_cols[-2:]
+                        if cancel_col.button("Cancelar", key=f"snmp_target_cancel_{target_collector_id}_{hashlib.sha256(target_name.encode()).hexdigest()[:10]}", help="Descarta as alterações não salvas e restaura os valores salvos do alvo.", width="stretch"):
+                            _reset_snmp_target_widgets(st.session_state, target_collector_id, target_name, target_host)
+                            st.session_state.pop(f"snmp_target_test_id_{target_collector_id}_{hashlib.sha256((target_name + target_host).encode()).hexdigest()[:12]}", None)
+                            st.info("Edição cancelada. Os campos foram restaurados com os valores salvos.")
+                            st.rerun()
                         confirm_remove = confirm_col.checkbox("Confirmo remover", key=f"snmp_target_rm_confirm_{target_collector_id}_{hashlib.sha256(target_name.encode()).hexdigest()[:10]}")
                         remove_target = remove_button_col.button("Remover alvo", key=f"snmp_target_remove_{target_collector_id}_{hashlib.sha256(target_name.encode()).hexdigest()[:10]}", disabled=not confirm_remove, width="stretch")
                         if is_admin_user:

@@ -964,6 +964,25 @@ def main() -> None:
 
     queue_worker = threading.Thread(target=flush_loop, daemon=True, name="notification-queue-flush")
     queue_worker.start()
+    stop_catalog_worker = threading.Event()
+
+    def catalog_loop() -> None:
+        """Catálogo SCA: perfis embutidos (novo pacote) + feed HTTPS de bundles assinados."""
+        stop_catalog_worker.wait(45)
+        while not stop_catalog_worker.wait(1800):
+            main_conn = None
+            try:
+                import sca_catalog_store
+                main_conn = _open_main_db(server.database_path)
+                sca_catalog_store.maintenance_tick(main_conn, server.fernet)
+            except Exception as exc:  # noqa: BLE001
+                logging.getLogger("synapse_agent_api").warning("sca_catalog_sync_failed: %s", exc)
+            finally:
+                if main_conn is not None:
+                    main_conn.close()
+
+    catalog_worker = threading.Thread(target=catalog_loop, daemon=True, name="sca-catalog-sync")
+    catalog_worker.start()
     logging.getLogger("synapse_agent_api").info(json.dumps({"event": "agent_api_started"}))
     try:
         server.serve_forever(poll_interval=0.5)
@@ -971,6 +990,7 @@ def main() -> None:
         pass
     finally:
         stop_queue_worker.set()
+        stop_catalog_worker.set()
         queue_worker.join(timeout=2)
         server.server_close()
 

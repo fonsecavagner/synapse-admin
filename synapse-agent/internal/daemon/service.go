@@ -95,6 +95,7 @@ func RunOnce(ctx context.Context, configPath string, col *collector.Collector, f
 		return nil, err
 	}
 	maybeRunSCA(ctx, cfg, logger)
+	maybeRunVuln(ctx, cfg, logger)
 	payload := col.Collect(ctx, cfg, forceHardware)
 	if err := localresults.Save(configPath, payload, cfg); err != nil && logger != nil {
 		logger.Printf("AVISO: não foi possível salvar o relatório local dos checks: %v", err)
