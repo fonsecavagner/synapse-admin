@@ -5515,7 +5515,7 @@ def render_monitoring_page(
                     st.caption(
                         "Cadastre perfis de MIB ou envie arquivos .mib/.my para que o servidor distribua OIDs específicos de cada fabricante/modelo aos agentes de forma criptografada."
                     )
-                    tpl_col1, tpl_col2 = st.columns([3, 1.4])
+                    tpl_col1, tpl_col2 = st.columns([3, 1.4], vertical_alignment="bottom")
                     tpl_choice = tpl_col1.selectbox("Importar perfil de MIB pronto", list(BUILTIN_MIB_TEMPLATES.keys()), key="mib_builtin_tpl_sel", persist_state="page")
                     if tpl_col2.button("Importar modelo pronto", key="mib_builtin_tpl_btn", width="stretch"):
                         tpl = BUILTIN_MIB_TEMPLATES[tpl_choice]
@@ -5600,7 +5600,7 @@ def render_monitoring_page(
                             width="stretch",
                             hide_index=True,
                         )
-                        d_col1, d_col2 = st.columns([3, 1.3])
+                        d_col1, d_col2 = st.columns([3, 1.3], vertical_alignment="bottom")
                         del_mib_lbl = d_col1.selectbox("Excluir perfil de MIB", list(mib_profile_map.keys()), key="mib_del_sel", persist_state="page")
                         if d_col2.button("Excluir perfil", key="mib_del_btn", width="stretch"):
                             del_pid = mib_profile_map[del_mib_lbl]
