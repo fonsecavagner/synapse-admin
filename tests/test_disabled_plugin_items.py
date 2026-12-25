@@ -30,7 +30,10 @@ def test_agent_item_editor_lists_observed_and_assigned_plugins_and_saves_disable
     assert "JOIN machine_agent_plugins mp ON mp.plugin_id=p.id" in ui
     assert 'rules_curr.get("disabled_plugin_names", [])' in ui
     assert '"disabled_plugin_names": new_disabled_plugin_names' in ui
-    assert 'str(plugin.get("name") or "").casefold() not in disabled_plugin_names' in (ROOT / "telemetry.py").read_text(encoding="utf-8")
+    telemetry_source = (ROOT / "telemetry.py").read_text(encoding="utf-8")
+    assert "folded in disabled_names or item_rules.get(f\"plugin:{name}\", {}).get(\"enabled\") is False" in telemetry_source
+    # ingest filtra o payload (plugins desabilitados e regras por item) antes de armazenar
+    assert "payload = apply_agent_item_rules(payload, monitoring_rules)" in telemetry_source
 
 
 def test_check_policy_guide_covers_all_agent_platforms_and_verification_steps():

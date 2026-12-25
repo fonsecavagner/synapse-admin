@@ -1659,6 +1659,148 @@ def derive_smart_disk_states(
     return states, messages, worst, kept
 
 
+AGENT_SYSTEM_ITEM_KEYS = ("system:cpu", "system:ram", "system:tcp", "system:swap")
+AGENT_ITEM_RULE_PREFIXES = ("system:", "plugin:", "plugin_metric:")
+MAX_AGENT_ITEM_RULES = 2000
+MAX_ITEM_RULE_LIMIT = 1e15
+DEFAULT_SWAP_WARN = 50.0
+DEFAULT_SWAP_CRIT = 80.0
+
+
+def _item_rule_limit(value: Any) -> float | None:
+    """Número finito para limiar; ``None`` quando ausente/inválido (limiar do check)."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        num = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(num) or abs(num) > MAX_ITEM_RULE_LIMIT:
+        return None
+    return num
+
+
+def normalize_agent_item_rules(raw: Any) -> dict[str, dict[str, Any]]:
+    """Regras por item do agente: ``system:<cpu|ram|tcp|swap>``, ``plugin:<nome>`` e
+    ``plugin_metric:<plugin>::<métrica>`` com ``enabled``, ``warn`` e ``crit``."""
+    data = raw
+    if isinstance(data, str):
+        try:
+            data = json.loads(data or "{}")
+        except (TypeError, ValueError):
+            return {}
+    if not isinstance(data, dict):
+        return {}
+    rules: dict[str, dict[str, Any]] = {}
+    for raw_key, raw_rule in list(data.items())[:MAX_AGENT_ITEM_RULES]:
+        key = " ".join(str(raw_key or "").split())[:260]
+        if not key or not key.startswith(AGENT_ITEM_RULE_PREFIXES) or not isinstance(raw_rule, dict):
+            continue
+        if key.startswith("system:") and key not in AGENT_SYSTEM_ITEM_KEYS:
+            continue
+        rule: dict[str, Any] = {"enabled": bool(raw_rule.get("enabled", True))}
+        warn = _item_rule_limit(raw_rule.get("warn"))
+        crit = _item_rule_limit(raw_rule.get("crit"))
+        if warn is not None:
+            rule["warn"] = warn
+        if crit is not None:
+            rule["crit"] = crit
+        rules[key] = rule
+    return rules
+
+
+def _plugin_metric_level(metric: dict[str, Any]) -> int:
+    """0=OK, 1=WARN, 2=CRIT; limiar mínimo quando crit < warn (mesma regra do formato de performance data)."""
+    try:
+        value = float(metric.get("value"))
+    except (TypeError, ValueError, OverflowError):
+        return 0
+    if not math.isfinite(value):
+        return 0
+    warn = _item_rule_limit(metric.get("warn"))
+    crit = _item_rule_limit(metric.get("crit"))
+    lower_bound = crit is not None and warn is not None and crit < warn
+    if crit is not None and (value <= crit if lower_bound else value >= crit):
+        return 2
+    if warn is not None and (value <= warn if lower_bound else value >= warn):
+        return 1
+    return 0
+
+
+def apply_agent_item_rules(payload: dict[str, Any], rules: dict[str, Any] | None) -> dict[str, Any]:
+    """Aplica as regras por item ao payload do agente antes de calcular o estado.
+
+    - plugin desabilitado (lista ou ``plugin:<nome>``) sai do payload;
+    - métrica desabilitada é removida do plugin;
+    - ``warn``/``crit`` substituem os limiares do check; quando o plugin tem alguma
+      métrica ajustada, o estado do plugin é recalculado a partir das métricas.
+    """
+    if not isinstance(payload, dict) or not isinstance(rules, dict):
+        return payload
+    item_rules = normalize_agent_item_rules(rules.get("item_rules", {}))
+    disabled_names = {
+        " ".join(str(n or "").split()).casefold()
+        for n in (rules.get("disabled_plugin_names") or []) if str(n or "").strip()
+    }
+    plugins = payload.get("local_plugins")
+    if not item_rules and not disabled_names:
+        return payload
+    if not isinstance(plugins, list):
+        return payload
+    level_label = {0: "OK", 1: "WARN", 2: "CRIT"}
+    changed = False
+    new_plugins: list[Any] = []
+    for plugin in plugins:
+        if not isinstance(plugin, dict):
+            new_plugins.append(plugin)
+            continue
+        name = " ".join(str(plugin.get("name") or "").split())[:120]
+        folded = name.casefold()
+        if folded in disabled_names or item_rules.get(f"plugin:{name}", {}).get("enabled") is False:
+            changed = True
+            continue
+        metrics = plugin.get("metrics")
+        if not isinstance(metrics, list):
+            new_plugins.append(plugin)
+            continue
+        overridden = False
+        new_metrics: list[Any] = []
+        for metric in metrics:
+            if not isinstance(metric, dict):
+                new_metrics.append(metric)
+                continue
+            rule = item_rules.get(f"plugin_metric:{name}::{str(metric.get('name') or '').strip()}")
+            if not rule:
+                new_metrics.append(metric)
+                continue
+            overridden = True
+            if rule.get("enabled") is False:
+                continue
+            adjusted = dict(metric)
+            if "warn" in rule:
+                adjusted["warn"] = rule["warn"]
+            if "crit" in rule:
+                adjusted["crit"] = rule["crit"]
+            new_metrics.append(adjusted)
+        if not overridden:
+            new_plugins.append(plugin)
+            continue
+        updated = dict(plugin)
+        updated["metrics"] = new_metrics
+        computed = level_label[max((_plugin_metric_level(m) for m in new_metrics if isinstance(m, dict)), default=0)]
+        original = str(plugin.get("status") or "").upper()
+        if original in ("UNKNOWN", "") and computed == "OK":
+            computed = original or "UNKNOWN"
+        updated["status"] = computed
+        new_plugins.append(updated)
+        changed = True
+    if not changed:
+        return payload
+    result = dict(payload)
+    result["local_plugins"] = new_plugins
+    return result
+
+
 def normalize_monitoring_rules(raw: dict[str, Any] | str | None) -> dict[str, Any]:
     data: dict[str, Any] = {}
     if isinstance(raw, str):
@@ -1795,6 +1937,8 @@ def normalize_monitoring_rules(raw: dict[str, Any] | str | None) -> dict[str, An
                 disabled_plugin_names.append(name)
                 seen_disabled_plugins.add(key)
 
+    item_rules = normalize_agent_item_rules(data.get("item_rules"))
+
     smart_devices = normalize_smart_device_ids(data.get("smart_devices"))
     smart_temp_warn, smart_temp_crit = smart_temperature_thresholds(
         data.get("smart_temp_warn"), data.get("smart_temp_crit"))
@@ -1812,6 +1956,7 @@ def normalize_monitoring_rules(raw: dict[str, Any] | str | None) -> dict[str, An
         "traffic_light_items": traffic_light_items,
         "rest_api_checks": rest_api_checks,
         "disabled_plugin_names": disabled_plugin_names,
+        "item_rules": item_rules,
     }
 
 
@@ -3004,7 +3149,9 @@ def evaluate_telemetry_health(
     severity_rank = {"OK": 0, "WARN": 1, "CRIT": 2}
     overall = "OK"
     rules = normalize_monitoring_rules(monitoring_rules)
+    payload = apply_agent_item_rules(payload, rules)
     enabled_metrics = rules["metrics"]
+    item_rules = rules["item_rules"]
 
     agent_os = str(payload.get("os") or "").strip().lower()
 
@@ -3067,25 +3214,55 @@ def evaluate_telemetry_health(
     process_count = int(processes.get("total_count", 0) or 0)
     uptime_seconds = int(payload.get("uptime_seconds", 0) or 0)
 
-    if enabled_metrics.get("cpu", True):
-        if cpu_pct >= thresholds["cpu_crit"]:
-            raise_level("CRIT", "cpu_high", f"CPU crítica em {cpu_pct:.1f}% (>= {thresholds['cpu_crit']:.0f}%).",
-                        category="CPU", item="CPU (uso total)", detail=f"{cpu_pct:.1f}% ≥ limite crítico {thresholds['cpu_crit']:.0f}%",
-                        suggestion="Identificar o processo com maior consumo de CPU (aba Processos) e avaliar se a carga é esperada; se for legítima, ajustar o limite em Limites de monitoração.")
-        elif cpu_pct >= thresholds["cpu_warn"]:
-            raise_level("WARN", "cpu_warn", f"CPU elevada em {cpu_pct:.1f}% (>= {thresholds['cpu_warn']:.0f}%).",
-                        category="CPU", item="CPU (uso total)", detail=f"{cpu_pct:.1f}% ≥ limite de alerta {thresholds['cpu_warn']:.0f}%",
+    cpu_rule = item_rules.get("system:cpu", {})
+    if enabled_metrics.get("cpu", True) and cpu_rule.get("enabled", True):
+        cpu_warn_t = float(cpu_rule.get("warn", thresholds["cpu_warn"]))
+        cpu_crit_t = float(cpu_rule.get("crit", thresholds["cpu_crit"]))
+        if cpu_crit_t < cpu_warn_t:
+            if cpu_pct <= cpu_crit_t:
+                raise_level("CRIT", "cpu_low", f"CPU abaixo do limite crítico ({cpu_pct:.1f}% ≤ {cpu_crit_t:.0f}%).",
+                            category="CPU", item="CPU (uso total)", detail=f"{cpu_pct:.1f}% ≤ limite crítico {cpu_crit_t:.0f}%",
+                            suggestion="Regra de limiar mínimo configurada para CPU em 'Habilitar ou desabilitar itens'.")
+            elif cpu_pct <= cpu_warn_t:
+                raise_level("WARN", "cpu_low_warn", f"CPU abaixo do limite de alerta ({cpu_pct:.1f}% ≤ {cpu_warn_t:.0f}%).",
+                            category="CPU", item="CPU (uso total)", detail=f"{cpu_pct:.1f}% ≤ limite de alerta {cpu_warn_t:.0f}%",
+                            suggestion="Regra de limiar mínimo configurada para CPU em 'Habilitar ou desabilitar itens'.")
+        elif cpu_pct >= cpu_crit_t:
+            raise_level("CRIT", "cpu_high", f"CPU crítica em {cpu_pct:.1f}% (>= {cpu_crit_t:.0f}%).",
+                        category="CPU", item="CPU (uso total)", detail=f"{cpu_pct:.1f}% ≥ limite crítico {cpu_crit_t:.0f}%",
+                        suggestion="Identificar o processo com maior consumo de CPU (aba Processos) e avaliar se a carga é esperada; se for legítima, ajustar o limite em Monitoração › Administração › 'Agentes, chaves e SNMP' › Habilitar ou desabilitar itens.")
+        elif cpu_pct >= cpu_warn_t:
+            raise_level("WARN", "cpu_warn", f"CPU elevada em {cpu_pct:.1f}% (>= {cpu_warn_t:.0f}%).",
+                        category="CPU", item="CPU (uso total)", detail=f"{cpu_pct:.1f}% ≥ limite de alerta {cpu_warn_t:.0f}%",
                         suggestion="Verificar os processos com maior consumo de CPU (aba Processos) e acompanhar se o uso continua crescente.")
 
-    if enabled_metrics.get("ram", True):
-        if ram_pct >= thresholds["ram_crit"]:
-            raise_level("CRIT", "ram_high", f"Memória RAM crítica em {ram_pct:.1f}% (>= {thresholds['ram_crit']:.0f}%).",
-                        category="Memória", item="Memória RAM", detail=f"{ram_pct:.1f}% ({_format_bytes_short(ram_used)} de {_format_bytes_short(ram_total)}) ≥ limite crítico {thresholds['ram_crit']:.0f}%",
+    ram_rule = item_rules.get("system:ram", {})
+    if enabled_metrics.get("ram", True) and ram_rule.get("enabled", True):
+        ram_warn_t = float(ram_rule.get("warn", thresholds["ram_warn"]))
+        ram_crit_t = float(ram_rule.get("crit", thresholds["ram_crit"]))
+        if ram_pct >= ram_crit_t:
+            raise_level("CRIT", "ram_high", f"Memória RAM crítica em {ram_pct:.1f}% (>= {ram_crit_t:.0f}%).",
+                        category="Memória", item="Memória RAM", detail=f"{ram_pct:.1f}% ({_format_bytes_short(ram_used)} de {_format_bytes_short(ram_total)}) ≥ limite crítico {ram_crit_t:.0f}%",
                         suggestion="Verificar os processos com maior memória (aba Processos), avaliar reinício do serviço que consome mais ou ampliação de memória.")
-        elif ram_pct >= thresholds["ram_warn"]:
-            raise_level("WARN", "ram_warn", f"Memória RAM elevada em {ram_pct:.1f}% (>= {thresholds['ram_warn']:.0f}%).",
-                        category="Memória", item="Memória RAM", detail=f"{ram_pct:.1f}% ({_format_bytes_short(ram_used)} de {_format_bytes_short(ram_total)}) ≥ limite de alerta {thresholds['ram_warn']:.0f}%",
+        elif ram_pct >= ram_warn_t:
+            raise_level("WARN", "ram_warn", f"Memória RAM elevada em {ram_pct:.1f}% (>= {ram_warn_t:.0f}%).",
+                        category="Memória", item="Memória RAM", detail=f"{ram_pct:.1f}% ({_format_bytes_short(ram_used)} de {_format_bytes_short(ram_total)}) ≥ limite de alerta {ram_warn_t:.0f}%",
                         suggestion="Acompanhar o consumo de memória por processo (aba Processos) e planejar mais memória ou reinício do serviço mais pesado.")
+
+    swap_rule = item_rules.get("system:swap", {})
+    swap_total = int(memory.get("swap_total_bytes", 0) or 0)
+    if swap_rule.get("enabled"):
+        swap_warn_t = float(swap_rule.get("warn", DEFAULT_SWAP_WARN))
+        swap_crit_t = float(swap_rule.get("crit", DEFAULT_SWAP_CRIT))
+        swap_detail = f"{swap_pct:.1f}% de swap em uso" + (f" ({_format_bytes_short(swap_total)})" if swap_total else "")
+        if swap_pct >= swap_crit_t:
+            raise_level("CRIT", "swap_high", f"Swap crítica em {swap_pct:.1f}% (>= {swap_crit_t:.0f}%).",
+                        category="Memória", item="Swap", detail=f"{swap_detail} ≥ limite crítico {swap_crit_t:.0f}%",
+                        suggestion="Verificar consumo de memória dos processos; avaliar reinício do serviço mais pesado e o tamanho da swap.")
+        elif swap_pct >= swap_warn_t:
+            raise_level("WARN", "swap_warn", f"Swap elevada em {swap_pct:.1f}% (>= {swap_warn_t:.0f}%).",
+                        category="Memória", item="Swap", detail=f"{swap_detail} ≥ limite de alerta {swap_warn_t:.0f}%",
+                        suggestion="Acompanhar o uso de swap; memória insuficiente tende a degradar o desempenho.")
 
     if enabled_metrics.get("disks", True):
         for disk in disks:
@@ -3112,15 +3289,18 @@ def evaluate_telemetry_health(
                             category="Disco", item=f"Partição {d_label}", detail=f"{dpct:.1f}% usado ≥ limite de alerta {d_warn:.0f}%",
                             suggestion=f"Verificar o crescimento do uso de {mount} e programar a limpeza antes de atingir o limite crítico.")
 
-    if enabled_metrics.get("tcp", True):
+    tcp_rule = item_rules.get("system:tcp", {})
+    if enabled_metrics.get("tcp", True) and tcp_rule.get("enabled", True):
+        tcp_warn_t = int(round(float(tcp_rule.get("warn", thresholds["tcp_warn"]))))
+        tcp_crit_t = int(round(float(tcp_rule.get("crit", thresholds["tcp_crit"]))))
         tcp_detail = f"ESTABLISHED {tcp_est} · LISTEN {tcp_listen} · TIME_WAIT {tcp_tw} · CLOSE_WAIT {tcp_cw}"
-        if tcp_total >= thresholds["tcp_crit"]:
-            raise_level("CRIT", "tcp_high", f"Conexões TCP críticas: {tcp_total} (>= {int(thresholds['tcp_crit'])}).",
-                        category="Rede", item=f"Conexões TCP ({tcp_total})", detail=f"{tcp_detail} ≥ limite crítico {int(thresholds['tcp_crit'])}",
+        if tcp_total >= tcp_crit_t:
+            raise_level("CRIT", "tcp_high", f"Conexões TCP críticas: {tcp_total} (>= {tcp_crit_t}).",
+                        category="Rede", item=f"Conexões TCP ({tcp_total})", detail=f"{tcp_detail} ≥ limite crítico {tcp_crit_t}",
                         suggestion="Verificar na aba Conexões TCP o estado predominante (CLOSE_WAIT/TIME_WAIT) e os processos/endereços de origem.")
-        elif tcp_total >= thresholds["tcp_warn"]:
-            raise_level("WARN", "tcp_warn", f"Conexões TCP elevadas: {tcp_total} (>= {int(thresholds['tcp_warn'])}).",
-                        category="Rede", item=f"Conexões TCP ({tcp_total})", detail=f"{tcp_detail} ≥ limite de alerta {int(thresholds['tcp_warn'])}",
+        elif tcp_total >= tcp_warn_t:
+            raise_level("WARN", "tcp_warn", f"Conexões TCP elevadas: {tcp_total} (>= {tcp_warn_t}).",
+                        category="Rede", item=f"Conexões TCP ({tcp_total})", detail=f"{tcp_detail} ≥ limite de alerta {tcp_warn_t}",
                         suggestion="Acompanhar na aba Conexões TCP os processos que acumulam conexões.")
 
     service_lookup = {}
@@ -3718,12 +3898,9 @@ def ingest_encrypted_telemetry(
     monitored_processes = json.loads(reg["monitored_processes_json"] or "[]")
     monitoring_rules = normalize_monitoring_rules(reg["monitoring_rules_json"] or "{}")
     _validate_rest_api_plugin_results(payload, monitoring_rules)
-    disabled_plugin_names = {name.casefold() for name in monitoring_rules.get("disabled_plugin_names", [])}
-    if disabled_plugin_names:
-        payload["local_plugins"] = [
-            plugin for plugin in (payload.get("local_plugins") or [])
-            if not isinstance(plugin, dict) or str(plugin.get("name") or "").casefold() not in disabled_plugin_names
-        ]
+    # Regras por item (habilitado/desabilitado, warn/crit): o payload já segue filtrado
+    # para o cálculo de estado, estatísticas e inventário armazenado.
+    payload = apply_agent_item_rules(payload, monitoring_rules)
     machine_id = int(reg["machine_id"])
     current_snmp_targets = resolve_effective_collector_snmp_targets(main_conn, fernet, machine_id)
     active_snmp_by_name = {

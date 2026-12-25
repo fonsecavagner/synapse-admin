@@ -406,3 +406,20 @@ Não anuncie integração bancária automática, sandbox de plugins ou checks de
 O projeto é **GNU Affero General Public License v3.0 (AGPL-3.0)**. Consulte [`LICENSE`](../LICENSE), [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md) e documentos em `THIRD_PARTY_LICENSES/`. A tela Licenças e `licensing.py` expõem a licença e link do repositório público.
 
 Disponibilizar uma versão modificada para interação remota em rede exige cumprir a seção 13 da AGPL, incluindo oferecer acesso ao código-fonte correspondente. Licença livre não elimina obrigações de proteção de dados, autorização, segurança e responsabilidade operacional. Alterações de distribuição devem preservar avisos e licenças aplicáveis.
+
+### Habilitar/desabilitar itens e limiares por item (agentes e SNMP)
+
+Cada host monitorado (agente ou alvo SNMP) permite escolher, item a item, o que conta na saúde, nas estatísticas e no inventário, e ajustar limiares numéricos sem mexer no check original.
+
+- **Agentes**: *Monitoração › Administração › Agentes, chaves e SNMP ›* abrir o drop/down do agente › **Habilitar ou desabilitar itens** › tabela **Regras por item monitorado**. Colunas: **Habilitado**, **Item monitorado**, **Valor atual**, **Atenção (Warn)** e **Crítico (Crit)**.
+- **SNMP**: *Monitoração › Dispositivos ›* abrir o alvo SNMP › **Habilitar/desabilitar itens e thresholds** (métricas SNMP, interfaces e OIDs, cada uma com habilitado, Warn e Crit).
+
+Regras de funcionamento:
+
+- Item desmarcado sai dos alertas, do estado geral do host, das estatísticas de hosts/serviços e do inventário já na próxima telemetria; ao ser marcado de novo, volta a contar.
+- Desmarcar um plugin desliga a execução local no agente (arquivo gerenciado removido) e os plugins não listados no agente são removidos no próximo contato autenticado.
+- Para itens numéricos, **Warn/Crit** em branco mantêm o limiar definido pelo check; valores preenchidos substituem esse limiar (limite máximo).
+- **Crit menor que Warn** inverte a regra: o alerta dispara quando o valor fica **abaixo** do Crit (CRIT) ou do Warn (WARN). Útil para espaço livre, percentual de sucesso, dias de certificado, etc.
+- Para plugins, o estado é recalculado a partir das métricas após aplicar os limiares; um estado UNKNOWN original só é mantido enquanto as métricas não indicam WARN/CRIT.
+- **Swap em uso** é um item novo, desligado por padrão (Warn 50%, Crit 80%); habilite na tabela para monitorá-la.
+- As regras ficam em `monitoring_rules.item_rules` do host (limites: 2000 itens; valores finitos até 1e15) e são aplicadas no servidor, antes do cálculo de estado, de forma idempotente.
