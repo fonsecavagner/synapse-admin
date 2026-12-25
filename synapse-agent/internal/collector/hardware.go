@@ -145,7 +145,7 @@ func populateBoardDetails(ctx context.Context, hw *HardwareInfo) {
 		}
 	case "windows":
 		script := `$cs=Get-CimInstance Win32_ComputerSystem; $b=Get-CimInstance Win32_BIOS; "$($cs.Manufacturer)|$($cs.Model)|$($b.SerialNumber)|$($b.SMBIOSBIOSVersion)"`
-		out := strings.TrimSpace(runQuickCmd(ctx, "powershell", "-NoProfile", "-NonInteractive", "-Command", script))
+		out := strings.TrimSpace(runQuickCmd(ctx, "powershell", "-NoProfile", "-NonInteractive", "-Command", psUtf8Prefix+script))
 		parts := strings.Split(out, "|")
 		if len(parts) >= 4 {
 			hw.Manufacturer = strings.TrimSpace(parts[0])

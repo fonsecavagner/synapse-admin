@@ -113,4 +113,6 @@ def test_ingest_consults_host_flag():
 
     src = inspect.getsource(telemetry.ingest_encrypted_telemetry)
     assert "_sca.host_excludes_sca_overall(main_conn, machine_id)" in src
-    assert src.count('sca_settings.get("elevate_overall") and sca_counts_for_host') == 3
+    # SCA (2 ocorrências) e VULN (1) só elevam a saúde do host quando permitido.
+    assert src.count('settings.get("elevate_overall") and') == 3
+    assert src.count('and sca_counts_for_host') >= 1 and src.count('and counts_for_host') == 2

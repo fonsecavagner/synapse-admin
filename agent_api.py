@@ -6,6 +6,9 @@ from __future__ import annotations
 
 import json
 import hashlib
+import secrets
+import tempfile
+import traceback
 import ipaddress
 import logging
 import os
@@ -18,6 +21,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
+from typing import Any
 
 from cryptography.fernet import Fernet
 
@@ -306,6 +310,92 @@ def _open_main_db(database_path: str):
         conn.close()
         raise
 
+
+
+_INGEST_ERROR_LOG_LOCK = threading.Lock()
+_INGEST_ERROR_LOG_MAX_BYTES = 2 * 1024 * 1024
+_ingest_error_log_path_cache: Path | None = None
+
+
+def ingest_error_log_path() -> Path:
+    """Arquivo de diagnóstico da ingestão (traceback + erro do PostgreSQL)."""
+    global _ingest_error_log_path_cache
+    with _INGEST_ERROR_LOG_LOCK:
+        if _ingest_error_log_path_cache is not None:
+            return _ingest_error_log_path_cache
+        candidates = []
+        if os.environ.get("SYNAPSE_LOG_DIR"):
+            candidates.append(Path(os.environ["SYNAPSE_LOG_DIR"]))
+        candidates.append(Path(__file__).resolve().parent / "logs")
+        candidates.append(Path(tempfile.gettempdir()) / "synapse-admin-logs")
+        for directory in candidates:
+            try:
+                directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+                path = directory / "agent_ingest_errors.log"
+                if path.exists():
+                    os.chmod(path, 0o600)
+                _ingest_error_log_path_cache = path
+                return path
+            except OSError:
+                continue
+        _ingest_error_log_path_cache = Path(tempfile.gettempdir()) / "agent_ingest_errors.log"
+        return _ingest_error_log_path_cache
+
+
+def _rotate_ingest_error_log(path: Path) -> None:
+    try:
+        if path.exists() and path.stat().st_size > _INGEST_ERROR_LOG_MAX_BYTES:
+            for index in (2, 1):
+                older = path.with_suffix(path.suffix + f".{index}")
+                if older.exists():
+                    older.replace(path.with_suffix(path.suffix + f".{index + 1}"))
+            path.replace(path.with_suffix(path.suffix + ".1"))
+    except OSError:
+        pass
+
+
+def log_ingest_failure(exc: BaseException, *, agent_uuid: str = "", seq: Any = None,
+                       agent_os: str = "", agent_version: str = "", client_ip: str = "") -> str:
+    """Registra a falha detalhada da ingestão e devolve uma referência curta (ref).
+
+    A referência aparece na mensagem do agente ("internal_error (ref=...)") e
+    identifica a entrada correspondente neste arquivo de log.
+    """
+    ref = secrets.token_hex(4)
+    diag = getattr(exc, "diag", None)
+    detail = {
+        "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "ref": ref,
+        "error_type": type(exc).__name__,
+        "error": str(exc)[:400],
+    }
+    if diag is not None:
+        for key in ("sqlstate", "message_primary", "table_name", "column_name", "datatype_name", "constraint_name"):
+            value = getattr(diag, key, "") or ""
+            if value:
+                detail[key] = str(value)[:200]
+    if agent_uuid:
+        detail["agent_uuid"] = str(agent_uuid)[:64]
+    if seq is not None:
+        detail["seq"] = seq
+    if agent_os:
+        detail["agent_os"] = str(agent_os)[:32]
+    if agent_version:
+        detail["agent_version"] = str(agent_version)[:32]
+    if client_ip:
+        detail["client_ip_hash"] = hashlib.sha256(client_ip.encode("utf-8")).hexdigest()[:16]
+    path = ingest_error_log_path()
+    tb = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))[-6000:]
+    try:
+        with _INGEST_ERROR_LOG_LOCK:
+            _rotate_ingest_error_log(path)
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+            with os.fdopen(fd, "a", encoding="utf-8") as handle:
+                handle.write(json.dumps(detail, ensure_ascii=False, separators=(",", ":")) + "\n" + tb + "\n")
+    except OSError:
+        pass
+    logging.getLogger("synapse_agent_api").error("agent_ingest_failed ref=%s %s", ref, json.dumps(detail, ensure_ascii=False))
+    return ref
 
 
 def _log_security_event(event: str, client_ip: str, **details) -> None:
@@ -876,7 +966,15 @@ class AgentHandler(BaseHTTPRequestHandler):
                     pass
                 conn.close()
                 logging.exception("Agent telemetry ingestion failed")
-                self._respond(500, {"error": "internal_error"})
+                exc = sys.exc_info()[1]
+                ref = log_ingest_failure(
+                    exc if exc is not None else RuntimeError("unknown"),
+                    agent_uuid=str(body.get("agent_uuid", "") or "") if isinstance(body, dict) else "",
+                    seq=body.get("seq") if isinstance(body, dict) else None,
+                    client_ip=client_ip,
+                )
+                self._respond(500, {"error": "internal_error", "ref": ref,
+                                    "hint": "Detalhes em logs/agent_ingest_errors.log no servidor (ref)."})
                 return
             if conn is not None:
                 conn.close()
