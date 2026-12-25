@@ -132,3 +132,28 @@ def test_email_bodies_are_rendered_as_plain_text():
 def test_timeline_kind_pills_avoid_default_and_session_state_conflict():
     assert "default=None if seeded else list(available_kinds)" in APP
     assert 'st.session_state[kinds_key] = list(available_kinds)' not in APP
+
+
+def test_activity_notice_defaults_to_email_of_opening_requester():
+    assert 'client_channels_selected_default = ["E-mail"]' in APP
+    assert '"E-mail de resposta ao cliente"' in APP
+    assert '"E-mail cadastrado do cliente"' not in APP
+    assert '· abertura do chamado' in APP
+    idx = APP.index('selectbox("E-mail de resposta ao cliente"')
+    assert "index=0" in APP[idx: idx + 200]
+
+
+def test_image_attachments_have_preview_button_verified_by_magic_bytes():
+    import html as html_lib
+
+    start = APP.index("IMAGE_PREVIEW_MIMES = frozenset(")
+    namespace = {}
+    exec(APP[start: APP.index("def notify_client_ticket_activity", start)], namespace)
+    check = namespace["attachment_is_previewable_image"]
+    assert check("image/png", "a.png", b"\x89PNG\r\n\x1a\nrest")
+    assert check("image/jpeg", "a.jpg", b"\xff\xd8\xff\xe0")
+    assert check("image/webp", "a.webp", b"RIFF\x00\x00\x00\x00WEBPVP8 ")
+    assert not check("image/svg+xml", "a.svg")
+    assert not check("image/png", "a.png", b"<html>")
+    assert not check("application/pdf", "a.pdf", b"%PDF")
+    assert APP.count('"Ocultar imagem" if') >= 2
