@@ -151,18 +151,20 @@ def test_client_overview_fullscreen_uses_client_route_and_persists_aspect_ratio(
 
 
 def test_declarative_network_and_ssh_monitoring_tab_is_removed():
-    assert 'with st.expander(\n                f"Modelos prontos Synapse — {len(agent_plugins_list)} plugin(s) cadastrado(s)",\n                expanded=False,\n            ):' in MONITORING_UI
+    # Expander com carregamento por demanda (key + on_change="rerun" + if .open).
+    assert '_exp_9 = st.expander(\n                f"Modelos prontos Synapse — {len(agent_plugins_list)} plugin(s) cadastrado(s)",\n                expanded=False,\n                key="mon_exp_synapse_templates", on_change="rerun")' in MONITORING_UI
+    assert "if _exp_9.open:" in MONITORING_UI
     assert '"Checks DNS · TCP · TLS · HTTP · SSH"' not in MONITORING_UI
     assert 'Checks de monitoração: DNS · TCP · TLS · HTTP · SSH' not in MONITORING_UI
     assert '"Checks de Rede e SSH"' not in MONITORING_UI
     assert 'render_network_checks_ui' not in MONITORING_UI
-    tab_block = MONITORING_UI[MONITORING_UI.index('p_tab_tpl, p_tab_custom'):MONITORING_UI.index('with p_tab_tpl:')]
+    tab_block = MONITORING_UI[MONITORING_UI.index('p_tab_tpl, p_tab_custom'):MONITORING_UI.index('if _tab_is_open(p_tab_tpl):')]
     assert '"Modelos prontos Synapse"' in tab_block
     assert '"Criar / editar script"' in tab_block
     assert '"Monitoramento API REST"' in tab_block
     assert '"Conexões e Portas TCP"' not in tab_block
     assert 'open_client_overview_dashboard' not in MONITORING_UI
-    assert 'with st.expander("Descoberta de itens · aprovação e retenção", expanded=False):' in MONITORING_UI
+    assert '_exp_8 = st.expander("Descoberta de itens · aprovação e retenção", expanded=False, key="mon_exp_discovery", on_change="rerun")' in MONITORING_UI
     assert 'Descoberta de entidades · aprovação e retenção' not in MONITORING_UI
 
 
@@ -254,8 +256,8 @@ def test_agents_tab_is_final_after_reports_and_requires_valid_compiled_release()
     assert 'show_agents_tab = bool(available_agent_assets().get("available"))' in MONITORING_UI
     assert 'tab_names.append("Relatórios de Monitoração")' in MONITORING_UI
     assert MONITORING_UI.index('tab_names.append("Relatórios de Monitoração")') < MONITORING_UI.index('tab_names.append("Agentes")')
-    assert 'with tabs[tab_names.index("Relatórios de Monitoração")]' in MONITORING_UI
-    assert 'with tabs[tab_names.index("Agentes")]' in MONITORING_UI
+    assert 'if _tab_is_open(tabs[tab_names.index("Relatórios de Monitoração")])' in MONITORING_UI
+    assert 'if _tab_is_open(tabs[tab_names.index("Agentes")])' in MONITORING_UI
 
 
 def test_fullscreen_modes_are_bounded_by_viewport_edges_for_every_supported_ratio():

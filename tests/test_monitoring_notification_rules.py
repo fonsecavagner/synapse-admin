@@ -404,10 +404,10 @@ class MonitoringNotificationRuleTests(unittest.TestCase):
 
     def test_editor_uses_scope_specific_item_widget_key_and_authorized_inventory(self):
         source = (ROOT / "monitoring_ui.py").read_text(encoding="utf-8")
-        editor = source[source.index('with st.expander("Regra de notificação'):source.index('st.markdown("#### Agentes configurados', source.index('with st.expander("Regra de notificação'))]
+        editor = source[source.index('_exp_6 = st.expander("Regra de notificação'):source.index('st.markdown("#### Agentes configurados', source.index('_exp_6 = st.expander("Regra de notificação'))]
         self.assertIn('item_widget_key = f"{rule_key}_{r_scope}_selected_items"', editor)
         self.assertIn("key=item_widget_key", editor)
-        self.assertIn("discover_client_monitoring_items(\n                                management_enriched, snmp_rows,", editor)
+        self.assertRegex(editor, r"discover_client_monitoring_items\(\s+management_enriched, snmp_rows,")
         helper = source[source.index("def _build_notification_rule_item_options"):source.index("def _dashboard_edit_fingerprint")]
         self.assertIn("for entry in discovered_catalog:", helper)
         self.assertIn("if selected_host_id and mid != int(selected_host_id):", helper)

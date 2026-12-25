@@ -11,7 +11,7 @@ from monitoring_notifications import normalize_monitoring_alert_config, resolve_
 
 
 def test_maintenance_toggle_is_outside_form_and_time_inputs_follow_it():
-    start = MONITORING_UI.index('with st.expander("Alertas de monitoramento por Telegram e E-mail')
+    start = MONITORING_UI.index('_exp_7 = st.expander("Alertas de monitoramento por Telegram e E-mail')
     end = MONITORING_UI.index('st.markdown("#### Integração automática com chamados")', start)
     section = MONITORING_UI[start:end]
 
@@ -41,7 +41,7 @@ def test_ticket_bridge_toggle_is_outside_form_and_closing_on_ok_stays_enabled():
 
 
 def test_alert_ui_offers_all_clients_and_individual_client_scopes():
-    start = MONITORING_UI.index('with st.expander("Alertas de monitoramento por Telegram e E-mail')
+    start = MONITORING_UI.index('_exp_7 = st.expander("Alertas de monitoramento por Telegram e E-mail')
     end = MONITORING_UI.index('st.markdown("#### Integração automática com chamados")', start)
     section = MONITORING_UI[start:end]
     assert '"Todos os clientes (padrão)"' in section

@@ -37,7 +37,7 @@ A distribuição é destinada à **instalação nova** e cria os schemas `app` e
 | **Máquinas** | Inventário por cliente, identificador ID0001, SO/IP, serviços, atividades, virtualizadores/VM, tags e escolha agente/SNMP. |
 | **Acessos** | Credenciais cifradas por máquina/cliente, cadastro/edição e revelação de senha somente para contas autorizadas, com auditoria. |
 | **Chamados** | Fila, estados/triagem, responsáveis, anexos, histórico, respostas prontas, SLA, importação IMAP, arquivamento e reabertura exclusiva de admin. |
-| **Monitoração** | Visão Geral de Clientes, Dashboards Personalizados, Painel Geral, Detalhes da Máquina, Dispositivos SNMP, Agentes/Chaves/SNMP, relatórios e downloads. Inclui **Avaliação de Segurança (SCA)** executada pelo agente (CIS, SSG, STIG, HardeningKitty e vulnerabilidades CVE). |
+| **Monitoração** | Visão Geral de Clientes, Dashboards Personalizados, Painel Geral, Detalhes da Máquina, Dispositivos SNMP, Agentes/Chaves/SNMP, relatórios e downloads, com **filtro global de cliente salvo por usuário** e contagem unificada de hosts (agentes + SNMP). Inclui **Avaliação de Segurança (SCA)** executada pelo agente (CIS, SSG, STIG, HardeningKitty e vulnerabilidades CVE). |
 | **CRM** | Oportunidades comerciais e Propostas com editor, modelos, link público e aceite. |
 | **Financeiro** | Sete abas de acompanhamento manual: faturas/NFS-e, contratos/cobranças, lançamentos, OFX, conciliação, meios de pagamento e relatórios. |
 | **Relatórios** | PDFs de cadastros, contratos, chamados, atividades por data (mais antigas primeiro por padrão) e monitoração autorizada. |

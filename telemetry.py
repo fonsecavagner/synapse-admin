@@ -908,6 +908,30 @@ def ensure_telemetry_schema(tconn: Any) -> None:
             updated_at TEXT NOT NULL
         )
     """)
+    # Itens monitorados por host (criadas aqui para a instalação limpa já ter as estruturas).
+    tconn.execute("""
+        CREATE TABLE IF NOT EXISTS monitoring_service_latest (
+            machine_id INTEGER NOT NULL, service_name TEXT NOT NULL, status TEXT NOT NULL,
+            updated_at TEXT NOT NULL, PRIMARY KEY(machine_id,service_name)
+        )
+    """)
+    tconn.execute("""
+        CREATE TABLE IF NOT EXISTS monitoring_service_events (
+            id BIGSERIAL PRIMARY KEY, machine_id INTEGER NOT NULL, client_id INTEGER NOT NULL,
+            service_name TEXT NOT NULL, previous_status TEXT NOT NULL DEFAULT '', new_status TEXT NOT NULL,
+            summary TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL
+        )
+    """)
+    tconn.execute("CREATE INDEX IF NOT EXISTS idx_monitoring_service_events_target ON monitoring_service_events(machine_id,service_name,created_at)")
+    tconn.execute("CREATE INDEX IF NOT EXISTS idx_monitoring_service_events_client_time ON monitoring_service_events(client_id,created_at DESC)")
+    # Última escolha do filtro global de cliente por usuário (Monitoração e relatórios).
+    tconn.execute("""
+        CREATE TABLE IF NOT EXISTS monitoring_user_preferences (
+            username TEXT PRIMARY KEY,
+            client_filter TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+    """)
     # Colunas que crescem sem limite (bytes de RAM, uptime, contadores) são
     # BIGINT desde a criação: INTEGER estourava com 32 GB de RAM (HTTP 500).
 
@@ -3755,23 +3779,8 @@ def ingest_encrypted_telemetry(
     ).fetchone()
     current_is_newer = not latest_collected_row or (parse_iso_utc(collected_at) or datetime.min.replace(tzinfo=timezone.utc)) >= (parse_iso_utc(latest_collected_row["collected_at"]) or datetime.min.replace(tzinfo=timezone.utc))
 
-    execute_ddl_script(telemetry_conn,
-        """
-        CREATE TABLE IF NOT EXISTS monitoring_service_latest (
-            machine_id INTEGER NOT NULL, service_name TEXT NOT NULL, status TEXT NOT NULL,
-            updated_at TEXT NOT NULL, PRIMARY KEY(machine_id,service_name)
-        );
-        CREATE TABLE IF NOT EXISTS monitoring_service_events (
-            id BIGSERIAL PRIMARY KEY, machine_id INTEGER NOT NULL, client_id INTEGER NOT NULL,
-            service_name TEXT NOT NULL, previous_status TEXT NOT NULL DEFAULT '', new_status TEXT NOT NULL,
-            summary TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_monitoring_service_events_target
-            ON monitoring_service_events(machine_id,service_name,created_at);
-        CREATE INDEX IF NOT EXISTS idx_monitoring_service_events_client_time
-            ON monitoring_service_events(client_id,created_at DESC);
-        """
-    )
+    # As tabelas de itens monitorados são criadas no bootstrap (ensure_telemetry_schema);
+    # nenhum DDL é executado a cada telemetria recebida.
     service_transitions: list[dict[str, str]] = []
     _prune_monitoring_service_statuses(
         telemetry_conn, machine_id, service_states, current_is_newer=current_is_newer

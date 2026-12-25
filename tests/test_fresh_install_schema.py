@@ -61,6 +61,7 @@ def test_fresh_install_bootstrap_declares_current_telemetry_structures():
         "telemetry_events",
         "security_alert_events",
         "machine_dashboard_preferences",
+        "monitoring_user_preferences",
         "monitoring_service_latest",
         "monitoring_service_events",
         "monitoring_client_dashboard_preferences",

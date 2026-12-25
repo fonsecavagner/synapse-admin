@@ -23,6 +23,8 @@ from dashboard_components import get_grafana_grid_component
 from server_time import format_server_datetime, server_now
 
 
+from monitoring_filter import status_label
+
 _STATUS_COLORS = {"OK": "#22C55E", "WARN": "#F59E0B", "CRIT": "#EF4444", "UNKNOWN": "#94A3B8"}
 _WINDOWS = {
     "1 hora": 1,
@@ -463,19 +465,34 @@ def _host_cause(host: dict[str, Any], state: str) -> str:
     return "Estado informado pelo coletor SNMP; sem mensagem de erro detalhada disponível."
 
 
+def _save_client_dashboard_layout(
+    db_path: Any, client_id: int, layout: list[dict[str, Any]], window_hours: int, refresh_seconds: int, user: dict[str, Any]
+) -> None:
+    """Grava layout, janela e atualização deste cliente (somente quando o usuário salva)."""
+    with __import__("telemetry").open_telemetry_db(db_path) as tconn:
+        tconn.execute(
+            """INSERT INTO monitoring_client_dashboard_preferences(client_id,layout_json,time_window_hours,refresh_seconds,updated_by,updated_at)
+               VALUES(%s,%s,%s,%s,%s,%s) ON CONFLICT(client_id) DO UPDATE SET
+               layout_json=excluded.layout_json,time_window_hours=excluded.time_window_hours,
+               refresh_seconds=excluded.refresh_seconds,updated_by=excluded.updated_by,updated_at=excluded.updated_at""",
+            (int(client_id), json.dumps(layout, ensure_ascii=False), int(window_hours), int(refresh_seconds),
+             str(user.get("username") or user.get("name") or ""), server_now().isoformat()),
+        )
+
+
 def _build_state_drilldown_rows(widget_id: str, state: str, hosts: list[dict[str, Any]], items: list[dict[str, Any]]) -> list[dict[str, str]]:
     """Return current matching hosts or monitored items, including a best available cause."""
     if widget_id == "host_state_counts":
         return [
             {"Host": str(host.get("name") or "Host"), "Origem": str(host.get("kind") or "—"),
-             "Estado": state, "Causa / detalhe": _host_cause(host, state),
+             "Estado": status_label(state), "Causa / detalhe": _host_cause(host, state),
              "Última coleta": str(host.get("collected_at") or "—")}
             for host in hosts if str(host.get("status")) == state
         ]
     if widget_id == "service_state_counts":
         return [
             {"Host": str(item.get("host_name") or "Host"), "Item monitorado": str(item.get("service_name") or "Item"),
-             "Origem": str(item.get("kind") or "—"), "Estado": state,
+             "Origem": str(item.get("kind") or "—"), "Estado": status_label(state),
              "Causa / detalhe": str(item.get("cause") or "Estado reportado sem detalhe adicional.")[:500],
              "Última coleta": str(item.get("collected_at") or "—")}
             for item in items if str(item.get("status")) == state
@@ -495,12 +512,15 @@ def render_client_dashboard(
         return
     if not fullscreen_mode:
         st.markdown(f"### Visão Geral de Clientes · {client_label}")
-    st.caption("Modelo padrão por cliente. Os oito painéis de dados são obrigatórios; altere o tamanho arrastando/redimensionando e escolha o tipo de gráfico abaixo.")
+    st.caption(
+        "Modelo padrão por cliente. Os oito painéis são obrigatórios e não podem ser removidos. "
+        "Clique em **Editar layout** para arrastar e redimensionar os cartões; as alterações só são gravadas em **Salvar layout**."
+    )
     if not fullscreen_mode:
-        with st.expander("11 · Filtros de hosts", expanded=False):
+        with st.expander("Filtros de hosts", expanded=False):
             fc1, fc2 = st.columns([1, 2])
-            mode = fc1.selectbox("Filtro de hostname", ["Incluir correspondências", "Excluir correspondências"], key=f"clientdash_filter_mode_{client_id}")
-            pattern = fc2.text_input("Expressão de hostname (ex.: my*)", value="*", key=f"clientdash_filter_pattern_{client_id}") or "*"
+            mode = fc1.selectbox("Filtro de hostname", ["Incluir correspondências", "Excluir correspondências"], key=f"clientdash_filter_mode_{client_id}", persist_state="page")
+            pattern = fc2.text_input("Expressão de hostname (ex.: my*)", value="*", key=f"clientdash_filter_pattern_{client_id}", persist_state="page") or "*"
             st.caption("Use * e ? como curingas. O filtro é aplicado às máquinas do cliente em todos os painéis.")
     else:
         mode = st.session_state.get(f"clientdash_filter_mode_{client_id}", "Incluir correspondências")
@@ -548,7 +568,7 @@ def render_client_dashboard(
             selected_aspect = fs_cols[2].selectbox(
                 "Formato de tela", list(FULLSCREEN_ASPECT_RATIOS), index=aspect_idx,
                 key=f"clientdash_fullscreen_aspect_{client_id}", label_visibility="collapsed",
-                help="A proporção é salva somente para este cliente. Full usa toda a janela.",
+                help="A proporção é salva somente para este cliente. Full usa toda a janela.", persist_state="page",
             )
             if selected_aspect != saved_aspect:
                 with __import__("telemetry").open_telemetry_db(db_path) as tconn:
@@ -576,18 +596,16 @@ def render_client_dashboard(
     else:
         selected_aspect = saved_aspect
         controls = st.columns([1.2, 1.0, 1.2, 1.0, 1.2], vertical_alignment="bottom")
-        window_label = controls[0].selectbox("2 · Janela temporal", hours_labels, index=window_idx, key=f"clientdash_window_{client_id}")
-        refresh_label = controls[1].selectbox("Atualização", refresh_labels, index=refresh_idx, key=f"clientdash_refresh_{client_id}")
-        if can_edit and controls[2].button("Salvar controles", key=f"clientdash_controls_save_{client_id}"):
-            with __import__("telemetry").open_telemetry_db(db_path) as tconn:
-                tconn.execute(
-                    """INSERT INTO monitoring_client_dashboard_preferences(client_id,layout_json,time_window_hours,refresh_seconds,updated_by,updated_at)
-                       VALUES(%s,%s,%s,%s,%s,%s) ON CONFLICT(client_id) DO UPDATE SET
-                       time_window_hours=excluded.time_window_hours,refresh_seconds=excluded.refresh_seconds,
-                       updated_by=excluded.updated_by,updated_at=excluded.updated_at""",
-                    (int(client_id), json.dumps(layout, ensure_ascii=False), int(_WINDOWS[window_label]), int(_REFRESH[refresh_label]),
-                     str(user.get("username") or user.get("name") or ""), server_now().isoformat()),
-                )
+        window_label = controls[0].selectbox("Janela temporal", hours_labels, index=window_idx, key=f"clientdash_window_{client_id}", persist_state="page")
+        refresh_label = controls[1].selectbox("Atualização", refresh_labels, index=refresh_idx, key=f"clientdash_refresh_{client_id}", persist_state="page")
+        if can_edit and controls[2].button(
+            "Salvar janela e atualização", key=f"clientdash_controls_save_{client_id}", width="stretch",
+            help="Grava a janela temporal e o intervalo de atualização deste cliente.",
+        ):
+            _save_client_dashboard_layout(
+                db_path, client_id, normalize_client_dashboard_layout(layout),
+                int(_WINDOWS[window_label]), int(_REFRESH[refresh_label]), user,
+            )
             st.success("Janela e atualização salvas para este cliente.")
         if controls[3].button("Tela cheia", key=f"clientdash_enter_fullscreen_{client_id}", width="stretch"):
             st.session_state["dash_fullscreen_active"] = True
@@ -602,29 +620,22 @@ def render_client_dashboard(
     window_hours = _WINDOWS[window_label]
     refresh_seconds = _REFRESH[refresh_label]
     if can_edit and not fullscreen_mode:
-        with st.expander("Personalizar os oito painéis obrigatórios", expanded=False):
-            st.caption("Os campos controlam o gráfico e as dimensões iniciais. Também é possível arrastar/redimensionar os cartões na grade. Nenhum painel obrigatório pode ser removido.")
+        with st.expander("Personalizar os oito painéis (tipo de gráfico, largura e altura)", expanded=False):
+            st.caption("Modo avançado: escolha o tipo de gráfico e as dimensões exatas de cada painel. Nenhum painel obrigatório pode ser removido. Para arrastar na grade, use Editar layout.")
             changed_layout = [dict(w) for w in layout]
             for i, widget in enumerate(changed_layout):
                 c1, c2, c3, c4 = st.columns([2.5, 2, 1, 1])
                 c1.write(widget["title"])
                 style_options = list(CLIENT_DASHBOARD_CHART_OPTIONS[widget["id"]])
-                chosen_style = c2.selectbox("Tipo", style_options, index=style_options.index(widget["chart_style"]), format_func=lambda v: CLIENT_DASHBOARD_CHART_STYLES[v], key=f"clientdash_style_{client_id}_{widget['id']}")
-                chosen_w = c3.number_input("Largura", 2, 12, int(widget["w"]), key=f"clientdash_w_{client_id}_{widget['id']}")
-                chosen_h = c4.number_input("Altura", 1, 8, int(widget["h"]), key=f"clientdash_h_{client_id}_{widget['id']}")
+                chosen_style = c2.selectbox("Tipo", style_options, index=style_options.index(widget["chart_style"]), format_func=lambda v: CLIENT_DASHBOARD_CHART_STYLES[v], key=f"clientdash_style_{client_id}_{widget['id']}", persist_state="page")
+                chosen_w = c3.number_input("Largura", 2, 12, int(widget["w"]), key=f"clientdash_w_{client_id}_{widget['id']}", persist_state="page")
+                chosen_h = c4.number_input("Altura", 1, 8, int(widget["h"]), key=f"clientdash_h_{client_id}_{widget['id']}", persist_state="page")
                 changed_layout[i].update(chart_style=chosen_style, w=int(chosen_w), h=int(chosen_h), x=min(int(widget["x"]), 12-int(chosen_w)))
-            if st.button("Salvar personalização", type="primary", key=f"clientdash_layout_form_save_{client_id}"):
+            if st.button("Salvar personalização dos painéis", type="primary", key=f"clientdash_layout_form_save_{client_id}"):
                 layout = normalize_client_dashboard_layout(changed_layout)
-                with __import__("telemetry").open_telemetry_db(db_path) as tconn:
-                    tconn.execute(
-                        """INSERT INTO monitoring_client_dashboard_preferences(client_id,layout_json,time_window_hours,refresh_seconds,updated_by,updated_at)
-                           VALUES(%s,%s,%s,%s,%s,%s) ON CONFLICT(client_id) DO UPDATE SET
-                           layout_json=excluded.layout_json,time_window_hours=excluded.time_window_hours,
-                           refresh_seconds=excluded.refresh_seconds,updated_by=excluded.updated_by,updated_at=excluded.updated_at""",
-                        (int(client_id), json.dumps(layout, ensure_ascii=False), int(window_hours), int(refresh_seconds),
-                         str(user.get("username") or user.get("name") or ""), server_now().isoformat()),
-                    )
-                st.success("Preferências salvas apenas para este cliente.")
+                _save_client_dashboard_layout(db_path, client_id, layout, int(window_hours), int(refresh_seconds), user)
+                st.session_state.pop(f"clientdash_layout_draft_{client_id}", None)
+                st.success("Personalização dos painéis salva para este cliente.")
 
     # Live data region: only this fragment refreshes; the surrounding monitoring page stays in place.
     run_every = timedelta(seconds=refresh_seconds) if refresh_seconds else None
@@ -730,7 +741,7 @@ def render_client_dashboard(
                 title = "Hosts"
             else:
                 title = "Itens monitorados"
-            st.markdown(f"### {title} em estado {state} · {client_label}")
+            st.markdown(f"### {title} em estado {status_label(state)} · {client_label}")
             st.caption("A tabela contém todos os hosts ou itens contabilizados no estado selecionado, com a causa/detalhe disponível na última coleta.")
             if st.button("Voltar à Visão Geral de Clientes", key=f"clientdash_state_drilldown_back_{client_id}"):
                 st.session_state.pop(drilldown_key, None)
@@ -739,20 +750,63 @@ def render_client_dashboard(
             if detail_rows:
                 st.dataframe(detail_rows, width="stretch", hide_index=True)
             else:
-                st.info(f"Nenhum host ou item monitorado está atualmente em estado {state}.")
+                st.info(f"Nenhum host ou item monitorado está atualmente em estado {status_label(state)}.")
             return
 
         crit_hosts = host_counts["CRIT"]
         critical_items = service_counts["CRIT"]
-        # 1 · top status/alert indicators.
+        # Indicadores de estado (agentes + alvos SNMP no mesmo critério).
         kpi_cols = st.columns(5)
         kpi_cols[0].metric("OK", host_counts["OK"])
-        kpi_cols[1].metric("WARN", host_counts["WARN"])
-        kpi_cols[2].metric("CRIT / offline", crit_hosts)
-        kpi_cols[3].metric("Itens monitorados CRIT", critical_items)
+        kpi_cols[1].metric("Atenção", host_counts["WARN"])
+        kpi_cols[2].metric("Crítico / offline", crit_hosts)
+        kpi_cols[3].metric("Itens monitorados críticos", critical_items)
         kpi_cols[4].metric("Notificações no período", notifications_total)
 
-        # 3–10 · eight required, persisted, resizable widgets.
+        # Layout: visualização fixa por padrão; arrastar só no modo "Editar layout".
+        # Durante a edição o layout fica como rascunho em session_state e só é
+        # gravado quando o usuário clica em "Salvar layout".
+        edit_key = f"clientdash_edit_layout_{client_id}"
+        draft_key = f"clientdash_layout_draft_{client_id}"
+        editing = bool(can_edit and not fullscreen_mode and st.session_state.get(edit_key))
+        draft_layout = st.session_state.get(draft_key)
+        # Rascunho (modo de edição) tem prioridade; senão usa o layout salvo.
+        current_layout = (
+            normalize_client_dashboard_layout(draft_layout)
+            if editing and isinstance(draft_layout, list) and draft_layout
+            else layout
+        )
+        if can_edit and not fullscreen_mode:
+            edit_cols = st.columns([1.3, 1.3, 3.4], vertical_alignment="center", gap="small")
+            if not editing:
+                if edit_cols[0].button(
+                    "Editar layout", key=f"clientdash_edit_start_{client_id}", width="stretch",
+                    help="Libera arrastar e redimensionar os cartões da grade.",
+                ):
+                    st.session_state[edit_key] = True
+                    st.rerun(scope="fragment")
+                edit_cols[1].caption("Visualização: os cartões ficam fixos até você clicar em Editar layout.")
+            else:
+                if edit_cols[0].button(
+                    "Salvar layout", key=f"clientdash_edit_save_{client_id}", type="primary", width="stretch",
+                ):
+                    _save_client_dashboard_layout(db_path, client_id, normalize_client_dashboard_layout(current_layout), int(window_hours), int(refresh_seconds), user)
+                    st.session_state.pop(draft_key, None)
+                    st.session_state[edit_key] = False
+                    st.toast("Layout salvo para este cliente.")
+                    st.rerun(scope="fragment")
+                if edit_cols[1].button(
+                    "Descartar alterações", key=f"clientdash_edit_discard_{client_id}", width="stretch",
+                ):
+                    st.session_state.pop(draft_key, None)
+                    st.session_state[edit_key] = False
+                    st.toast("Alterações do layout descartadas.")
+                    st.rerun(scope="fragment")
+                edit_cols[2].caption("Modo de edição: arraste e redimensione os cartões. Nada é gravado até clicar em Salvar layout.")
+
+        render_layout = current_layout
+
+        # Oito painéis obrigatórios, persistentes e redimensionáveis.
         hosts_by_mid = {int(m.get("machine_id") or 0): str(m.get("machine_name") or "Máquina") for m in visible_machines}
         top_rows = []
         for row in sorted(service_rows, key=lambda r: (0 if normalize_state(r.get("status")) == "CRIT" else 1, str(r.get("service_name") or "").casefold())):
@@ -766,7 +820,7 @@ def render_client_dashboard(
         history_note = "Contagem de mudanças registradas no período."
         snapshot_note = "Histórico exato de contagem disponível a partir da versão que registra snapshots; sem reconstrução retroativa."
         data_map: dict[str, dict[str, Any]] = {}
-        for widget in layout:
+        for widget in render_layout:
             wid, style = widget["id"], widget["chart_style"]
             if wid == "host_state_counts":
                 data_map[wid] = _category_payload_with_drilldown(style, host_counts, wid)
@@ -790,7 +844,7 @@ def render_client_dashboard(
                 elif kind == "kpi":
                     data_map[wid] = {"kind": "kpi", "value": len(current_hosts), "display": str(len(current_hosts)), "subtitle": "hosts e alvos SNMP"}
                 else:
-                    data_map[wid] = {"kind": "lights", "items": [{"label": h["name"], "color": _STATUS_COLORS[h["status"]], "tooltip": f"{h['kind']} · {h['status']}"} for h in current_hosts[:250]], "empty_text": "Nenhum host corresponde ao filtro."}
+                    data_map[wid] = {"kind": "lights", "items": [{"label": h["name"], "color": _STATUS_COLORS[h["status"]], "tooltip": f"{h['kind']} · {status_label(h['status'])}"} for h in current_hosts[:250]], "empty_text": "Nenhum host corresponde ao filtro."}
             elif wid == "top_alerts":
                 kind = chart_kind(style)
                 if kind == "table" or kind == "logs":
@@ -798,13 +852,13 @@ def render_client_dashboard(
                 elif kind == "lights":
                     data_map[wid] = {"kind": "lights", "items": [{"label": f"{r['cells'][1]} · {r['cells'][2]}", "color": _STATUS_COLORS[normalize_state(r['cells'][3].get('text') if isinstance(r['cells'][3], dict) else r['cells'][3])], "tooltip": str(r['cells'][3])} for r in top_rows[:100]], "empty_text": "Nenhum alerta ativo."}
                 elif kind == "kpi":
-                    data_map[wid] = {"kind": "kpi", "value": len(top_rows), "display": str(len(top_rows)), "subtitle": "alertas WARN/CRIT/UNKNOWN"}
+                    data_map[wid] = {"kind": "kpi", "value": len(top_rows), "display": str(len(top_rows)), "subtitle": "alertas: atenção, crítico ou sem dado"}
                 else:
                     data_map[wid] = {"kind": "bars", "items": [{"label": f"{r['cells'][1]} · {r['cells'][2]}", "value": 1, "display": str(r['cells'][3].get('text') if isinstance(r['cells'][3], dict) else r['cells'][3]), "color": _STATUS_COLORS[normalize_state(r['cells'][3].get('text') if isinstance(r['cells'][3], dict) else r['cells'][3])]} for r in top_rows[:8]]}
 
-        widgets_payload = [{**w, "type": "traffic_light_client", "window_hours": window_hours, "data": data_map.get(w["id"], {"kind": "kpi", "value": 0})} for w in layout]
+        widgets_payload = [{**w, "type": "traffic_light_client", "window_hours": window_hours, "data": data_map.get(w["id"], {"kind": "kpi", "value": 0})} for w in render_layout]
         grid_result = get_grafana_grid_component()(
-            data={"editable": bool(can_edit and not fullscreen_mode), "allow_delete": False, "palette": palette, "widgets": widgets_payload,
+            data={"editable": bool(editing), "allow_delete": False, "palette": palette, "widgets": widgets_payload,
                   "fullscreen": bool(fullscreen_mode), "fullscreen_full": bool(fullscreen_mode and selected_aspect == "Full"),
                   "fullscreen_aspect_ratio": FULLSCREEN_ASPECT_RATIOS.get(selected_aspect, 16 / 9)},
             key=f"client_dashboard_grid_{client_id}",
@@ -818,18 +872,13 @@ def render_client_dashboard(
             st.session_state[drilldown_key] = requested_drilldown
             st.rerun(scope="fragment")
         saved = getattr(grid_result, "layout_saved", None)
-        if saved is not None and can_edit:
-            updated = normalize_client_dashboard_layout(saved)
-            with __import__("telemetry").open_telemetry_db(db_path) as tconn:
-                tconn.execute(
-                        """INSERT INTO monitoring_client_dashboard_preferences(client_id,layout_json,time_window_hours,refresh_seconds,updated_by,updated_at)
-                           VALUES(%s,%s,%s,%s,%s,%s) ON CONFLICT(client_id) DO UPDATE SET
-                           layout_json=excluded.layout_json,time_window_hours=excluded.time_window_hours,
-                           refresh_seconds=excluded.refresh_seconds,updated_by=excluded.updated_by,updated_at=excluded.updated_at""",
-                        (int(client_id), json.dumps(updated, ensure_ascii=False), int(window_hours), int(refresh_seconds),
-                     str(user.get("username") or user.get("name") or ""), server_now().isoformat()),
-                )
-            st.success("Tamanhos e posições salvos para este cliente; os oito painéis obrigatórios foram mantidos.")
-        st.caption("Clique nos estados dos gráficos de hosts ou itens monitorados para abrir a tabela completa com causa/detalhe. 1 · Indicadores de estado e alertas  |  2 · Janela temporal e atualização  |  11 · Filtro lateral por hostname. 4 e 6 contam transições de problemas; 7 mostra itens enfileirados, não a entrega; 8 começa a registrar snapshots após a instalação desta versão.")
+        if saved is not None and editing:
+            # Apenas rascunho: o banco só muda em "Salvar layout".
+            st.session_state[draft_key] = normalize_client_dashboard_layout(saved)
+        st.caption(
+            "Clique em um estado nos gráficos de hosts ou itens monitorados para abrir a tabela com a causa/detalhe. "
+            "Histórico de problemas conta transições de estado; notificações mostram itens enfileirados (não a entrega); "
+            "o total de itens é registrado a cada coleta."
+        )
 
     _dashboard_data_region()

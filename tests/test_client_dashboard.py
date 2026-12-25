@@ -104,7 +104,7 @@ def test_drilldown_rows_include_monitor_item_and_snmp_interface_causes():
     rows = _build_state_drilldown_rows("service_state_counts", "CRIT", [], items)
     assert rows == [{
         "Host": "switch-a", "Item monitorado": "Interface · uplink", "Origem": "SNMP · interface",
-        "Estado": "CRIT", "Causa / detalhe": "Interface DOWN", "Última coleta": "—",
+        "Estado": "Crítico", "Causa / detalhe": "Interface DOWN", "Última coleta": "—",
     }]
 
 

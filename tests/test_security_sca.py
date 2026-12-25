@@ -257,7 +257,9 @@ def test_sca_summary_caption_for_machine_details():
 def test_machine_details_order_client_machine_sca_rest():
     source = (ROOT / "monitoring_ui.py").read_text(encoding="utf-8")
     tab = source.index("    # TAB 3: DETALHES DA MÁQUINA")
-    client = source.index('key="mon_detail_client"', tab)
+    # O cliente agora vem do filtro global (uma única escolha para toda a Monitoração).
+    client = source.index("key=GLOBAL_FILTER_KEY")
+    assert client < tab
     selector = source.index('key="mon_detail_machine"', tab)
     sca = source.index('"Resultados da coleta SCA desta máquina · Avaliação de Segurança (CIS Nível 1)"', tab)
     fragment = source.index("@st.fragment(run_every=det_refresh_delta)", tab)
@@ -268,9 +270,12 @@ def test_machine_details_order_client_machine_sca_rest():
     assert 'st.session_state["mon_detail_open_collector"] = int(collector_id)' in source
     assert "mon_detail_snmp_target" not in source.replace('st.session_state.pop("mon_detail_snmp_identity", None)', '')
     section = source[sca - 160:sca]
-    assert "with st.expander(" in section and "expanded=False" in source[sca:sca + 200]
+    # Expander com carregamento por demanda; o painel SCA só roda quando aberto.
+    assert re.search(r'_exp_\d+ = st\.expander\(\s*"Resultados da coleta SCA', source) is not None
+    assert re.search(r'_exp_\d+ = st\.expander\([\s\S]{0,400}?key=f"mon_exp_sca_\{mid\}", on_change="rerun"\)', source) is not None
+    assert re.search(r'if _exp_\d+\.open:\s+with _exp_\d+:\s+st\.caption\(sca_machine_summary', source) is not None
     assert "sca_alerts=_sca_alerts_from_latest(selected_item_static.get(\"latest\"))" in source[sca:sca + 800]
-    live = source[fragment:fragment + 9000]
+    live = source[fragment:fragment + 14000]
     assert "_is_sca_alert(alert):" in live and "continue" in live
 
 
