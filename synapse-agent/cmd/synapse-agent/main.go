@@ -670,9 +670,17 @@ func cmdServiceControl(action string, args []string) error {
 		return err
 	}
 	if err := service.Control(svc, action); err != nil {
-		return fmt.Errorf("falha ao executar '%s' no serviço nativo: %w", action, err)
+		// Renegociação/reinstalação: o serviço SynapseAgent já existe (Windows/SCM e
+		// systemd recusam instalar duas vezes). A configuração nova já está em
+		// disco e o serviço aponta para o mesmo binário/config, então seguimos.
+		if action == "install" && isServiceAlreadyExists(err) {
+			fmt.Println("Serviço nativo SynapseAgent já existe; mantido (nenhuma reinstalação necessária).")
+		} else {
+			return fmt.Errorf("falha ao executar '%s' no serviço nativo: %w", action, err)
+		}
+	} else {
+		fmt.Printf("Serviço nativo SynapseAgent: ação '%s' executada com sucesso.\n", action)
 	}
-	fmt.Printf("Serviço nativo SynapseAgent: ação '%s' executada com sucesso.\n", action)
 	if action == "install" {
 		if err := daemon.HardenInstalledService(*cfgPath); err != nil {
 			return fmt.Errorf("serviço instalado, mas a blindagem falhou: %w", err)
