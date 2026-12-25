@@ -74,5 +74,8 @@ def test_no_session_state_write_after_widget_instantiation():
 
 def test_reply_send_clears_editor_through_flag():
     source = (ROOT / "app.py").read_text(encoding="utf-8")
-    assert 'if st.session_state.pop(f"ticket_reply_sent_{ticket[\'id\']}", False):' in source
+    # 1.6.21: o aviso da resposta continua guardado para reaparecer após o st.rerun.
+    assert 'if st.session_state.pop(f"ticket_reply_sent_{tid}", False):' in source
     assert "st.session_state[reply_body_key] = \"\"" in source
+    assert 'st.session_state[f"ticket_reply_sent_notice_{tid}"] = f"E-mail enviado para' in source
+    assert 'st.session_state[f"ticket_comment_notice_{tid}"] = ' in source

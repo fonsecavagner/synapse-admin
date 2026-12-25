@@ -78,7 +78,7 @@ def _lock_dict(row: Any | None) -> dict[str, Any] | None:
         return None
     return {
         "entity_type": row["entity_type"], "record_id": row["record_id"],
-        "owner_user_id": row["owner_user_id"], "acquired_at": row["acquired_at"],
+        "owner_user_id": row["owner_user_id"], "owner_session_hash": row["owner_session_hash"], "acquired_at": row["acquired_at"],
         "renewed_at": row["renewed_at"], "expires_at": row["expires_at"],
     }
 

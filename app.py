@@ -36,13 +36,13 @@ from licensing import render_source_offer
 from mfa import consume_recovery_code, encode_recovery_digests, generate_recovery_codes, generate_totp_secret, matching_totp_counter, otpauth_uri, verify_totp
 from ticket_email import fetch_recent_emails, format_ticket_reply_subject, match_client_domain, move_processed_emails, normalize_client_domains, persist_incoming_tickets, test_mailbox_connection, validate_email_classification_rule, validate_mailbox_settings
 from ticket_customization import ALLOWED_VARIABLES, DEFAULT_REPLY_TEMPLATES, interpolate_ticket_reply, validate_field_name, validate_option, validate_selected_options, validate_template
-from ticket_classification import classification_fields, classification_label, classification_levels, classification_options, descendant_ids, pending_child_fields, selected_path, validate_classification
-from ticket_attachments import MAX_ATTACHMENT_BYTES, MAX_SUBMISSION_BYTES, collect_orphaned_objects, persist_attachment, read_blob, remove_blob, validate_upload, validate_uploads
+from ticket_classification import classification_fields, classification_grid, classification_label, classification_levels, classification_options, descendant_ids, pending_child_fields, selected_path, validate_classification
+from ticket_attachments import MAX_ATTACHMENT_BYTES, MAX_SUBMISSION_BYTES, collect_orphaned_objects, persist_attachment, read_blob, remove_blob, ticket_attachment_scope_supported, validate_upload, validate_uploads
 from ticket_retention import RETENTION_PERIODS, count_expired_tickets, validate_retention_config
 from ticket_history import administrator_can_reopen_ticket, operator_can_triage, ticket_history_query, ticket_is_read_only
 from ticket_sla import ticket_sla_deadline, visible_overdue_ticket_ids
 from ticket_dashboard import DEFAULT_TICKET_QUEUE_CATEGORY, TICKET_QUEUE_CATEGORIES, aggregate_ticket_activity_by_month, clear_ticket_selection, ticket_chart_style, ticket_month_labels, ticket_queue_predicate, visible_ticket_queue_categories
-from ticket_timeline import SERVICE_MODES, WORK_CAUSES, WORK_RESULTS, activity_kind_for_status, build_timeline, format_duration, format_local_activity_datetime, matching_reply_templates, total_activity_minutes, visible_timeline_events
+from ticket_timeline import SERVICE_MODES, TIMELINE_KIND_LABELS, WORK_CAUSES, WORK_RESULTS, activity_kind_for_status, activity_time_fields, activity_time_label, build_timeline, filter_timeline, format_duration, format_elapsed, format_local_activity_datetime, matching_reply_templates, split_signature, timeline_kind, total_activity_minutes, visible_timeline_events
 from ticket_fields_admin import ticket_field_removal_plan
 from ticket_field_presets import INDEPENDENT_FIELDS, SUPPORT_TREE, import_ticket_field_preset, preset_definition, preset_summary
 from report_layout import report_column_widths
@@ -508,6 +508,11 @@ def apply_interface_theme(mode, palette_name):
     [data-testid="stTextInput"] input, [data-testid="stNumberInput"] input, [data-testid="stTextArea"] textarea, [data-testid="stSelectbox"] [data-baseweb="select"], [data-testid="stSelectbox"] [data-baseweb="select"] *, [data-testid="stMultiSelect"] [data-baseweb="select"], [data-testid="stMultiSelect"] [data-baseweb="select"] *, [data-testid="stDateInput"] input, [data-testid="stTimeInput"] input {{ background-color:var(--syn-surface) !important; color:var(--syn-text) !important; border-color:var(--syn-border) !important; }}
     [data-testid="stNumberInput"] button {{ background:var(--syn-surface) !important; color:var(--syn-text) !important; border-color:var(--syn-border) !important; }}
     [data-testid="stNumberInput"] button :is(span,svg) {{ color:var(--syn-text) !important; fill:currentColor !important; }}
+    [data-testid="stSelectbox"] :is(.react-aria-ComboBox, [data-rac][role="group"]), [data-testid="stSelectbox"] [role="combobox"], [data-testid="stMultiSelect"] [role="combobox"] {{ background-color:var(--syn-surface) !important; color:var(--syn-text) !important; border-color:var(--syn-border) !important; }}
+    [data-testid="stSelectbox"] input::placeholder, [data-testid="stMultiSelect"] input::placeholder {{ color:var(--syn-muted) !important; opacity:1 !important; }}
+    [data-testid="stSelectbox"] :is(svg, button[aria-label="Open"]) {{ color:var(--syn-muted) !important; fill:currentColor !important; background:transparent !important; }}
+    [data-testid="stSelectbox"] :is(svg, button[aria-label="Open"]):hover {{ color:var(--syn-accent) !important; }}
+    .react-aria-Popover, [role="listbox"], [role="listbox"] [role="option"] {{ background-color:var(--syn-surface) !important; color:var(--syn-text) !important; }}
     [data-testid="stMultiSelect"] [data-baseweb="tag"] {{ background:var(--syn-bg) !important; color:var(--syn-text) !important; border:1px solid var(--syn-border) !important; }}
     [data-testid="stMultiSelect"] input {{ color:var(--syn-text) !important; }}
     input::placeholder, textarea::placeholder {{ color:var(--syn-muted) !important; opacity:1; }}
@@ -516,6 +521,12 @@ def apply_interface_theme(mode, palette_name):
     [data-testid="stCheckbox"] label, [data-testid="stRadio"] label, [data-testid="stMultiSelect"] label {{ color:var(--syn-text) !important; }}
     [data-testid="stDataFrame"], [data-testid="stTable"], [data-testid="stDataEditor"] {{ background:var(--syn-surface); color:var(--syn-text); border:1px solid var(--syn-border); border-radius:8px; color-scheme:{'dark' if mode == 'Escuro' else 'light'}; }}
     [data-testid="stExpander"], [data-testid="stForm"], [data-testid="stDialog"] {{ border-color:var(--syn-border); }}
+    /* Diálogos (st.dialog) são montados fora da raiz do app: aplica a paleta de novo. */
+    [data-testid="stDialog"] section[role="dialog"], [data-testid="stDialog"] [role="dialog"] {{ background:var(--syn-surface) !important; color:var(--syn-text) !important; border:1px solid var(--syn-border) !important; }}
+    [data-testid="stDialog"] :is(h1,h2,h3,h4,p,span,label,li) {{ color:var(--syn-text) !important; }}
+    [data-testid="stDialog"] [data-testid="stWidgetLabel"] :is(p,label) {{ color:var(--syn-muted) !important; }}
+    [data-testid="stDialog"] [data-testid="stCaptionContainer"], [data-testid="stDialog"] [data-testid="stCaptionContainer"] * {{ color:var(--syn-muted) !important; }}
+    [data-testid="stDialog"] button[aria-label="Close"], [data-testid="stDialog"] button[aria-label="Close"] * {{ color:var(--syn-muted) !important; fill:currentColor !important; }}
     [data-testid="stExpander"] details, [data-testid="stExpander"] details > summary, [data-testid="stExpander"] details > summary *, [data-testid="stExpander"] details > summary::before {{ background:var(--syn-surface) !important; background-image:none !important; color:var(--syn-text) !important; opacity:1 !important; box-shadow:none !important; }}
     [data-testid="stExpander"] summary svg {{ fill:currentColor !important; }}
     [data-testid="stExpander"] summary [data-testid="stIconMaterial"] {{ font-size:0 !important; line-height:0 !important; width:1rem; height:1rem; display:inline-block; position:relative; flex:0 0 1rem; }}
@@ -544,6 +555,37 @@ def apply_interface_theme(mode, palette_name):
     }}
     hr {{ border-color:var(--syn-border); }}
     a {{ color:var(--syn-accent) !important; }}
+    /* Chamados 1.6.21 · etiquetas da linha do tempo e abas de interação */
+    .syn-badge {{ display:inline-block; padding:0.05rem 0.55rem; border-radius:999px; font-size:0.78rem; font-weight:600; line-height:1.45; border:1px solid var(--syn-border); white-space:nowrap; }}
+    .syn-badge-client {{ color:#BFE9F8; border-color:#55C2E8; background:rgba(85,194,232,0.14); }}
+    .syn-badge-recv {{ color:#DCD2FF; border-color:#9C8CF5; background:rgba(156,140,245,0.16); }}
+    .syn-badge-internal {{ color:var(--syn-muted); background:var(--syn-bg); }}
+    .syn-badge-system {{ color:var(--syn-muted); background:transparent; border-style:dashed; }}
+    .syn-tl-client {{ border-left:3px solid #55C2E8; }}
+    .syn-tl-recv {{ border-left:3px solid #9C8CF5; }}
+    .syn-tl-internal {{ border-left:3px solid var(--syn-muted); }}
+    .syn-tl-system {{ border-left:3px solid var(--syn-border); }}
+    .syn-ticket-meta {{ color:var(--syn-muted); margin-top:-0.4rem; margin-bottom:0.6rem; }}
+    .syn-ticket-meta b {{ color:var(--syn-text); font-weight:600; }}
+    [class*="st-key-ticket_tab_reply_"] button {{ box-shadow: inset 0 0 0 1px #55C2E8, inset 4px 0 0 0 #55C2E8; }}
+    [class*="st-key-ticket_tab_note_"] button {{ box-shadow: inset 0 0 0 1px #E3B341, inset 4px 0 0 0 #E3B341; }}
+    [class*="st-key-ticket_tab_activity_"] button {{ box-shadow: inset 0 0 0 1px #3FB950, inset 4px 0 0 0 #3FB950; }}
+    /* File uploader do Streamlit em português (a estrutura do widget fica intacta) */
+    [data-testid="stFileUploaderDropzone"] button, [data-testid="stFileUploaderDropzone"] button * {{ font-size:0 !important; line-height:0 !important; }}
+    [data-testid="stFileUploaderDropzone"] {{ background:var(--syn-surface); border:1px dashed var(--syn-border); }}
+    [data-testid="stFileUploaderDropzone"] button {{ background:#1C6EA4 !important; border-color:#1C6EA4 !important; }}
+    [data-testid="stFileUploaderDropzone"] button::after {{ content:"Escolher arquivos"; font-size:0.875rem; line-height:1.4; color:#FFFFFF; }}
+    [data-testid="stFileUploaderDropzone"] button svg {{ display:none; }}
+    [data-testid="stFileUploaderDropzoneInstructions"] > div > span, [data-testid="stFileUploaderDropzoneInstructions"] small {{ font-size:0 !important; line-height:0 !important; }}
+    [data-testid="stFileUploaderDropzoneInstructions"] > div::after {{ content:"Arraste o arquivo aqui ou use o botão ao lado"; font-size:0.85rem; color:var(--syn-muted); }}
+    [data-testid="stFileUploaderDropzoneInstructions"] small::after {{ content:"máx. 20 MB por arquivo"; font-size:0.75rem; color:var(--syn-muted); }}
+    [data-testid="stFileUploaderDropzone"] section {{ color:var(--syn-muted); }}
+    /* Filtro da linha do tempo (pills): seleção em azul da paleta, não em vermelho */
+    [data-testid="stButtonGroup"] button[aria-pressed="true"], [data-testid="stBaseButton-pillsActive"] {{ background:var(--syn-primary) !important; border-color:var(--syn-primary) !important; color:var(--syn-primary-text) !important; }}
+    [data-testid="stButtonGroup"] button[aria-pressed="true"] * {{ color:var(--syn-primary-text) !important; fill:currentColor !important; }}
+    [data-testid="stButtonGroup"] button {{ color:var(--syn-text); }}
+    /* Rótulos das abas do chamado: cor herdada e caixa alta removida */
+    [class*="st-key-ticket_tab_"] button p {{ text-transform:none; letter-spacing:0; }}
     </style>
     """
     st.markdown(css, unsafe_allow_html=True)
@@ -695,6 +737,11 @@ def _initialize_db_schema():
                 user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
                 theme_mode TEXT NOT NULL DEFAULT 'Escuro',
                 palette TEXT NOT NULL DEFAULT 'Azul ártico'
+            );
+            CREATE TABLE IF NOT EXISTS ticket_user_preferences (
+                user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+                client_filter TEXT NOT NULL DEFAULT '',
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
             );
             CREATE TABLE IF NOT EXISTS audit_logs (
                 id BIGSERIAL PRIMARY KEY,
@@ -961,6 +1008,7 @@ def _initialize_db_schema():
                 object_id BIGINT NOT NULL REFERENCES ticket_attachment_objects(id) ON DELETE RESTRICT,
                 original_filename TEXT NOT NULL CHECK(length(original_filename) BETWEEN 1 AND 180),
                 uploaded_by TEXT NOT NULL DEFAULT '',
+                scope TEXT NOT NULL DEFAULT 'internal' CHECK(scope IN ('client','internal')),
                 created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 UNIQUE(ticket_id,object_id)
             );
@@ -1947,8 +1995,11 @@ def ticket_reply_smtp_config(account_id=None):
     return smtp_config
 
 
-def send_ticket_customer_reply(ticket, body, account_id=None, signature=None):
-    """Send an explicitly requested reply to the ticket requester; never log message content."""
+def send_ticket_customer_reply(ticket, body, account_id=None, signature=None, attachments=None):
+    """Send an explicitly requested reply to the ticket requester; never log message content.
+
+    attachments: list of (filename, mime_type, bytes) marked as "Vai ao cliente".
+    """
     recipient = str(ticket["requester_email"] or "").strip()
     if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", recipient):
         raise ValueError("O chamado não possui um e-mail válido do solicitante.")
@@ -1956,8 +2007,8 @@ def send_ticket_customer_reply(ticket, body, account_id=None, signature=None):
     if smtp_config is None:
         raise RuntimeError("A resposta exige SMTP habilitado e remetente igual à conta IMAP dos chamados.")
     reply_subject = format_ticket_reply_subject(ticket["id"], ticket["subject"])
-    send_configured_email(smtp_config, recipient, reply_subject, body, signature=signature)
-    audit_event("TICKET_CUSTOMER_REPLY_SENT", "ticket", ticket["id"], {"recipient_domain": recipient.rsplit("@", 1)[-1].casefold(), "subject": reply_subject})
+    send_configured_email(smtp_config, recipient, reply_subject, body, signature=signature, attachments=attachments or None)
+    audit_event("TICKET_CUSTOMER_REPLY_SENT", "ticket", ticket["id"], {"recipient_domain": recipient.rsplit("@", 1)[-1].casefold(), "subject": reply_subject, "attachments": len(attachments or [])})
 
 
 def store_incoming_ticket_messages(messages, mailbox_key):
@@ -2025,7 +2076,6 @@ def _classification_clear_widgets(ticket_id, field_ids):
     """Button callback: widget keys can only be reset before the widgets are created again."""
     for field_id in field_ids:
         st.session_state[_classification_widget_key(ticket_id, field_id)] = None
-    st.session_state[f"ticket_class_clear_pending_{int(ticket_id)}"] = True
 
 
 def save_ticket_classification(ticket_id, fields, options, selected):
@@ -2066,8 +2116,131 @@ def save_ticket_classification(ticket_id, fields, options, selected):
     return chain
 
 
+def _classification_field_select(ticket_id, entry, depth, fields):
+    """One classification select; derived fields keep the "↳" hint (no stair indent)."""
+    field_id = entry["id"]
+    option_ids = [None] + [int(opt["id"]) for opt in entry["options"]]
+    labels = {None: "— Selecione —"}
+    labels.update({int(opt["id"]): str(opt["label"]) for opt in entry["options"]})
+    key = _classification_widget_key(ticket_id, field_id)
+    default = st.session_state.get(key)
+    if default not in option_ids:
+        default = None
+        st.session_state[key] = None
+    label = entry["name"] if depth == 0 else f"↳ {entry['name']}"
+    return st.selectbox(
+        label, option_ids, index=option_ids.index(default),
+        format_func=lambda value, labels=labels: labels.get(value, ""), placeholder="Selecione",
+        key=key, on_change=_classification_parent_changed, args=(ticket_id, field_id, fields),
+    )
+
+
+def _classification_similar_tickets(ticket_id, path):
+    """How many resolved/closed tickets share the same final classification (recent days)."""
+    if not path:
+        return 0
+    leaf = path[-1]
+    try:
+        with db() as conn:
+            return int(conn.execute(
+                f"""SELECT COUNT(*) FROM ticket_custom_field_values v JOIN tickets t ON t.id=v.ticket_id
+                    WHERE v.field_id=%s AND v.option_id=%s AND t.id<>%s AND t.status = ANY(%s)
+                    AND t.updated_at >= (CURRENT_TIMESTAMP - INTERVAL '{int(CLASSIFICATION_RECENT_DAYS)} days')""",
+                (leaf["field_id"], leaf["option_id"], int(ticket_id), list(CLASSIFICATION_SIMILAR_STATUSES)),
+            ).fetchone()[0])
+    except Exception:
+        return 0
+
+
+def _classification_pending_hints(fields, options, selections):
+    messages = []
+    for hint in pending_child_fields(fields, options, selections):
+        if hint["depends_on"]:
+            detail = "As opções cadastradas de " + hint["child"] + " estão ligadas a: " + ", ".join(hint["depends_on"]) + ". "
+        else:
+            detail = "As opções cadastradas de " + hint["child"] + " não têm opção superior definida. "
+        fix = ("Para liberar o campo derivado, em Configurações → Campos encadeados e modelos de resposta, "
+               "ligue cada opção de " + hint["child"] + " à escolha “" + hint["parent_label"] + "” (ou cadastre novas opções ligadas a ela).")
+        messages.append(f"O campo derivado **{hint['child']}** ainda não aparece para “{hint['parent_label']}” ({hint['parent']}). " + detail + fix)
+    return messages
+
+
+@st.dialog("Alterar classificação do chamado", width="large")
+def _ticket_classification_dialog(ticket_id, fields, options, current, saved):
+    """Two-column dialog (1.6.21): derived fields appear right below their parent."""
+    selections: dict[int, int | None] = {}
+    grid_columns, complementary = classification_grid(fields, options, current)
+    if grid_columns:
+        columns = st.columns(2)
+        for column_index, column in enumerate(grid_columns):
+            with columns[column_index % 2]:
+                for item in column:
+                    entry = item["entry"]
+                    selections[entry["id"]] = _classification_field_select(ticket_id, entry, item["depth"], fields)
+    if complementary:
+        st.markdown(f"**Campos sem dependência** ({len(complementary)})")
+        complement_columns = st.columns(2)
+        for index, entry in enumerate(complementary):
+            with complement_columns[index % 2]:
+                selections[entry["id"]] = _classification_field_select(ticket_id, entry, 0, fields)
+    for message in _classification_pending_hints(fields, options, selections):
+        st.info(message)
+    path = selected_path(fields, options, selections)
+    similar = _classification_similar_tickets(ticket_id, path)
+    if similar:
+        st.info(f"Existem {similar} chamados com a mesma classificação final ({path[-1]['label']}) resolvidos ou fechados nos últimos {CLASSIFICATION_RECENT_DAYS} dias. Verifique as soluções anteriores antes de tratar este chamado.")
+    changed = {int(k): v for k, v in selections.items() if v is not None} != dict(saved)
+    save_col, clear_col, cancel_col = st.columns(3, vertical_alignment="bottom")
+    save_clicked = save_col.button("Salvar classificação", type="primary", key=f"ticket_class_save_{ticket_id}", disabled=not changed, width="stretch")
+    field_ids = [field["id"] for field in fields]
+    clear_clicked = clear_col.button("Limpar classificação", key=f"ticket_class_clear_{ticket_id}", disabled=not saved, width="stretch",
+                                     on_click=_classification_clear_widgets, args=(ticket_id, field_ids))
+    cancel_clicked = cancel_col.button("Cancelar", key=f"ticket_class_cancel_{ticket_id}", width="stretch", on_click=_classification_cancel_widgets, args=(ticket_id, field_ids, saved))
+    if cancel_clicked:
+        # Diálogos não se fecham sozinhos após uma interação: encerra o fragmento do diálogo.
+        st.rerun()
+    if save_clicked:
+        try:
+            save_ticket_classification(ticket_id, fields, options, selections)
+        except (ValueError, PermissionError) as exc:
+            st.error(str(exc))
+        else:
+            st.session_state[f"ticket_class_saved_notice_{int(ticket_id)}"] = "Classificação salva e registrada no histórico."
+            st.rerun()
+    if clear_clicked:
+        try:
+            save_ticket_classification(ticket_id, fields, options, {})
+        except (ValueError, PermissionError) as exc:
+            st.error(str(exc))
+        else:
+            st.session_state[f"ticket_class_saved_notice_{int(ticket_id)}"] = "Classificação removida."
+            st.rerun()
+
+
+def _classification_cancel_widgets(ticket_id, field_ids, saved):
+    """Restore the last saved values before the dialog widgets are created again."""
+    for field_id in field_ids:
+        st.session_state[_classification_widget_key(ticket_id, field_id)] = saved.get(int(field_id))
+    st.session_state[f"ticket_class_cancel_pending_{int(ticket_id)}"] = True
+
+
+def _plain_ticket_text(text) -> str:
+    """Render e-mail bodies legibly: HTML tags become line breaks and literal "\\n" becomes a newline."""
+    text = str(text or "")
+    if re.search(r"(?i)</?(p|div|br|tr|li|h[1-6]|table|blockquote)\b", text):
+        text = re.sub(r"(?is)<(script|style)\b.*?</\1\s*>", " ", text)
+        text = re.sub(r"(?i)<br\s*/?>|</p>|</div>|</tr>|</li>|</h[1-6]>", "\n", text)
+        text = re.sub(r"(?s)<[^>]*>", " ", text)
+        text = html_lib.unescape(text)
+        text = re.sub(r"[ \t]*\n[ \t]*", "\n", text)
+        text = re.sub(r"[ \t]{2,}", " ", text)
+        text = re.sub(r"\n{3,}", "\n\n", text)
+    text = text.replace("\\r\\n", "\n").replace("\\n", "\n").replace("\\t", "\t")
+    return text.strip()
+
+
 def render_ticket_classification(ticket, can_edit):
-    """Classification block of the open ticket (dynamic cascade, like the reference screen)."""
+    """Classification in one line + "Alterar" dialog (two-column grid)."""
     ticket_id = int(ticket["id"])
     try:
         with db() as conn:
@@ -2076,105 +2249,72 @@ def render_ticket_classification(ticket, can_edit):
         return
     if not fields:
         return
-    current: dict[int, int | None] = {}
-    for field in fields:
-        key = _classification_widget_key(ticket_id, field["id"])
-        if key in st.session_state:
-            current[field["id"]] = st.session_state[key]
-        elif field["id"] in saved:
-            current[field["id"]] = saved[field["id"]]
-            st.session_state[key] = saved[field["id"]]
     saved_label = classification_label(selected_path(fields, options, saved))
-    with st.expander(f"Classificação do chamado · {saved_label or 'sem classificação'}", expanded=not saved):
+    with st.container(border=True):
+        label_col, action_col = st.columns([4.2, 1], vertical_alignment="center")
+        label_col.caption("Classificação")
+        label_col.markdown(f"**{saved_label or 'Sem classificação'}**")
+        similar = _classification_similar_tickets(ticket_id, selected_path(fields, options, saved))
+        if similar:
+            label_col.caption(f"{similar} chamado(s) semelhantes nos últimos {CLASSIFICATION_RECENT_DAYS} dias")
         if not can_edit:
-            st.write(saved_label or "Sem classificação")
+            if not saved_label:
+                label_col.caption("Sem classificação")
             return
-        st.caption("Campos encadeados criados pelo administrador (Configurações → Campos encadeados e modelos de resposta). "
-                   "Cada nível aparece quando o nível anterior é escolhido; trocar um nível limpa automaticamente os níveis abaixo.")
-        levels = classification_levels(fields, options, current)
-        selections: dict[int, int | None] = {}
-        parent_field_ids = {field["parent_field_id"] for field in fields if field["parent_field_id"] is not None}
+        if action_col.button("Alterar" if saved_label else "Classificar", key=f"ticket_class_open_{ticket_id}", width="stretch"):
+            # Values from a previous dialog session take precedence over the saved ones.
+            current: dict[int, int | None] = {}
+            for field in fields:
+                key = _classification_widget_key(ticket_id, field["id"])
+                value = st.session_state[key] if key in st.session_state else saved.get(field["id"])
+                st.session_state[key] = value
+                current[field["id"]] = value
+            _ticket_classification_dialog(ticket_id, fields, options, current, saved)
+        notice = st.session_state.pop(f"ticket_class_saved_notice_{ticket_id}", None)
+        if notice:
+            st.success(notice)
+        if st.session_state.pop(f"ticket_class_cancel_pending_{ticket_id}", False):
+            st.caption("Alteração da classificação descartada.")
 
-        def render_classification_entry(entry, depth, target):
-            field_id = entry["id"]
-            option_ids = [None] + [int(opt["id"]) for opt in entry["options"]]
-            labels = {None: "— Selecione —"}
-            labels.update({int(opt["id"]): str(opt["label"]) for opt in entry["options"]})
-            default = st.session_state.get(_classification_widget_key(ticket_id, field_id))
-            if default not in option_ids:
-                default = None
-                st.session_state[_classification_widget_key(ticket_id, field_id)] = None
-            if depth == 0:
-                label, visibility = entry["name"], "visible"
-            else:
-                indent = min(depth, 4) * 0.07
-                arrow_col, target = target.columns([indent, 1 - indent], vertical_alignment="bottom")
-                arrow_col.markdown(f"<div style='text-align:center;color:var(--syn-muted,#8b98a5);font-size:1.1rem;padding-bottom:0.55rem;' aria-hidden='true'>↳</div>", unsafe_allow_html=True)
-                label, visibility = f"↳ {entry['name']}", "visible"
-            selections[field_id] = target.selectbox(
-                label, option_ids, index=option_ids.index(default), format_func=lambda value, labels=labels: labels.get(value, ""),
-                key=_classification_widget_key(ticket_id, field_id), label_visibility=visibility,
-                on_change=_classification_parent_changed, args=(ticket_id, field_id, fields),
-            )
 
-        complementary_entries: list[dict] = []
-        for depth, level in enumerate(levels):
-            for entry in level:
-                if depth == 0 and entry["id"] not in parent_field_ids:
-                    complementary_entries.append(entry)
-                    continue
-                render_classification_entry(entry, depth, st)
-        if complementary_entries:
-            complementary_filled = sum(1 for entry in complementary_entries if selections.get(entry["id"]) or current.get(entry["id"]))
-            with st.expander(f"Campos complementares sem dependência ({complementary_filled}/{len(complementary_entries)} preenchidos)"):
-                for entry in complementary_entries:
-                    render_classification_entry(entry, 0, st)
-        for hint in pending_child_fields(fields, options, selections):
-            if hint["depends_on"]:
-                detail = "As opções cadastradas de " + hint["child"] + " estão ligadas a: " + ", ".join(hint["depends_on"]) + ". "
-            else:
-                detail = "As opções cadastradas de " + hint["child"] + " não têm opção superior definida. "
-            fix = ("Para liberar o campo derivado, em Configurações → Campos encadeados e modelos de resposta, "
-                   "ligue cada opção de " + hint["child"] + " à escolha “" + hint["parent_label"] + "” (ou cadastre novas opções ligadas a ela).")
-            st.info(f"O campo derivado **{hint['child']}** ainda não aparece para “{hint['parent_label']}” ({hint['parent']}). " + detail + fix)
-        path = selected_path(fields, options, selections)
-        if path:
-            st.caption("Classificação atual: **" + classification_label(path) + "**")
-            leaf = path[-1]
-            try:
-                with db() as conn:
-                    similar = conn.execute(
-                        f"""SELECT COUNT(*) FROM ticket_custom_field_values v JOIN tickets t ON t.id=v.ticket_id
-                            WHERE v.field_id=%s AND v.option_id=%s AND t.id<>%s AND t.status = ANY(%s)
-                            AND t.updated_at >= (CURRENT_TIMESTAMP - INTERVAL '{int(CLASSIFICATION_RECENT_DAYS)} days')""",
-                        (leaf["field_id"], leaf["option_id"], ticket_id, list(CLASSIFICATION_SIMILAR_STATUSES)),
-                    ).fetchone()[0]
-                if similar:
-                    st.info(f"Existem {int(similar)} chamados com a mesma classificação final ({leaf['label']}) resolvidos ou fechados nos últimos {CLASSIFICATION_RECENT_DAYS} dias. Verifique as soluções anteriores antes de tratar este chamado.")
-            except Exception:
-                pass
-        changed = {int(k): v for k, v in selections.items() if v is not None} != saved
-        save_col, clear_col, _info_col = st.columns([1, 1, 2])
-        if save_col.button("Salvar classificação", type="primary", key=f"ticket_class_save_{ticket_id}", disabled=not changed):
-            try:
-                save_ticket_classification(ticket_id, fields, options, selections)
-            except ValueError as exc:
-                st.error(str(exc))
-            except PermissionError as exc:
-                st.error(str(exc))
-            else:
-                st.success("Classificação salva e registrada no histórico.")
-                st.rerun(scope="fragment")
-        clear_col.button("Limpar classificação", key=f"ticket_class_clear_{ticket_id}", disabled=not saved,
-                         on_click=_classification_clear_widgets, args=(ticket_id, [field["id"] for field in fields]))
-        if st.session_state.pop(f"ticket_class_clear_pending_{ticket_id}", False):
-            try:
-                save_ticket_classification(ticket_id, fields, options, {})
-            except (ValueError, PermissionError) as exc:
-                st.error(str(exc))
-            else:
-                st.success("Classificação removida.")
-                st.rerun(scope="fragment")
+
+@st.fragment(run_every=1)
+def _ticket_stopwatch_fragment(ticket_id: int):
+    """Cronômetro da atividade (1.6.21): estado por sessão; grava início e fim ao parar."""
+    state_key = f"ticket_stopwatch_{int(ticket_id)}"
+    state = st.session_state.get(state_key)
+    if not isinstance(state, dict):
+        state = {"start": None, "stopped": None}
+        st.session_state[state_key] = state
+    started_at = state.get("start")
+    if started_at is not None:
+        elapsed = max(0.0, time.time() - float(started_at))
+    elif state.get("stopped"):
+        elapsed = float(state["stopped"].get("seconds") or 0)
+    else:
+        elapsed = 0.0
+    timer_cols = st.columns([1.15, 0.9, 1.25, 0.8, 1.9], vertical_alignment="center")
+    timer_cols[0].markdown(f"<div style='font-size:1.3rem;font-weight:650;font-variant-numeric:tabular-nums;'>⏱ {format_elapsed(elapsed)}</div>", unsafe_allow_html=True)
+    if started_at is not None:
+        timer_cols[4].caption("Contando desde " + datetime.fromtimestamp(float(started_at)).strftime("%H:%M:%S"))
+    elif state.get("stopped"):
+        timer_cols[4].caption(f"Tempo registrado: {state['stopped'].get('start')}–{state['stopped'].get('end')}")
+    if timer_cols[1].button("Iniciar", key=f"ticket_stopwatch_start_{ticket_id}", width="stretch", disabled=started_at is not None):
+        state["start"], state["stopped"] = time.time(), None
+        st.rerun(scope="fragment")
+    if timer_cols[2].button("Pausar e usar", key=f"ticket_stopwatch_stop_{ticket_id}", width="stretch", disabled=started_at is None):
+        stop_ts = time.time()
+        seconds = max(0.0, stop_ts - float(started_at))
+        state["start"] = None
+        state["stopped"] = {
+            "seconds": seconds,
+            "start": datetime.fromtimestamp(stop_ts - seconds).strftime("%H:%M"),
+            "end": datetime.fromtimestamp(stop_ts).strftime("%H:%M"),
+        }
+        st.rerun(scope="fragment")
+    if timer_cols[3].button("Zerar", key=f"ticket_stopwatch_reset_{ticket_id}", width="stretch", disabled=started_at is None and not state.get("stopped")):
+        state["start"], state["stopped"] = None, None
+        st.rerun(scope="fragment")
 
 
 def create_manual_ticket(client_id, machine_id, requester_name, requester_email, subject, description, priority, assigned_to, custom_field_values=None):
@@ -2406,8 +2546,8 @@ def update_machine_activity(activity_id, machine_id, activity_date, start_time, 
     if not is_admin():
         raise PermissionError("Somente administradores podem editar atividades de máquinas.")
     activity_date_text = activity_date.isoformat() if isinstance(activity_date, date) else str(activity_date)
-    start_text = start_time.strftime("%H:%M") if hasattr(start_time, "strftime") else str(start_time)
-    end_text = end_time.strftime("%H:%M") if hasattr(end_time, "strftime") else str(end_time)
+    start_text = start_time.strftime("%H:%M") if hasattr(start_time, "strftime") else str(start_time or "")
+    end_text = end_time.strftime("%H:%M") if hasattr(end_time, "strftime") else str(end_time or "")
     description_text = str(description).strip()
     if not description_text:
         raise ValueError("Informe a descrição da atividade.")
@@ -2415,11 +2555,14 @@ def update_machine_activity(activity_id, machine_id, activity_date, start_time, 
         raise ValueError(f"A descrição pode ter até {MAX_ACTIVITY_DESCRIPTION} caracteres.")
     try:
         date.fromisoformat(activity_date_text)
-        datetime.strptime(start_text, "%H:%M")
-        datetime.strptime(end_text, "%H:%M")
+        if start_text or end_text:
+            datetime.strptime(start_text, "%H:%M")
+            datetime.strptime(end_text, "%H:%M")
     except ValueError as exc:
         raise ValueError("Informe uma data e horários válidos.") from exc
-    if end_text <= start_text:
+    if bool(start_text) != bool(end_text):
+        raise ValueError("Informe as duas horas ou deixe as duas em branco.")
+    if end_text and end_text <= start_text:
         raise ValueError("A hora de fim deve ser posterior à hora de início no mesmo dia.")
 
     with db() as conn:
@@ -2987,6 +3130,22 @@ def acquire_ui_record_lock(entity_type: str, record_id) -> bool:
         now_epoch=now_ts,
         lease_seconds=timeout_minutes * 60,
     )
+    if not result.get("acquired") and str(result.get("owner_user_id") or "") == str(user.get("id")):
+        # Mesma conta em outra sessão (recarga da página, outra aba que foi fechada):
+        # o bloqueio antigo é do próprio usuário, então a sessão atual o assume.
+        previous = get_record_lock(str(DB_PATH), entity_type, record_id) or {}
+        previous_hash = str(previous.get("owner_session_hash") or "")
+        if previous_hash and previous_hash != session_hash:
+            release_record_lock(str(DB_PATH), entity_type, record_id, previous_hash)
+            result = acquire_record_lock(
+                str(DB_PATH),
+                entity_type,
+                record_id,
+                session_hash,
+                user_id=user.get("id"),
+                now_epoch=now_ts,
+                lease_seconds=timeout_minutes * 60,
+            )
     if result.get("acquired"):
         st.session_state["active_record_edit_meta"] = {
             "entity_type": entity_type,
@@ -6306,146 +6465,853 @@ def _render_main_page_content():
                         st.rerun(scope="fragment")
                     except (ValueError, PermissionError) as exc:
                         st.error(str(exc))
+
+        def _ticket_client_filter_options(conn):
+            """Clientes acessíveis + 'Todos os clientes' (só quando o operador escolher)."""
+            allowed = current_user_allowed_client_ids(conn)
+            allowed_set = None if allowed is None else {int(cid) for cid in allowed}
+            visible_clients = [c for c in clients if allowed_set is None or int(c["id"]) in allowed_set]
+            options = {"Todos os clientes": "all"}
+            if is_admin():
+                options["Chamados sem cliente"] = "none"
+            options.update({label: str(client_id) for label, client_id in client_selector_options(visible_clients).items()})
+            return options
+
+        def _load_ticket_client_filter(user_id):
+            try:
+                with db() as conn:
+                    row = conn.execute("SELECT client_filter FROM ticket_user_preferences WHERE user_id=%s", (int(user_id),)).fetchone()
+                return str(row["client_filter"] or "") if row else ""
+            except Exception:
+                return ""
+
+        def _save_ticket_client_filter(user_id, value):
+            try:
+                with db() as conn:
+                    conn.execute(
+                        "INSERT INTO ticket_user_preferences(user_id,client_filter,updated_at) VALUES(%s,%s,%s) "
+                        "ON CONFLICT(user_id) DO UPDATE SET client_filter=EXCLUDED.client_filter,updated_at=EXCLUDED.updated_at",
+                        (int(user_id), str(value or ""), now()),
+                    )
+            except Exception:
+                pass
+
+        def _on_ticket_client_filter_change():
+            if st.session_state.get("ticket_open_id") is not None:
+                # Recriação do seletor depois do chamado aberto em tela própria: não é escolha do usuário.
+                return
+            st.session_state["_ticket_client_keep"] = st.session_state.get("ticket_client_filter")
+            _save_ticket_client_filter(current_user()["id"], st.session_state.get("ticket_client_filter"))
+            clear_ticket_selection(st.session_state)
+
+        def _on_ticket_queue_change():
+            # Guarda a aba fora da chave do widget: o Streamlit descarta o estado de widgets
+            # que deixam de ser renderizados enquanto o chamado está aberto em tela própria.
+            if st.session_state.get("ticket_open_id") is not None:
+                return
+            st.session_state["_ticket_queue_keep"] = st.session_state.get("ticket_queue_category")
+            clear_ticket_selection(st.session_state)
+
         with db() as conn:
             assignee_catalog = conn.execute("SELECT id,full_name,username FROM users WHERE active=1 AND role<>'admin' AND dashboard_viewer=0 ORDER BY full_name").fetchall()
-        assignee_labels = {"Todos": None, "Sem responsável": -1, **{f"{u['full_name']} (@{u['username']})": int(u['id']) for u in assignee_catalog}}
+            active_ticket_users = conn.execute("SELECT id,full_name,username FROM users WHERE active=1 AND role<>'admin' AND dashboard_viewer=0 ORDER BY full_name").fetchall()
+            ticket_client_options = _ticket_client_filter_options(conn)
+        assignee_labels = {"Todos": None, "Sem responsável": -1, **{f"{u['full_name']} (@{u['username']})": int(u["id"]) for u in assignee_catalog}}
         queue_categories = visible_ticket_queue_categories(bool(is_admin()))
         if st.session_state.get("ticket_queue_category") not in queue_categories:
+            st.session_state["ticket_queue_category"] = st.session_state.get("_ticket_queue_keep") if st.session_state.get("_ticket_queue_keep") in queue_categories else DEFAULT_TICKET_QUEUE_CATEGORY
+        if st.session_state.get("ticket_queue_category") not in queue_categories:
             st.session_state["ticket_queue_category"] = DEFAULT_TICKET_QUEUE_CATEGORY
-        queue_category = st.radio("Categorias", queue_categories, index=queue_categories.index(DEFAULT_TICKET_QUEUE_CATEGORY), horizontal=True, key="ticket_queue_category", on_change=lambda: clear_ticket_selection(st.session_state), label_visibility="collapsed")
-        st.caption("Aguardando atendimento reúne chamados nos estados Novo e Em triagem. Categorias como Aguardando aprovação ainda não existem no fluxo/status atual do sistema.")
-        filter_cols = st.columns([2.2, 1.2, 1.2, 1.6])
-        ticket_search = filter_cols[0].text_input("Buscar chamado", placeholder="Título, cliente, máquina ou solicitante", key="ticket_search_query").strip()
-        ticket_status_values = ["Novo", "Em triagem", "Em andamento", "Resolvido", "Fechado", "Cancelado"]
-        status_filter = filter_cols[1].multiselect("Status", ticket_status_values, key="ticket_statuses_filter", help="Este filtro é combinado com a categoria selecionada acima.")
-        priority_filter = filter_cols[2].selectbox("Prioridade", ["Todas", "Urgente", "Alta", "Normal", "Baixa"], key="ticket_priority_filter")
-        assignee_filter = filter_cols[3].selectbox("Responsável", list(assignee_labels), key="ticket_assignee_filter")
-        reset_page_on_signature_change(
-            st.session_state,
-            page_key="ticket_page",
-            signature_key="_ticket_page_filter_signature",
-            signature=(queue_category, ticket_search, tuple(status_filter), priority_filter, assignee_filter),
-        )
-        with db() as conn:
-            ticket_query = """SELECT t.*,c.name AS client_name,c.company AS client_company,c.sla AS client_sla,c.ticket_notify_channels,c.ticket_telegram_chat_id,m.name AS machine_name,m.client_machine_number,u.full_name AS assignee_name
-                FROM tickets t LEFT JOIN clients c ON c.id=t.client_id LEFT JOIN machines m ON m.id=t.machine_id LEFT JOIN users u ON u.id=t.assigned_to"""
-            category_predicate, category_params = ticket_queue_predicate(queue_category, int(current_user()["id"]))
-            t_conds, t_params = [category_predicate], list(category_params)
-            if status_filter:
-                status_placeholders = ",".join("%s" for _ in status_filter)
-                t_conds.append(f"t.status IN ({status_placeholders})")
-                t_params.extend(status_filter)
-            if priority_filter != "Todas":
-                t_conds.append("t.priority=%s")
-                t_params.append(priority_filter)
-            if ticket_search:
-                like = f"%{ticket_search[:150]}%"
-                t_conds.append("(t.subject LIKE %s OR t.description LIKE %s OR c.name LIKE %s OR c.company LIKE %s OR m.name LIKE %s OR t.requester_name LIKE %s OR t.requester_email LIKE %s)")
-                t_params.extend([like] * 7)
-            selected_assignee = assignee_labels[assignee_filter]
-            if selected_assignee == -1:
-                t_conds.append("t.assigned_to IS NULL")
-            elif selected_assignee is not None:
-                t_conds.append("t.assigned_to=%s")
-                t_params.append(selected_assignee)
-            t_scope, t_scope_params = sql_client_filter("t.client_id", current_user_allowed_client_ids(conn))
-            if t_scope:
-                t_conds.append(t_scope)
-                t_params.extend(t_scope_params)
-            archive_where = (" WHERE " + " AND ".join(t_conds)) if t_conds else ""
-            total_ticket_rows = int(conn.execute("SELECT COUNT(*) FROM tickets t LEFT JOIN clients c ON c.id=t.client_id LEFT JOIN machines m ON m.id=t.machine_id" + archive_where, t_params).fetchone()[0])
-            page_size = 100
-            page_count = max(1, (total_ticket_rows + page_size - 1) // page_size)
-            ticket_page = int(st.number_input("Página da fila", min_value=1, max_value=page_count, value=st.session_state["ticket_page"], step=1, key="ticket_page"))
-            ticket_rows = conn.execute(ticket_query + archive_where + " ORDER BY CASE t.status WHEN 'Fechado' THEN 2 WHEN 'Cancelado' THEN 3 WHEN 'Resolvido' THEN 1 ELSE 0 END,t.updated_at DESC,t.id DESC LIMIT %s OFFSET %s", [*t_params, page_size, (ticket_page - 1) * page_size]).fetchall()
-            active_ticket_users = conn.execute("SELECT id,full_name,username FROM users WHERE active=1 AND role<>'admin' AND dashboard_viewer=0 ORDER BY full_name").fetchall()
-            sla_now = parse_timestamp(now()) or datetime.now().astimezone()
-            visible_due_ids = visible_overdue_ticket_ids(ticket_rows, sla_now)
-            overdue_assigned_count = 0
-            for sla_row in ticket_rows:
-                if sla_row["is_archived"] or sla_row["status"] in ("Resolvido", "Fechado", "Cancelado"):
-                    continue
-                deadline = ticket_sla_deadline(sla_row["created_at"], sla_row["client_sla"])
-                should_be_overdue = sla_row["id"] in visible_due_ids
-                if should_be_overdue and not sla_row["sla_overdue"]:
-                    conn.execute("UPDATE tickets SET sla_overdue=1 WHERE id=%s AND COALESCE(sla_overdue,0)=0 AND COALESCE(sla_overdue_cleared_at,'')=''", (sla_row["id"],))
-                    sla_row["sla_overdue"] = 1
-                if (bool(sla_row["sla_overdue"]) or should_be_overdue) and sla_row["assigned_to"] == current_user()["id"]:
-                    overdue_assigned_count += 1
+        ticket_query = """SELECT t.*,c.name AS client_name,c.company AS client_company,c.sla AS client_sla,c.ticket_notify_channels,c.ticket_telegram_chat_id,m.name AS machine_name,m.client_machine_number,u.full_name AS assignee_name
+            FROM tickets t LEFT JOIN clients c ON c.id=t.client_id LEFT JOIN machines m ON m.id=t.machine_id LEFT JOIN users u ON u.id=t.assigned_to"""
+        sla_now = parse_timestamp(now()) or datetime.now().astimezone()
+        ticket_reply_available = ticket_reply_smtp_config() is not None or any(ticket_reply_smtp_config(item.get("id")) for item in load_smtp_accounts())
+        # "Todos os clientes" só quando o operador escolher; a última escolha fica salva no perfil.
+        # No primeiro acesso, a lista abre no primeiro cliente acessível (como na Monitoração).
+        if "ticket_client_filter" not in st.session_state:
+            stored_filter = _load_ticket_client_filter(current_user()["id"])
+            first_client_label = next((label for label, value in ticket_client_options.items() if value not in ("all", "none")), "Todos os clientes")
+            kept_filter = st.session_state.get("_ticket_client_keep")
+            st.session_state["ticket_client_filter"] = kept_filter if kept_filter in ticket_client_options else (stored_filter if stored_filter in ticket_client_options else first_client_label)
+            if not stored_filter:
+                # Primeiro acesso: fixa o cliente inicial para que fechar o chamado volte ao mesmo filtro.
+                _save_ticket_client_filter(current_user()["id"], st.session_state["ticket_client_filter"])
         opened_ticket_id = st.session_state.get("ticket_open_id")
-        if opened_ticket_id is not None and not any(int(row["id"]) == int(opened_ticket_id) for row in ticket_rows):
-            clear_ticket_selection(st.session_state)
-            opened_ticket_id = None
+        ticket_rows = []
         if opened_ticket_id is not None:
-            if st.button("← Voltar para a lista", key="ticket_back_to_list"):
+            with db() as conn:
+                open_scope, open_scope_params = sql_client_filter("t.client_id", current_user_allowed_client_ids(conn))
+                opened_conditions, opened_params = ["t.id=%s"], [int(opened_ticket_id)]
+                if open_scope:
+                    opened_conditions.append(open_scope)
+                    opened_params.extend(open_scope_params)
+                ticket_rows = conn.execute(ticket_query + " WHERE " + " AND ".join(opened_conditions), opened_params).fetchall()
+            if not ticket_rows:
+                clear_ticket_selection(st.session_state)
+                opened_ticket_id = None
+        if opened_ticket_id is not None:
+            if st.button("← Voltar à lista", key="ticket_back_to_list"):
+                if st.session_state.get("active_record_edit") == ("ticket", int(opened_ticket_id)):
+                    release_ui_record_lock("ticket", int(opened_ticket_id))
+                    st.session_state.pop("active_record_edit", None)
                 clear_ticket_selection(st.session_state)
                 st.rerun()
-            st.markdown(f"**Chamado #{int(opened_ticket_id)}**")
-        elif ticket_rows:
-            table_records = []
-            for row in ticket_rows:
-                client_label = row["client_company"] or row["client_name"] or "Sem cliente"
-                responsible_label = row["assignee_name"] or "Na fila"
-                table_records.append({
-                    "Código": int(row["id"]),
-                    "Pr.": row["priority"],
-                    "Criação": format_server_datetime(row["created_at"]),
-                    "Alterado": format_server_datetime(row["updated_at"]),
-                    "Status": row["status"],
-                    "Assunto": row["subject"],
-                    "Cliente": client_label,
-                    "Solicitante": row["requester_name"] or row["requester_email"] or "—",
-                    "Responsável": responsible_label,
-                    "SLA": row["client_sla"] or "—",
-                    "_ticket_id": int(row["id"]),
-                })
-            table_frame = pd.DataFrame(table_records).drop(columns=["_ticket_id"])
-            st.caption("Clique em uma linha para abrir o chamado.")
-            # The dataframe follows the app theme: a pandas Styler here only repainted the cells
-            # (light background) while the header kept the dark-theme text, making it unreadable.
-            themed_ticket_frame = table_frame
-            table_event = st.dataframe(
-                themed_ticket_frame,
-                hide_index=True,
-                width="stretch",
-                height=min(560, max(180, 36 * len(table_records) + 38)),
-                on_select="rerun",
-                selection_mode="single-row",
-                key="ticket_list_table",
+        else:
+            st.radio("Situação", queue_categories, index=None if "ticket_queue_category" in st.session_state else queue_categories.index(DEFAULT_TICKET_QUEUE_CATEGORY), horizontal=True, key="ticket_queue_category", on_change=_on_ticket_queue_change, label_visibility="collapsed",
+                     captions=[None] * len(queue_categories))
+            st.caption("Aguardando atendimento reúne chamados nos estados Novo e Em triagem.")
+            filter_cols = st.columns([1.5, 2, 1.1, 1.6], vertical_alignment="bottom")
+            ticket_client_label = filter_cols[0].selectbox("Cliente", list(ticket_client_options), key="ticket_client_filter", on_change=_on_ticket_client_filter_change,
+                                                           help="Mostra os chamados do cliente escolhido. 'Todos os clientes' lista tudo o que você pode acessar; a escolha fica salva no seu perfil.")
+            ticket_search = filter_cols[1].text_input("Buscar chamado", placeholder="Título, cliente, máquina ou solicitante", key="ticket_search_query").strip()
+            priority_filter = filter_cols[2].selectbox("Prioridade", ["Todas", "Urgente", "Alta", "Normal", "Baixa"], key="ticket_priority_filter")
+            assignee_filter = filter_cols[3].selectbox("Responsável", list(assignee_labels), key="ticket_assignee_filter")
+            reset_page_on_signature_change(
+                st.session_state,
+                page_key="ticket_page",
+                signature_key="_ticket_page_filter_signature",
+                signature=(queue_categories.index(st.session_state.get("ticket_queue_category", DEFAULT_TICKET_QUEUE_CATEGORY)), ticket_search, priority_filter, assignee_filter, ticket_client_label),
             )
-            selected_rows = getattr(getattr(table_event, "selection", None), "rows", []) or []
-            if selected_rows:
-                selected_index = int(selected_rows[-1])
-                if 0 <= selected_index < len(table_records):
-                    opened_ticket_id = table_records[selected_index]["_ticket_id"]
-                    st.session_state["ticket_open_id"] = opened_ticket_id
+            with db() as conn:
+                category_predicate, category_params = ticket_queue_predicate(st.session_state.get("ticket_queue_category", DEFAULT_TICKET_QUEUE_CATEGORY), int(current_user()["id"]))
+                t_conds, t_params = [category_predicate], list(category_params)
+                selected_client_value = ticket_client_options.get(ticket_client_label, "all")
+                if selected_client_value == "none":
+                    t_conds.append("t.client_id IS NULL")
+                elif selected_client_value != "all":
+                    t_conds.append("t.client_id=%s")
+                    t_params.append(int(selected_client_value))
+                if priority_filter != "Todas":
+                    t_conds.append("t.priority=%s")
+                    t_params.append(priority_filter)
+                if ticket_search:
+                    like = f"%{ticket_search[:150]}%"
+                    t_conds.append("(t.subject LIKE %s OR t.description LIKE %s OR c.name LIKE %s OR c.company LIKE %s OR m.name LIKE %s OR t.requester_name LIKE %s OR t.requester_email LIKE %s)")
+                    t_params.extend([like] * 7)
+                selected_assignee = assignee_labels[assignee_filter]
+                if selected_assignee == -1:
+                    t_conds.append("t.assigned_to IS NULL")
+                elif selected_assignee is not None:
+                    t_conds.append("t.assigned_to=%s")
+                    t_params.append(selected_assignee)
+                t_scope, t_scope_params = sql_client_filter("t.client_id", current_user_allowed_client_ids(conn))
+                if t_scope:
+                    t_conds.append(t_scope)
+                    t_params.extend(t_scope_params)
+                archive_where = " WHERE " + " AND ".join(t_conds)
+                total_ticket_rows = int(conn.execute("SELECT COUNT(*) FROM tickets t LEFT JOIN clients c ON c.id=t.client_id LEFT JOIN machines m ON m.id=t.machine_id" + archive_where, t_params).fetchone()[0])
+                page_size = 100
+                page_count = max(1, (total_ticket_rows + page_size - 1) // page_size)
+                ticket_page = 1
+                if page_count > 1:
+                    ticket_page = int(st.number_input("Página", min_value=1, max_value=page_count, value=min(int(st.session_state.get("ticket_page", 1)), page_count), step=1, key="ticket_page"))
+                ticket_rows = conn.execute(ticket_query + archive_where + " ORDER BY CASE t.status WHEN 'Fechado' THEN 2 WHEN 'Cancelado' THEN 3 WHEN 'Resolvido' THEN 1 ELSE 0 END,t.updated_at DESC,t.id DESC LIMIT %s OFFSET %s", [*t_params, page_size, (ticket_page - 1) * page_size]).fetchall()
+                visible_due_ids = visible_overdue_ticket_ids(ticket_rows, sla_now)
+                overdue_assigned_count = 0
+                for sla_row in ticket_rows:
+                    if sla_row["is_archived"] or sla_row["status"] in ("Resolvido", "Fechado", "Cancelado"):
+                        continue
+                    deadline = ticket_sla_deadline(sla_row["created_at"], sla_row["client_sla"])
+                    should_be_overdue = sla_row["id"] in visible_due_ids
+                    if should_be_overdue and not sla_row["sla_overdue"]:
+                        conn.execute("UPDATE tickets SET sla_overdue=1 WHERE id=%s AND COALESCE(sla_overdue,0)=0 AND COALESCE(sla_overdue_cleared_at,'')=''", (sla_row["id"],))
+                        sla_row["sla_overdue"] = 1
+                    if (bool(sla_row["sla_overdue"]) or should_be_overdue) and sla_row["assigned_to"] == current_user()["id"]:
+                        overdue_assigned_count += 1
+            summary_caption = f"{total_ticket_rows} chamado(s)"
+            if page_count > 1:
+                summary_caption += f" · página {ticket_page} de {page_count}"
+            st.caption(summary_caption + " · Clique em uma linha para abrir o chamado.")
+            if overdue_assigned_count:
+                st.warning(f"Atenção: nesta página, {overdue_assigned_count} chamado(s) vencido(s) está(ão) atribuído(s) a você. O status desses chamados não foi alterado.")
+            ticket_reply_notice = st.session_state.pop("ticket_reply_notice", None)
+            if ticket_reply_notice:
+                (st.success if ticket_reply_notice[0] == "success" else st.warning)(ticket_reply_notice[1])
+            if not ticket_rows:
+                st.info("Nenhum chamado corresponde ao filtro.")
+            else:
+                table_records = []
+                for row in ticket_rows:
+                    client_label = row["client_company"] or row["client_name"] or "Sem cliente"
+                    responsible_label = row["assignee_name"] or "Na fila"
+                    table_records.append({
+                        "Código": int(row["id"]),
+                        "Pr.": row["priority"],
+                        "Criação": format_server_datetime(row["created_at"]),
+                        "Alterado": format_server_datetime(row["updated_at"]),
+                        "Status": row["status"],
+                        "Assunto": row["subject"],
+                        "Cliente": client_label,
+                        "Solicitante": row["requester_name"] or row["requester_email"] or "—",
+                        "Responsável": responsible_label,
+                        "SLA": row["client_sla"] or "—",
+                        "_ticket_id": int(row["id"]),
+                    })
+                table_frame = pd.DataFrame(table_records).drop(columns=["_ticket_id"])
+                # The dataframe follows the app theme: a pandas Styler here only repainted the cells
+                # (light background) while the header kept the dark-theme text, making it unreadable.
+                themed_ticket_frame = table_frame
+                table_event = st.dataframe(
+                    themed_ticket_frame,
+                    hide_index=True,
+                    width="stretch",
+                    height=min(560, max(180, 36 * len(table_records) + 38)),
+                    on_select="rerun",
+                    selection_mode="single-row",
+                    key="ticket_list_table",
+                )
+                selected_rows = getattr(getattr(table_event, "selection", None), "rows", []) or []
+                if selected_rows:
+                    selected_index = int(selected_rows[-1])
+                    if 0 <= selected_index < len(table_records):
+                        opened_ticket_id = table_records[selected_index]["_ticket_id"]
+                        st.session_state["ticket_open_id"] = opened_ticket_id
+                        # A seleção chega num rerun do fragmento; o chamado abre no seguinte.
+                        st.rerun(scope="fragment")
         shown_tickets = [row for row in ticket_rows if opened_ticket_id is not None and int(row["id"]) == int(opened_ticket_id)]
-        ticket_reply_available = ticket_reply_smtp_config() is not None or any(ticket_reply_smtp_config(item.get("id")) for item in load_smtp_accounts())
-        st.caption(f"{total_ticket_rows} chamado(s) encontrado(s) · página {ticket_page} de {page_count} · exibindo até {page_size} por página.")
-        if overdue_assigned_count:
-            st.warning(f"Atenção: nesta página, {overdue_assigned_count} chamado(s) vencido(s) está(ão) atribuído(s) a você. O status desses chamados não foi alterado.")
-        st.caption("Prazos SLA numéricos são estimativas em horas corridas; não representam calendário contratual.")
-        ticket_reply_notice = st.session_state.pop("ticket_reply_notice", None)
-        if ticket_reply_notice:
-            (st.success if ticket_reply_notice[0] == "success" else st.warning)(ticket_reply_notice[1])
-        if not ticket_rows:
-            st.info("Nenhum chamado corresponde ao filtro.")
         active_edit = st.session_state.get("active_record_edit")
         for ticket in shown_tickets:
-            client_title = ticket["client_company"] or ticket["client_name"] or "Sem categorização"
-            sla_title = f" · SLA: {ticket['client_sla']}" if ticket.get("client_sla") else ""
-            ticket_edit_target = ("ticket", ticket["id"])
+            tid = int(ticket["id"])
+            ticket_edit_target = ("ticket", tid)
             ticket_terminal_read_only = ticket_is_read_only(ticket["status"])
             if ticket_terminal_read_only and active_edit == ticket_edit_target:
-                release_ui_record_lock("ticket", ticket["id"])
+                release_ui_record_lock("ticket", tid)
                 st.session_state.pop("active_record_edit", None)
                 st.session_state.pop("pending_ticket_delete_id", None)
                 active_edit = None
-            ticket_is_editing = active_edit == ticket_edit_target and not ticket_terminal_read_only
-            with st.expander(f"#{ticket['id']} · {ticket['status']} · {ticket['priority']} · {ticket['subject'][:100]} · {client_title}{sla_title}" + (" · Arquivado" if ticket["is_archived"] else ""), expanded=opened_ticket_id == int(ticket["id"]) or ticket_is_editing or st.session_state.get("pending_ticket_delete_id") == ticket["id"]):
-                st.caption(f"Origem: {ticket['source']} · Categorização: {ticket['categorization']} · Solicitante: {ticket['requester_name'] or '—'} <{ticket['requester_email'] or '—'}> · Criado em: {format_server_datetime(ticket.get('created_at'))}")
-                if ticket.get("client_sla"):
-                    st.info(f"SLA do cliente: {ticket['client_sla']} · prazo numérico estimado em horas corridas, não em calendário contratual.")
+            can_edit_any_ticket_action = is_admin() or can_manage_tickets() or can_delete("tickets")
+            # Bloqueio automático: abrir o chamado (aba de escrita) assume a edição para a sessão.
+            ticket_lock_owned = False
+            lock_conflict = False
+            if can_edit_any_ticket_action and not ticket_terminal_read_only and not ticket["is_archived"]:
+                if active_edit not in (None, ticket_edit_target):
+                    lock_conflict = True
+                elif ui_record_lock_owned("ticket", tid):
+                    ticket_lock_owned = True
+                    st.session_state["active_record_edit"] = ticket_edit_target
+                elif acquire_ui_record_lock("ticket", tid):
+                    st.session_state["active_record_edit"] = ticket_edit_target
+                    ticket_lock_owned = True
+                else:
+                    lock_conflict = True
+            ticket_is_editing = ticket_lock_owned
+            client_title = ticket["client_company"] or ticket["client_name"] or "Sem cliente"
+            machine_title = f" · {ticket['machine_name']} ({machine_number_label(ticket['client_machine_number'])})" if ticket["machine_name"] else ""
+            st.markdown(f"### #{tid} · {html_lib.escape(str(ticket['subject']))}")
+            meta_bits = [f"<b>{html_lib.escape(str(ticket['status']))}</b>", html_lib.escape(str(ticket["priority"])), html_lib.escape(client_title + machine_title)]
+            meta_bits.append(html_lib.escape(ticket["assignee_name"] or "Na fila"))
+            created_label = format_server_datetime(ticket.get("created_at"))
+            meta_bits.append(("Recebido por e-mail em " if ticket["source"] == "E-mail" else "Criado em ") + created_label)
+            if ticket["is_archived"]:
+                meta_bits.append("Arquivado")
+            st.markdown("<div class='syn-ticket-meta'>" + " · ".join(meta_bits) + "</div>", unsafe_allow_html=True)
+            with db() as conn:
+                scope_select = "a.scope" if ticket_attachment_scope_supported(conn) else "'internal' AS scope"
+                ticket_file_rows = conn.execute(f"SELECT a.id,a.original_filename,a.uploaded_by,a.created_at,{scope_select},o.byte_size,o.mime_type,o.sha256,o.storage_key FROM ticket_attachments a JOIN ticket_attachment_objects o ON o.id=a.object_id WHERE a.ticket_id=%s ORDER BY a.created_at,a.id", (tid,)).fetchall()
+            history_rows_for_timeline, ticket_activities, machine_activity = [], [], None
+            with db() as conn:
+                history_rows_for_timeline = conn.execute(ticket_history_query(is_admin()), (tid,)).fetchall()
+                ticket_activities = conn.execute("SELECT id,activity_date,start_time,end_time,description,created_by,created_at,service_mode,cause,result FROM ticket_activities WHERE ticket_id=%s ORDER BY activity_date,start_time,id", (tid,)).fetchall()
+                machine_activity = conn.execute("SELECT id,activity_date,start_time,end_time,description,created_at,service_mode,cause,result FROM machine_activities WHERE id=%s", (ticket["activity_id"],)).fetchone() if ticket.get("activity_id") else None
+            effort_rows = [dict(row) for row in ticket_activities]
+            if machine_activity:
+                effort_rows.append(dict(machine_activity))
+            total_effort_minutes = total_activity_minutes(effort_rows)
+            left_col, right_col = st.columns([2.2, 1], gap="large")
+            # ------------------------------------------------------------------
+            # Coluna esquerda: descrição, classificação, interação e linha do tempo
+            # ------------------------------------------------------------------
+            with left_col:
+                with st.container(border=True):
+                    st.markdown("**" + ("E-mail de abertura" if ticket["source"] == "E-mail" else "Descrição do chamado") + "**")
+                    requester_label = ticket["requester_name"] or ticket["requester_email"] or "solicitante"
+                    st.caption(f"{requester_label} <{ticket['requester_email'] or '—'}> · {created_label} · origem: {ticket['source']}")
+                    st.write(_plain_ticket_text(ticket["description"]) or "Sem descrição.")
+                # A classificação aparece em uma única linha logo abaixo (render_ticket_classification).
+                render_ticket_classification(ticket, can_edit=bool(not ticket_terminal_read_only and can_manage_tickets()))
+                reply_recipient = str(ticket["requester_email"] or "").strip()
+                reply_recipient_valid = bool(re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", reply_recipient))
+                reply_allowed = can_manage_tickets() and ticket_reply_available and reply_recipient_valid
+                note_allowed = can_manage_tickets()
+                activity_entry_allowed = can_manage_tickets() or can_log_ticket_activity()
+                st.markdown("#### Interação com o chamado")
+                available_write_tabs = [name for name, allowed in (("reply", reply_allowed), ("note", note_allowed), ("activity", activity_entry_allowed)) if allowed]
+                if ticket_terminal_read_only:
+                    st.info("Responder, registrar notas e registrar atividades ficam disponíveis depois que um administrador reabrir o chamado.")
+                elif not available_write_tabs:
+                    st.info("Seu perfil não tem permissão para responder, registrar notas ou registrar atividades neste chamado.")
+                else:
+                    write_tab_key = f"ticket_write_tab_{tid}"
+                    if st.session_state.get(write_tab_key) not in available_write_tabs:
+                        st.session_state[write_tab_key] = available_write_tabs[0]
+                    current_write_tab = st.session_state[write_tab_key]
+                    write_tab_labels = {"reply": "✉ Responder ao cliente", "note": "🔒 Nota interna", "activity": "⏱ Atividade"}
+                    write_tab_help = {"reply": "Envia e-mail ao solicitante", "note": "Fica no chamado, sem envio ao cliente", "activity": "Registra trabalho, tempo, causa e resultado"}
+                    tab_columns = st.columns(len(available_write_tabs))
+                    for tab_index, tab_name in enumerate(available_write_tabs):
+                        with tab_columns[tab_index]:
+                            if st.button(write_tab_labels[tab_name], key=f"ticket_tab_{tab_name}_{tid}", width="stretch", type="primary" if tab_name == current_write_tab else "secondary", help=write_tab_help[tab_name]):
+                                st.session_state[write_tab_key] = tab_name
+                                st.rerun(scope="fragment")
+                    st.caption(write_tab_help[current_write_tab] + ".")
+                    if "reply" not in available_write_tabs and can_manage_tickets() and not ticket_terminal_read_only:
+                        if not reply_recipient_valid:
+                            st.caption("Responder ao cliente: informe o e-mail do solicitante (Triagem › associar cliente e máquina ou Editar chamado completo) para habilitar o envio.")
+                        elif not ticket_reply_available:
+                            st.caption("Responder ao cliente: nenhuma conta de e-mail do sistema configurada em Configurações › Envios por e-mail.")
+                    with st.container(border=True):
+                        if ticket_lock_owned:
+                            lock_cols = st.columns([4.2, 1.2], vertical_alignment="center")
+                            lock_cols[0].markdown(f"🔒 **Você assumiu a edição deste chamado.** O bloqueio vale para a sua sessão até clicar em **Concluir edição** ou ficar {get_edit_lock_timeout_minutes()} minutos sem atividade.")
+                            if lock_cols[1].button("Concluir edição", key=f"finish_ticket_edit_{tid}", width="stretch"):
+                                release_ui_record_lock("ticket", tid)
+                                st.session_state.pop("active_record_edit", None)
+                                st.session_state.pop("pending_ticket_delete_id", None)
+                                st.rerun(scope="fragment")
+                        else:
+                            st.warning("Este chamado está em edição por outro usuário ou por outra edição aberta. Escreva apenas quando o bloqueio for seu; o envio e as gravações ficam desabilitados até lá.")
+                        if current_write_tab == "reply":
+                            reply_body_key = f"ticket_reply_body_{tid}"
+                            if st.session_state.pop(f"ticket_reply_sent_{tid}", False):
+                                st.session_state[reply_body_key] = ""
+                                st.session_state[f"ticket_reply_sent_notice_{tid}"] = f"E-mail enviado para {reply_recipient} e registrado no histórico."
+                            if st.session_state.get(f"ticket_reply_sent_notice_{tid}"):
+                                st.success(st.session_state.pop(f"ticket_reply_sent_notice_{tid}"))
+                            st.caption(f"Para: **{ticket['requester_name'] or 'solicitante'} <{reply_recipient}>** · o e-mail vai somente para o solicitante.")
+                            try:
+                                with db() as conn:
+                                    available_reply_templates = conn.execute("SELECT id,name,body FROM ticket_reply_templates WHERE enabled=TRUE ORDER BY name,id").fetchall()
+                                    favorite_ids = {int(row["template_id"]) for row in conn.execute("SELECT template_id FROM ticket_reply_template_favorites WHERE user_id=%s", (int(current_user()["id"]),)).fetchall()}
+                                    recent_work = conn.execute("SELECT service_mode,cause FROM ticket_activities WHERE ticket_id=%s ORDER BY activity_date DESC,start_time DESC,id DESC LIMIT 1", (tid,)).fetchone()
+                                    if not recent_work and ticket.get("activity_id"):
+                                        recent_work = conn.execute("SELECT service_mode,cause FROM machine_activities WHERE id=%s", (int(ticket["activity_id"]),)).fetchone()
+                                    suggestion_rows = conn.execute("SELECT t.id,t.name,t.body,r.status,r.service_mode,r.cause FROM ticket_reply_suggestion_rules r JOIN ticket_reply_templates t ON t.id=r.template_id WHERE r.enabled=TRUE AND t.enabled=TRUE ORDER BY t.name,r.id").fetchall()
+                            except Exception:
+                                available_reply_templates, favorite_ids, recent_work, suggestion_rows = [], set(), None, []
+                            reply_accounts = [item for item in load_smtp_accounts() if ticket_reply_smtp_config(item.get("id"))]
+                            account_labels = {f"{item.get('name') or item.get('configuration_name') or 'Conta'} · {item.get('from_email') or item.get('smtp_username','')}": item.get("id") for item in reply_accounts}
+                            available_signatures = load_email_signatures()
+                            active_username = str(current_user().get("username") or "")
+                            if not is_admin():
+                                available_signatures = [item for item in available_signatures if not item.get("assigned_users") or active_username in {str(v) for v in item.get("assigned_users", [])}]
+                            signature_labels = {str(item.get("label") or f"Assinatura {index}"): item for index, item in enumerate(available_signatures, 1)}
+                            select_cols = st.columns([1.15, 1, 1.35, 1.9], vertical_alignment="bottom")
+                            selected_account_label = select_cols[0].selectbox("Conta de envio", list(account_labels), key=f"ticket_reply_account_{tid}") if account_labels else ""
+                            signature_label = select_cols[1].selectbox("Assinatura", ["Sem assinatura", *signature_labels], key=f"ticket_reply_signature_{tid}")
+                            selected_signature = signature_labels.get(signature_label)
+                            selected_ticket_status = str(st.session_state.get(f"ticket_status_{tid}", ticket["status"]))
+                            suggested_ids = {int(row["id"]) for row in matching_reply_templates(suggestion_rows, status=selected_ticket_status, service_mode=str(recent_work["service_mode"] or "") if recent_work else "", cause=str(recent_work["cause"] or "") if recent_work else "")}
+                            reply_template_labels = {"— Escrever resposta livre —": None}
+                            for row in available_reply_templates:
+                                template_id = int(row["id"])
+                                marker = "Sugestão · " if template_id in suggested_ids else ""
+                                marker += "★ " if template_id in favorite_ids else ""
+                                reply_template_labels[f"{marker}{row['name']} · {template_id}"] = template_id
+                            template_options = list(reply_template_labels)
+                            template_key = f"ticket_reply_template_select_{tid}"
+                            suggested_first = next((label for label in template_options[1:] if label.startswith("Sugestão · ")), None)
+                            default_index = template_options.index(suggested_first) if suggested_first else 0
+                            with select_cols[2]:
+                                template_label = st.selectbox("Modelo de resposta", template_options, index=default_index, key=template_key,
+                                                              help="Modelos com o marcador 'Sugestão' têm regra de sugestão compatível com o status, forma de atendimento e causa atuais. O administrador define as regras; o operador pode editar a mensagem antes de enviar.")
+                                selected_template_id = reply_template_labels[template_label]
+                                selected_template = next((row for row in available_reply_templates if selected_template_id is not None and int(row["id"]) == selected_template_id), None)
+                            with select_cols[3]:
+                                template_action_cols = st.columns([1.15, 2], vertical_alignment="bottom")
+                                if selected_template:
+                                    favorite_action = "★ Fixado" if selected_template_id in favorite_ids else "☆ Fixar"
+                                    if template_action_cols[0].button(favorite_action, key=f"ticket_reply_favorite_{tid}_{selected_template_id}", width="stretch", help="Modelos fixados aparecem com ★ na lista de modelos."):
+                                        with db() as conn:
+                                            if selected_template_id in favorite_ids:
+                                                conn.execute("DELETE FROM ticket_reply_template_favorites WHERE user_id=%s AND template_id=%s", (int(current_user()["id"]), selected_template_id))
+                                            else:
+                                                conn.execute("INSERT INTO ticket_reply_template_favorites(user_id,template_id) VALUES(%s,%s) ON CONFLICT DO NOTHING", (int(current_user()["id"]), selected_template_id))
+                                        st.rerun(scope="fragment")
+                                if template_action_cols[1].button("Carregar modelo", key=f"ticket_reply_load_{tid}", width="stretch", disabled=selected_template is None, help="Copia o texto do modelo para a mensagem; nada é enviado."):
+                                    st.session_state[reply_body_key] = selected_template["body"] if selected_template else ""
+                                    st.rerun(scope="fragment")
+                            st.caption("Escolher ou editar um modelo não envia a mensagem; o envio ocorre somente ao pressionar o botão abaixo.")
+                            reply_body = st.text_area("Mensagem", key=reply_body_key, max_chars=10000, height=180, help="Variáveis permitidas: [chamado], [assunto], [solicitante], [email_solicitante], [cliente], [maquina], [status], [prioridade], [categoria], [resolucao]. Exemplo: \"Seu chamado com o Assunto: [assunto] e número: #[chamado] foi finalizado com sucesso.\"")
+                            try:
+                                with db() as conn:
+                                    reply_classification = ticket_classification_summary(conn, tid)
+                                preview_reply = interpolate_ticket_reply(reply_body, ticket, ticket["client_company"] or ticket["client_name"] or "", ticket["machine_name"] or "", reply_classification)
+                            except ValueError as exc:
+                                preview_reply = ""
+                                st.error(str(exc))
+                            if preview_reply:
+                                with st.expander("Pré-visualização da mensagem", expanded=False):
+                                    st.code(preview_reply, language=None)
+                            reply_files = st.file_uploader("Anexos desta resposta (vão ao cliente)", type=["pdf", "png", "jpg", "jpeg", "gif", "webp", "txt", "csv", "log", "md", "json", "docx", "xlsx", "odt", "ods", "zip"], accept_multiple_files=True, max_upload_size=20, key=f"ticket_reply_files_{tid}", help="Até cinco arquivos por e-mail, somando no máximo 12 MiB. Os arquivos também ficam no chamado, marcados como 'Vai ao cliente'.")
+                            send_cols = st.columns([2.3, 3], vertical_alignment="center")
+                            send_reply_now = send_cols[0].button(f"Enviar e-mail para {reply_recipient}", type="primary", key=f"ticket_reply_send_{tid}", width="stretch", disabled=not bool(preview_reply.strip()) or not ticket_lock_owned)
+                            send_cols[1].caption("O envio fica registrado no histórico e na auditoria.")
+                            if send_reply_now:
+                                reply_uploads = []
+                                try:
+                                    reply_uploads = validate_uploads((uploaded_file.name, uploaded_file.getvalue()) for uploaded_file in (reply_files or []))
+                                    if len(reply_uploads) > 5 or sum(item["size"] for item in reply_uploads) > 12 * 1024 * 1024:
+                                        raise ValueError("O e-mail aceita até cinco anexos, somando no máximo 12 MiB.")
+                                except ValueError as exc:
+                                    st.error(f"Nenhum e-mail foi enviado: {exc}")
+                                    reply_uploads = None
+                                if reply_uploads is not None:
+                                    if not can_manage_tickets():
+                                        st.error("Sua permissão para responder foi revogada.")
+                                    elif not ticket_lock_owned:
+                                        st.error("Assuma a edição deste chamado (Concluir edição e abra novamente) antes de enviar a resposta.")
+                                    else:
+                                        try:
+                                            with db() as conn:
+                                                fresh_reply_ticket = conn.execute("SELECT client_id,status,is_archived FROM tickets WHERE id=%s", (tid,)).fetchone()
+                                                if not fresh_reply_ticket or fresh_reply_ticket["is_archived"] or not is_client_allowed(conn, current_user(), fresh_reply_ticket["client_id"]):
+                                                    raise PermissionError("O chamado não está disponível para esta conta.")
+                                                if ticket_is_read_only(fresh_reply_ticket["status"]):
+                                                    raise PermissionError("Chamados resolvidos/fechados são somente leitura; reabra antes de responder.")
+                                                stamp = now()
+                                                reply_subject = format_ticket_reply_subject(tid, ticket["subject"])
+                                                attempt = conn.execute("INSERT INTO ticket_history(ticket_id,event_type,old_value,new_value,actor,created_at,entry_kind) VALUES(%s,'Tentativa de resposta por e-mail',%s,%s,%s,%s,'comment') RETURNING id", (tid, reply_subject, preview_reply[:10000], current_user()["username"], stamp)).fetchone()
+                                                audit_event("TICKET_CUSTOMER_REPLY_ATTEMPT", "ticket", tid, {"recipient_domain": reply_recipient.rsplit("@", 1)[-1].casefold(), "body_chars": len(preview_reply), "subject": reply_subject, "attachments": [item["filename"] for item in reply_uploads]}, connection=conn)
+                                                conn.execute("UPDATE tickets SET updated_at=%s WHERE id=%s", (stamp, tid))
+                                            try:
+                                                send_ticket_customer_reply(ticket, preview_reply, account_labels.get(selected_account_label), selected_signature,
+                                                                           attachments=[(item["filename"], item["mime_type"], item["content"]) for item in reply_uploads])
+                                            except Exception:
+                                                with db() as conn:
+                                                    conn.execute("UPDATE ticket_history SET event_type='Falha no envio da resposta por e-mail' WHERE id=%s", (attempt["id"],))
+                                                    audit_event("TICKET_CUSTOMER_REPLY_FAILED", "ticket", tid, {"recipient_domain": reply_recipient.rsplit("@", 1)[-1].casefold()}, connection=conn)
+                                                raise
+                                            with db() as conn:
+                                                conn.execute("UPDATE ticket_history SET event_type='Resposta por e-mail enviada' WHERE id=%s", (attempt["id"],))
+                                                audit_event("SEND_TICKET_CUSTOMER_REPLY", "ticket", tid, {"recipient_domain": reply_recipient.rsplit("@", 1)[-1].casefold(), "body_chars": len(preview_reply)}, connection=conn)
+                                                for item in reply_uploads:
+                                                    linked, attachment_id = persist_attachment(conn, tid, item, current_user()["username"], scope="client")
+                                                    if linked:
+                                                        audit_event("ADD_TICKET_ATTACHMENT", "ticket", tid, {"attachment_id": attachment_id, "sha256": item["sha256"], "size": item["size"], "scope": "client"}, connection=conn)
+                                            touch_ui_record_lock("ticket", tid)
+                                            st.session_state[f"ticket_reply_sent_{tid}"] = True
+                                            st.rerun(scope="fragment")
+                                        except Exception as exc:
+                                            if isinstance(exc, (PermissionError, ValueError)) and str(exc):
+                                                st.error(str(exc))
+                                            else:
+                                                st.error(f"Não foi possível confirmar o envio da resposta ({type(exc).__name__}). A tentativa permanece no histórico para auditoria; verifique a caixa do solicitante antes de tentar novamente para evitar duplicidade.")
+                        elif current_write_tab == "note":
+                            if st.session_state.get(f"ticket_comment_notice_{tid}"):
+                                st.success(st.session_state.pop(f"ticket_comment_notice_{tid}"))
+                            ticket_comment = st.text_area("Nota interna", max_chars=5000, height=140, key=f"ticket_comment_text_{tid}", help="Até 5.000 caracteres. A nota é interna e não é enviada ao cliente.")
+                            note_files = st.file_uploader("Anexos internos (não vão ao cliente)", type=["pdf", "png", "jpg", "jpeg", "gif", "webp", "txt", "csv", "log", "md", "json", "docx", "xlsx", "odt", "ods", "zip"], accept_multiple_files=True, max_upload_size=20, key=f"ticket_note_files_{tid}", help="Os arquivos ficam no chamado e na linha do tempo, marcados como 'Interno'; nunca vão no e-mail.")
+                            note_cols = st.columns([2.3, 3], vertical_alignment="center")
+                            save_ticket_comment = note_cols[0].button("Salvar nota (não envia ao cliente)", type="primary", key=f"ticket_comment_save_{tid}", width="stretch", disabled=not ticket_lock_owned)
+                            note_cols[1].caption("A equipe recebe um aviso interno no Telegram, quando configurado.")
+                            if save_ticket_comment:
+                                clean_comment = (ticket_comment or "").strip()
+                                if not can_manage_tickets() or not ticket_lock_owned:
+                                    st.error("Sua permissão ou bloqueio para atualizar chamados expirou.")
+                                elif not clean_comment and not note_files:
+                                    st.error("Digite uma nota ou anexe um arquivo antes de salvar.")
+                                else:
+                                    try:
+                                        note_uploads = validate_uploads((uploaded_file.name, uploaded_file.getvalue()) for uploaded_file in (note_files or []))
+                                    except ValueError as exc:
+                                        note_uploads = None
+                                        st.error(f"Nenhum anexo foi salvo: {exc}")
+                                    if note_uploads is not None:
+                                        stamp = now()
+                                        with db() as conn:
+                                            exists = conn.execute("SELECT id,client_id,status,is_archived FROM tickets WHERE id=%s", (tid,)).fetchone()
+                                            if not exists or not is_client_allowed(conn, current_user(), exists["client_id"]):
+                                                st.error("O chamado não está autorizado para esta conta.")
+                                                st.stop()
+                                            if exists["is_archived"] or ticket_is_read_only(exists["status"]):
+                                                st.error("Chamados resolvidos/fechados ou arquivados não aceitam notas.")
+                                                st.stop()
+                                            if clean_comment:
+                                                conn.execute("INSERT INTO ticket_history(ticket_id,event_type,old_value,new_value,actor,created_at,entry_kind) VALUES(%s,'Comentário','',%s,%s,%s,'comment')", (tid, clean_comment, current_user()["username"], stamp))
+                                            saved_note_files = 0
+                                            for item in note_uploads:
+                                                linked, attachment_id = persist_attachment(conn, tid, item, current_user()["username"], scope="internal")
+                                                if linked:
+                                                    saved_note_files += 1
+                                                    audit_event("ADD_TICKET_ATTACHMENT", "ticket", tid, {"attachment_id": attachment_id, "sha256": item["sha256"], "size": item["size"], "scope": "internal"}, connection=conn)
+                                            conn.execute("UPDATE tickets SET updated_at=%s WHERE id=%s", (stamp, tid))
+                                            audit_event("ADD_TICKET_COMMENT", "ticket", tid, {"comment_chars": len(clean_comment), "attachments": saved_note_files}, connection=conn)
+                                        if clean_comment:
+                                            send_ticket_telegram_notification(tid, "movement", "Nova nota interna registrada no chamado")
+                                        touch_ui_record_lock("ticket", tid)
+                                        st.session_state[f"ticket_comment_notice_{tid}"] = ("Nota registrada no chamado. Nenhum aviso foi enviado ao cliente." if clean_comment else "Anexo interno salvo no chamado.")
+                                        st.rerun(scope="fragment")
+                        elif current_write_tab == "activity":
+                            if st.session_state.get(f"ticket_activity_notice_{tid}"):
+                                st.success(st.session_state.pop(f"ticket_activity_notice_{tid}"))
+                            machine_option_available = bool(ticket["machine_id"]) and not ticket["activity_id"]
+                            kind_key = f"ticket_activity_kind_{tid}"
+                            kind_options = ["Atividade do chamado", "Atividade de máquina executada"] if machine_option_available else ["Atividade do chamado"]
+                            if st.session_state.get(kind_key) not in kind_options:
+                                st.session_state[kind_key] = kind_options[0]
+                            top_cols = st.columns([1.3, 1, 1.1])
+                            activity_mode = top_cols[0].selectbox("Tipo", kind_options, key=kind_key,
+                                                                  help="A atividade de máquina entra no histórico da máquina associada ao chamado.")
+                            activity_day = top_cols[1].date_input("Data da atividade", value=date.today(), key=f"ticket_unified_date_{tid}")
+                            time_mode = top_cols[2].selectbox("Tempo", ["Não informado", "Início e fim", "Cronômetro"], key=f"ticket_time_mode_{tid}",
+                                                              help="Sem tempo, a atividade não soma minutos no relatório de tempo de atendimento.")
+                            work_start = work_end = None
+                            if time_mode == "Início e fim":
+                                time_cols = st.columns(2)
+                                work_start = time_cols[0].time_input("Hora de início", value=None, key=f"ticket_unified_start_{tid}")
+                                work_end = time_cols[1].time_input("Hora de fim", value=None, key=f"ticket_unified_end_{tid}")
+                            elif time_mode == "Cronômetro":
+                                _ticket_stopwatch_fragment(tid)
+                            activity_description = st.text_area("Descrição da atividade", max_chars=MAX_ACTIVITY_DESCRIPTION, height=100, key=f"ticket_unified_desc_{tid}")
+                            category_cols = st.columns(3)
+                            activity_service_mode = category_cols[0].selectbox("Forma de atendimento", ["Não informado", *SERVICE_MODES], key=f"ticket_work_mode_{tid}")
+                            activity_cause = category_cols[1].selectbox("Causa", ["Não informada", *WORK_CAUSES], key=f"ticket_work_cause_{tid}")
+                            result_widget_key = f"ticket_work_result_{tid}"
+                            result_options = ["Não informado", *WORK_RESULTS]
+                            if st.session_state.get(result_widget_key) not in result_options:
+                                st.session_state[result_widget_key] = "Não informado"
+                            activity_result = category_cols[2].selectbox("Resultado do atendimento", result_options, key=result_widget_key, help="Descreve somente o desfecho operacional desta atividade; o status do chamado muda no painel Resumo do chamado.")
+                            activity_service_mode = "" if activity_service_mode == "Não informado" else activity_service_mode
+                            activity_cause = "" if activity_cause == "Não informada" else activity_cause
+                            activity_result = "" if activity_result == "Não informado" else activity_result
+                            confirm_executed = True
+                            if activity_mode == "Atividade de máquina executada":
+                                st.warning("A atividade será registrada no histórico da máquina associada ao chamado.")
+                                confirm_executed = st.checkbox("Confirmo que a atividade foi realmente executada", key=f"ticket_unified_confirm_{tid}")
+                            notify_client = st.checkbox("Notificar o cliente sobre esta atividade", key=f"ticket_activity_notify_client_{tid}",
+                                                        help="Desmarcada por padrão. Sem esta marcação, nada é enviado ao cliente.")
+                            client_channels_selected: list[str] = []
+                            client_email_options = {"Não enviar e-mail": ""}
+                            client_email_label = "Não enviar e-mail"
+                            if notify_client:
+                                try:
+                                    client_preferences = json.loads(ticket["ticket_notify_channels"] or "[]")
+                                except (TypeError, json.JSONDecodeError):
+                                    client_preferences = []
+                                client_preferences = [channel for channel in client_preferences if channel in ("E-mail", "Telegram")] if isinstance(client_preferences, list) else []
+                                if ticket["client_id"]:
+                                    with db() as conn:
+                                        client_email_rows = conn.execute("SELECT email FROM clients WHERE id=%s AND TRIM(COALESCE(email,''))<>'' UNION ALL SELECT email FROM client_emails WHERE client_id=%s ORDER BY email", (ticket["client_id"], ticket["client_id"])).fetchall()
+                                    for index, email_row in enumerate(client_email_rows, start=1):
+                                        address = email_row["email"].strip()
+                                        if re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", address):
+                                            client_email_options[f"{address} · contato {index}"] = address
+                                notify_cols = st.columns([1, 1.2])
+                                client_channels_selected = notify_cols[0].multiselect("Canais deste aviso", ["E-mail", "Telegram"], default=client_preferences, key=f"ticket_activity_client_channels_{tid}", placeholder="Selecione os canais")
+                                client_email_label = notify_cols[1].selectbox("E-mail cadastrado do cliente", list(client_email_options), key=f"ticket_activity_client_email_{tid}")
+                                if ticket["ticket_telegram_chat_id"]:
+                                    st.caption("Chat Telegram do cliente configurado.")
+                                elif "Telegram" in client_channels_selected:
+                                    st.warning("O cliente não tem ID de chat Telegram cadastrado.")
+                            submit_cols = st.columns([2.3, 3], vertical_alignment="center")
+                            submit_activity = submit_cols[0].button("Registrar atividade", type="primary", key=f"ticket_activity_submit_{tid}", width="stretch",
+                                                                    disabled=not ticket_lock_owned or ticket["is_archived"] or not activity_entry_allowed)
+                            submit_cols[1].caption("A atividade não altera o status do chamado.")
+                            if submit_activity:
+                                if not (can_manage_tickets() or can_log_ticket_activity()):
+                                    st.error("Sua permissão para atualizar chamados foi revogada.")
+                                    st.stop()
+                                if not ticket_lock_owned:
+                                    st.error("O bloqueio do chamado expirou. Nenhuma alteração foi salva; abra o chamado novamente.")
+                                    st.stop()
+                                stopwatch_state = st.session_state.get(f"ticket_stopwatch_{tid}") if time_mode == "Cronômetro" else None
+                                if time_mode == "Cronômetro":
+                                    stopped = (stopwatch_state or {}).get("stopped") or {}
+                                    try:
+                                        start_text, end_text = activity_time_fields(time_mode, stopped.get("start"), stopped.get("end"))
+                                    except ValueError as exc:
+                                        st.error(str(exc))
+                                        st.stop()
+                                else:
+                                    try:
+                                        start_text, end_text = activity_time_fields(time_mode, work_start, work_end)
+                                    except ValueError as exc:
+                                        st.error(str(exc))
+                                        st.stop()
+                                if not activity_description or not activity_description.strip():
+                                    st.error("Informe a descrição da atividade.")
+                                    st.stop()
+                                if len(activity_description.strip()) > MAX_ACTIVITY_DESCRIPTION:
+                                    st.error(f"A descrição deve ter até {MAX_ACTIVITY_DESCRIPTION} caracteres.")
+                                    st.stop()
+                                if activity_mode == "Atividade de máquina executada" and not confirm_executed:
+                                    st.error("Confirme que a atividade de máquina foi realmente executada.")
+                                    st.stop()
+                                if notify_client and (not client_channels_selected or ("E-mail" in client_channels_selected and not client_email_options[client_email_label]) or ("Telegram" in client_channels_selected and not ticket["ticket_telegram_chat_id"])):
+                                    st.error("Para notificar o cliente, selecione pelo menos um canal e informe um contato válido.")
+                                    st.stop()
+                                stamp = now()
+                                with db() as conn:
+                                    fresh = conn.execute("SELECT client_id,machine_id,status,activity_id,is_archived FROM tickets WHERE id=%s", (tid,)).fetchone()
+                                    if not fresh or fresh["is_archived"] or not is_client_allowed(conn, current_user(), fresh["client_id"]):
+                                        st.error("O chamado não está autorizado ou foi arquivado.")
+                                        st.stop()
+                                    if ticket_is_read_only(fresh["status"]):
+                                        st.error("Chamados resolvidos/fechados são somente leitura; use a reabertura administrativa.")
+                                        st.stop()
+                                    if activity_mode == "Atividade de máquina executada":
+                                        if not fresh["machine_id"] or fresh["activity_id"]:
+                                            st.error("O chamado não tem máquina associada ou já possui atividade de máquina registrada.")
+                                            st.stop()
+                                        machine_owner = conn.execute("SELECT client_id FROM machines WHERE id=%s", (fresh["machine_id"],)).fetchone()
+                                        if not machine_owner or machine_owner["client_id"] != fresh["client_id"]:
+                                            st.error("A máquina do chamado não pertence ao cliente associado.")
+                                            st.stop()
+                                        machine_activity_row = conn.execute("INSERT INTO machine_activities(machine_id,activity_date,start_time,end_time,description,created_at,service_mode,cause,result) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id", (fresh["machine_id"], activity_day.isoformat(), start_text, end_text, activity_description.strip(), stamp, activity_service_mode, activity_cause, activity_result)).fetchone()
+                                        conn.execute("UPDATE tickets SET activity_id=%s WHERE id=%s", (machine_activity_row["id"], tid))
+                                        conn.execute("INSERT INTO ticket_history(ticket_id,event_type,old_value,new_value,actor,created_at,entry_kind) VALUES(%s,'Atividade registrada','',%s,%s,%s,'activity')", (tid, f"machine_activity_id={machine_activity_row['id']}; atividade executada e confirmada", current_user()["username"], stamp))
+                                        audit_event("CREATE_TICKET_MACHINE_ACTIVITY", "ticket", tid, {"machine_id": fresh["machine_id"], "activity_id": machine_activity_row["id"], "description_chars": len(activity_description.strip()), "start_time": start_text, "end_time": end_text}, connection=conn)
+                                    else:
+                                        activity_row = conn.execute("INSERT INTO ticket_activities(ticket_id,activity_date,start_time,end_time,description,created_by,created_at,service_mode,cause,result) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id", (tid, activity_day.isoformat(), start_text, end_text, activity_description.strip(), current_user()["username"], stamp, activity_service_mode, activity_cause, activity_result)).fetchone()
+                                        time_label = activity_time_label({"start_time": start_text, "end_time": end_text})
+                                        activity_summary = f"{activity_day.isoformat()} {time_label}: {activity_description.strip()}"
+                                        conn.execute("INSERT INTO ticket_history(ticket_id,event_type,old_value,new_value,actor,created_at,entry_kind) VALUES(%s,'Atividade do chamado','',%s,%s,%s,'activity')", (tid, activity_summary, current_user()["username"], stamp))
+                                        audit_event("ADD_TICKET_ACTIVITY", "ticket", tid, {"ticket_activity_id": activity_row["id"], "activity_date": activity_day.isoformat(), "start_time": start_text, "end_time": end_text, "description_chars": len(activity_description.strip())}, connection=conn)
+                                    conn.execute("UPDATE tickets SET updated_at=%s WHERE id=%s", (stamp, tid))
+                                send_ticket_telegram_notification(tid, "movement", "Nova atividade registrada no chamado")
+                                notice = "Atividade registrada no histórico do chamado."
+                                if notify_client:
+                                    selected_email = client_email_options[client_email_label] if "E-mail" in client_channels_selected else ""
+                                    selected_chat = ticket["ticket_telegram_chat_id"] if "Telegram" in client_channels_selected else ""
+                                    customer_notice = notify_client_ticket_activity(tid, email_address=selected_email, telegram_chat_id=selected_chat, details=activity_description.strip())
+                                    notice += " Aviso enviado ao cliente." if not customer_notice.get("failed") else " O aviso ao cliente falhou."
+                                    if customer_notice.get("failed"):
+                                        st.session_state["ticket_client_notice_failed"] = True
+                                if time_mode == "Cronômetro":
+                                    st.session_state.pop(f"ticket_stopwatch_{tid}", None)
+                                touch_ui_record_lock("ticket", tid)
+                                st.session_state[f"ticket_activity_notice_{tid}"] = notice
+                                st.rerun(scope="fragment")
+                if ticket_file_rows:
+                    with st.expander(f"Anexos do chamado ({len(ticket_file_rows)})"):
+                        for attached_file in ticket_file_rows:
+                            file_mb = int(attached_file["byte_size"]) / (1024 * 1024)
+                            scope_label = "Vai ao cliente" if str(attached_file["scope"] or "internal") == "client" else "🔒 Interno"
+                            st.caption(f"{attached_file['original_filename']} · {file_mb:.2f} MiB · {scope_label} · enviado por {attached_file['uploaded_by']} · {format_server_datetime(attached_file['created_at'])}")
+                            if st.button("Preparar download", key=f"ticket_attachment_prepare_{attached_file['id']}"):
+                                try:
+                                    file_bytes = read_blob(attached_file["storage_key"], attached_file["sha256"].strip(), int(attached_file["byte_size"]))
+                                    st.download_button("Baixar arquivo", data=file_bytes, file_name=attached_file["original_filename"], mime=attached_file["mime_type"], key=f"ticket_attachment_download_{attached_file['id']}")
+                                except Exception:
+                                    st.error("Não foi possível validar ou ler o anexo. O arquivo pode estar ausente ou ter sido alterado.")
+                # ----------------------------------------------------------
+                # Linha do tempo
+                # ----------------------------------------------------------
+                show_complete_ticket_history = is_admin()
+                timeline_sources = []
+                if ticket["source"] == "E-mail" and ticket["description"]:
+                    # O texto de abertura já aparece no topo; a linha do tempo só registra o evento.
+                    timeline_sources.append({"created_at": ticket["created_at"], "event_type": "E-mail recebido — abertura do chamado" if show_complete_ticket_history else "Comentário recebido por e-mail — abertura do chamado", "category": "email" if show_complete_ticket_history else "comment", "description": "E-mail de abertura (ver descrição acima).", "actor": ticket["requester_name"] or ticket["requester_email"], "source_id": tid})
+                for row in history_rows_for_timeline:
+                    if row["entry_kind"] == "activity" and ((row["event_type"] == "Atividade do chamado" and ticket_activities) or (row["event_type"] == "Atividade registrada" and machine_activity)):
+                        continue
+                    details = str(row["new_value"] or "")
+                    if not details and row["old_value"]:
+                        details = f"{row['old_value']} → {row['new_value']}"
+                    timeline_sources.append({"created_at": row["created_at"], "event_type": row["event_type"], "category": row["entry_kind"], "description": details, "actor": row["actor"], "source_id": 0})
+                for row in ticket_activities:
+                    labels = [f"Forma: {row.get('service_mode')}" if row.get("service_mode") else "", f"Causa: {row.get('cause')}" if row.get("cause") else "", f"Resultado: {row.get('result')}" if row.get("result") else "", activity_time_label(row)]
+                    detail = str(row["description"] or "")
+                    detail += "\n" + " · ".join(label for label in labels if label)
+                    timeline_sources.append({"created_at": f"{row['activity_date']} {row['start_time']}", "display_at": format_local_activity_datetime(row["activity_date"], row["start_time"]), "event_type": "Atividade do chamado", "category": "activity", "description": detail, "actor": row["created_by"], "source_id": row["id"]})
+                if machine_activity:
+                    machine_history_event = next((row for row in history_rows_for_timeline if row["event_type"] == "Atividade registrada" and f"machine_activity_id={machine_activity['id']}" in str(row["new_value"] or "")), None)
+                    labels = [f"Forma: {machine_activity['service_mode']}" if machine_activity["service_mode"] else "", f"Causa: {machine_activity['cause']}" if machine_activity["cause"] else "", f"Resultado: {machine_activity['result']}" if machine_activity["result"] else "", activity_time_label(machine_activity)]
+                    detail = str(machine_activity["description"] or "")
+                    detail += "\n" + " · ".join(label for label in labels if label)
+                    timeline_sources.append({"created_at": f"{machine_activity['activity_date']} {machine_activity['start_time']}", "display_at": format_local_activity_datetime(machine_activity["activity_date"], machine_activity["start_time"]), "event_type": "Atividade de máquina executada", "category": "machine_activity", "description": detail, "actor": machine_history_event["actor"] if show_complete_ticket_history and machine_history_event else "Equipe de atendimento", "source_id": machine_activity["id"]})
+                for attached_file in ticket_file_rows:
+                    file_scope = str(attached_file["scope"] or "internal")
+                    scope_label = "Vai ao cliente" if file_scope == "client" else "Interno"
+                    timeline_sources.append({"created_at": attached_file["created_at"], "event_type": "Anexo enviado com resposta" if file_scope == "client" else "Anexo interno adicionado", "category": "attachment", "description": f"{attached_file['original_filename']} · {int(attached_file['byte_size']) / (1024 * 1024):.2f} MiB · {scope_label}", "actor": attached_file["uploaded_by"], "source_id": attached_file["id"]})
+                visible_sources = visible_timeline_events(timeline_sources, is_admin=show_complete_ticket_history)
+                timeline_items = build_timeline(visible_sources, limit=500)
+                for item in timeline_items:
+                    item["kind"] = timeline_kind(item)
+                kinds_key = f"ticket_timeline_kinds_{tid}"
+                available_kinds = [kind for kind in ("client", "recv", "internal", "system")
+                                   if any(item["kind"] == kind for item in timeline_items)]
+                with st.expander(f"Linha do tempo do chamado ({len(timeline_items)} eventos)", expanded=True):
+                    if not timeline_items:
+                        st.caption("Ainda não há interações registradas na linha do tempo.")
+                    else:
+                        try:
+                            seeded = kinds_key in st.session_state
+                            selected_kinds = st.pills("Mostrar", available_kinds, selection_mode="multi", default=None if seeded else list(available_kinds), key=kinds_key,
+                                                      format_func=lambda kind: TIMELINE_KIND_LABELS.get(kind, "Sistema"))
+                        except AttributeError:
+                            selected_kinds = st.multiselect("Mostrar", available_kinds, default=list(available_kinds), key=kinds_key,
+                                                            format_func=lambda kind: TIMELINE_KIND_LABELS.get(kind, "Sistema"), placeholder="Selecione as situações")
+                        selected_kinds = selected_kinds if selected_kinds is not None else list(available_kinds)
+                        st.caption("Enviado ao cliente = e-mail/aviso que saiu · Recebido = e-mail do solicitante · 🔒 Interno = nota e atividade sem envio · Sistema = mudanças de status, prioridade, responsável e classificação.")
+                        shown_events = 0
+                        for event_index, event in enumerate(timeline_items):
+                            if event["kind"] not in selected_kinds:
+                                continue
+                            shown_events += 1
+                            with st.container(border=True):
+                                badge_icon = "🔒 " if event["kind"] == "internal" else ""
+                                badge_label = TIMELINE_KIND_LABELS.get(event["kind"], "Sistema")
+                                st.markdown(
+                                    f"<span class='syn-badge syn-badge-{event['kind']}'>{badge_icon}{html_lib.escape(badge_label)}</span> "
+                                    f"<strong>{html_lib.escape(str(event['event_type']))}</strong> · {html_lib.escape(event.get('display_at') or format_server_datetime(event['created_at']))} · {html_lib.escape(str(event['actor'] or 'Usuário'))}",
+                                    unsafe_allow_html=True,
+                                )
+                                description_text = _plain_ticket_text(event["description"])
+                                if not description_text:
+                                    continue
+                                if event["kind"] == "recv":
+                                    visible_text, signature_text = split_signature(description_text)
+                                else:
+                                    visible_text, signature_text = description_text, ""
+                                preview_limit = 600
+                                if len(visible_text) > preview_limit:
+                                    st.write(visible_text[:preview_limit].rstrip() + " …")
+                                    with st.expander("Ver mensagem completa"):
+                                        st.write(visible_text)
+                                else:
+                                    st.write(visible_text)
+                                if signature_text:
+                                    if st.toggle("Mostrar assinatura de e-mail", key=f"ticket_sig_show_{tid}_{event_index}", value=False):
+                                        st.caption(signature_text.replace("\n", " · "))
+                                    else:
+                                        st.caption("Assinatura de e-mail recolhida.")
+                        if not shown_events:
+                            st.caption("Nenhum evento para as situações escolhidas.")
+                if show_complete_ticket_history:
+                    with st.expander(f"Histórico completo ({len(history_rows_for_timeline)})"):
+                        if history_rows_for_timeline:
+                            st.dataframe([{"Data e hora do sistema": format_server_datetime(row["created_at"]), "Categoria": row["entry_kind"], "Evento": row["event_type"], "Anterior": row["old_value"], "Novo": row["new_value"], "Responsável": row["actor"]} for row in history_rows_for_timeline], width="stretch", hide_index=True)
+                        else:
+                            st.caption("Sem eventos de histórico.")
+            # ------------------------------------------------------------------
+            # Coluna direita: resumo, situação, SLA, cliente/máquina e ações admin
+            # ------------------------------------------------------------------
+            with right_col:
+                with st.container(border=True):
+                    st.markdown("**Resumo do chamado**")
+                    if st.session_state.get(f"ticket_situation_notice_{tid}"):
+                        st.success(st.session_state.pop(f"ticket_situation_notice_{tid}"))
+                    status_options = ["Novo", "Em triagem", "Em andamento", "Resolvido", "Fechado", "Cancelado"]
+                    terminal_statuses = {"Resolvido", "Fechado", "Cancelado"}
+                    if ticket["status"] and ticket["status"] not in status_options:
+                        status_options.insert(3, ticket["status"])  # status legado: mantém visível até trocar
+                    current_status = ticket["status"] if ticket["status"] in status_options else "Novo"
+                    priority_options = ["Baixa", "Normal", "Alta", "Urgente"]
+                    current_priority = ticket["priority"] if ticket["priority"] in priority_options else "Normal"
+                    assign_options = {"Sem responsável": None, **{f"{row['full_name']} (@{row['username']})": int(row["id"]) for row in active_ticket_users}}
+                    if ticket["assigned_to"] is not None and int(ticket["assigned_to"]) not in assign_options.values():
+                        assign_options[f"Responsável atual indisponível (#{ticket['assigned_to']})"] = int(ticket["assigned_to"])
+                    assigned_label = next((label for label, value in assign_options.items() if value == ticket["assigned_to"]), "Sem responsável")
+                    changed_status, changed_priority, changed_assignee_label = current_status, current_priority, assigned_label
+                    correction_reason = ""
+                    if can_manage_tickets() and not ticket_terminal_read_only:
+                        visible_status_options = status_options if current_status not in terminal_statuses or is_admin() else [current_status]
+                        status_widget_key = f"ticket_status_{tid}"
+                        if st.session_state.get(status_widget_key) not in visible_status_options:
+                            st.session_state[status_widget_key] = current_status
+                        with st.form(f"ticket_situation_form_{tid}"):
+                            changed_status = st.selectbox("Status", visible_status_options, index=visible_status_options.index(current_status), key=status_widget_key,
+                                                          disabled=current_status in terminal_statuses and not is_admin())
+                            changed_priority = st.selectbox("Prioridade", priority_options, index=priority_options.index(current_priority), key=f"ticket_priority_{tid}")
+                            changed_assignee_label = st.selectbox("Responsável", list(assign_options), index=list(assign_options).index(assigned_label), key=f"ticket_assignee_{tid}")
+                            if current_status in terminal_statuses and is_admin():
+                                correction_reason = st.text_input("Justificativa da correção", max_chars=500, key=f"ticket_status_correction_reason_{tid}", help="Obrigatória quando o administrador reabre ou corrige um chamado resolvido, fechado ou cancelado.")
+                            save_situation = st.form_submit_button("Salvar situação", type="primary", width="stretch", disabled=not ticket_lock_owned)
+                        st.caption("Mudar status, prioridade ou responsável é registrado no histórico e não envia e-mail ao cliente.")
+                    else:
+                        save_situation = False
+                        st.caption(f"Status: **{current_status}** · Prioridade: **{current_priority}** · Responsável: **{assigned_label}**")
+                    if save_situation:
+                        new_assignee_value = assign_options[changed_assignee_label]
+                        if not can_manage_tickets():
+                            st.error("A permissão para alterar chamados foi revogada.")
+                        elif not ticket_lock_owned:
+                            st.error("O bloqueio global do chamado expirou. Nenhuma alteração foi salva; abra o chamado novamente.")
+                        elif current_status in terminal_statuses and is_admin() and changed_status != current_status and not correction_reason.strip():
+                            st.error("Informe a justificativa para alterar um status terminal.")
+                        else:
+                            stamp = now()
+                            notification_events = []
+                            final_status = changed_status
+                            with db() as conn:
+                                fresh = conn.execute("SELECT client_id,machine_id,status,priority,assigned_to,resolved_at FROM tickets WHERE id=%s", (tid,)).fetchone()
+                                if not fresh or not is_client_allowed(conn, current_user(), fresh["client_id"]):
+                                    st.error("O chamado não está autorizado para esta conta.")
+                                    st.stop()
+                                if fresh["is_archived"]:
+                                    st.error("O chamado está arquivado; restaure-o antes de alterar a situação.")
+                                    st.stop()
+                                if ticket_is_read_only(fresh["status"]):
+                                    st.error("Chamados resolvidos/fechados são somente leitura; use a reabertura administrativa.")
+                                    st.stop()
+                                correcting_terminal = fresh["status"] in terminal_statuses and final_status != fresh["status"]
+                                if correcting_terminal and not is_admin():
+                                    st.error("Somente um administrador pode corrigir o status terminal.")
+                                    st.stop()
+                                if correcting_terminal and not correction_reason.strip():
+                                    st.error("Informe a justificativa para corrigir ou reabrir um chamado em estado terminal.")
+                                    st.stop()
+                                if new_assignee_value is not None and new_assignee_value != fresh["assigned_to"] and new_assignee_value not in {int(row["id"]) for row in active_ticket_users}:
+                                    st.error("O responsável precisa ser uma conta ativa que não seja administrador nem visualizador de painéis.")
+                                    st.stop()
+                                for field, new_value in (("status", final_status), ("priority", changed_priority), ("assigned_to", new_assignee_value)):
+                                    if fresh[field] != new_value:
+                                        event_label = "Correção administrativa de status" if field == "status" and correcting_terminal else field
+                                        conn.execute("INSERT INTO ticket_history(ticket_id,event_type,old_value,new_value,actor,created_at,entry_kind) VALUES(%s,%s,%s,%s,%s,%s,'system')", (tid, event_label, str(fresh[field] or ""), str(new_value or ""), current_user()["username"], stamp))
+                                if final_status != fresh["status"] and not correcting_terminal:
+                                    event_type = {"Resolvido": "resolved", "Fechado": "closure", "Cancelado": "cancelled"}.get(final_status)
+                                    if event_type:
+                                        notification_events.append((event_type, f"Status: {fresh['status']} → {final_status}"))
+                                if new_assignee_value is not None and new_assignee_value != fresh["assigned_to"]:
+                                    notification_events.append(("assignment", "Responsável designado ou alterado"))
+                                resolved_at = stamp if final_status in terminal_statuses and fresh["status"] not in terminal_statuses else "" if final_status not in terminal_statuses else fresh["resolved_at"]
+                                conn.execute("UPDATE tickets SET status=%s,priority=%s,assigned_to=%s,resolved_at=%s,updated_at=%s WHERE id=%s", (final_status, changed_priority, new_assignee_value, resolved_at, stamp, tid))
+                                audit_event("CORRECT_TICKET_STATUS" if correcting_terminal else "UPDATE_TICKET", "ticket", tid, {"previous": {"status": fresh["status"], "priority": fresh["priority"], "assigned_to": fresh["assigned_to"]}, "new": {"status": final_status, "priority": changed_priority, "assigned_to": new_assignee_value}, "activity_mode": "situação", **({"reason": correction_reason.strip()[:500]} if correcting_terminal else {})}, connection=conn)
+                            for event_type, event_details in notification_events:
+                                send_ticket_telegram_notification(tid, event_type, event_details)
+                            touch_ui_record_lock("ticket", tid)
+                            st.session_state[f"ticket_situation_notice_{tid}"] = "Situação salva e registrada no histórico. Nenhum e-mail foi enviado."
+                            st.rerun(scope="fragment")
+                    info_cols = st.columns(2)
+                    info_cols[0].caption("Cliente")
+                    info_cols[0].markdown(f"**{html_lib.escape(client_title)}**")
+                    info_cols[1].caption("Máquina")
+                    info_cols[1].markdown(f"**{html_lib.escape(ticket['machine_name'] + ' (' + machine_number_label(ticket['client_machine_number']) + ')') if ticket['machine_name'] else '—'}**")
+                    if ticket.get("client_sla"):
+                        st.caption(f"SLA: **{html_lib.escape(str(ticket['client_sla']))}** · prazo numérico estimado em horas corridas, não em calendário contratual.")
+                    st.caption("Solicitante")
+                    st.markdown(f"**{html_lib.escape(ticket['requester_name'] or '—')}** <{html_lib.escape(ticket['requester_email'] or '—')}>", unsafe_allow_html=True)
+                    st.metric("Tempo de atendimento", format_duration(total_effort_minutes), help="Soma das durações registradas nas atividades deste chamado e na atividade de máquina vinculada. Atividades sem tempo informado não somam minutos.")
+                sla_deadline = ticket_sla_deadline(ticket["created_at"], ticket["client_sla"])
+                sla_cleared_at = str(ticket["sla_overdue_cleared_at"] or "")
+                sla_overdue = bool(ticket["sla_overdue"] or (sla_deadline is not None and sla_now >= sla_deadline and not sla_cleared_at))
+                if sla_overdue:
+                    deadline_label = format_server_datetime(sla_deadline.isoformat()) if sla_deadline else "prazo calculado pelo SLA"
+                    st.error(f"CHAMADO VENCIDO · prazo do SLA: {deadline_label}. O status não é alterado automaticamente.")
+                    if is_admin() and not ticket_terminal_read_only:
+                        if st.button("Remover marcação de vencido", key=f"clear_ticket_sla_overdue_{ticket['id']}"):
+                            with db() as conn:
+                                fresh_sla = conn.execute("SELECT client_id,sla_overdue,status FROM tickets WHERE id=%s", (ticket["id"],)).fetchone()
+                                if not fresh_sla or not is_client_allowed(conn, current_user(), fresh_sla["client_id"]):
+                                    st.error("O chamado não está autorizado para esta conta.")
+                                    st.stop()
+                                if ticket_is_read_only(fresh_sla["status"]):
+                                    st.error("Chamados resolvidos/fechados são somente leitura; reabra antes de alterar a marcação de SLA.")
+                                    st.stop()
+                                conn.execute("UPDATE tickets SET sla_overdue=0,sla_overdue_cleared_at=%s WHERE id=%s", (now(), ticket["id"]))
+                                audit_event("CLEAR_TICKET_SLA_OVERDUE", "ticket", ticket["id"], {"previously_overdue": bool(fresh_sla["sla_overdue"])}, connection=conn)
+                            st.rerun(scope="fragment")
+                elif sla_deadline is not None and not sla_cleared_at:
+                    st.caption(f"Prazo SLA: {format_server_datetime(sla_deadline.isoformat())}")
+                if sla_overdue and not is_admin() and ticket["assigned_to"] == current_user()["id"]:
+                    st.warning("Este chamado vencido está atribuído a você.")
+                if ticket["merged_into_ticket_id"]:
+                    st.warning(f"Duplicata mesclada ao chamado principal #{ticket['merged_into_ticket_id']}. O registro e o histórico de origem foram preservados.")
+                if lock_conflict:
+                    st.caption("Conclua a edição aberta na outra tela antes de editar este chamado.")
+                if ticket_terminal_read_only:
+                    st.caption("Somente leitura até a reabertura administrativa.")
                 if ticket_terminal_read_only:
                     st.warning("Chamado resolvido/fechado em modo somente leitura. Edição, comentários, atividades, resposta, anexos e outras alterações ficam bloqueados até a reabertura.")
                     if administrator_can_reopen_ticket(ticket["status"], is_admin()):
@@ -6487,185 +7353,6 @@ def _render_main_page_content():
                                         send_ticket_telegram_notification(ticket["id"], "movement", f"Chamado reaberto pelo administrador · status: {reopen_status}")
                                         st.success("Chamado reaberto e registrado na auditoria.")
                                         st.rerun(scope="fragment")
-                sla_deadline = ticket_sla_deadline(ticket["created_at"], ticket["client_sla"])
-                sla_cleared_at = str(ticket["sla_overdue_cleared_at"] or "")
-                sla_overdue = bool(ticket["sla_overdue"] or (sla_deadline is not None and sla_now >= sla_deadline and not sla_cleared_at))
-                if sla_overdue:
-                    deadline_label = format_server_datetime(sla_deadline.isoformat()) if sla_deadline else "prazo calculado pelo SLA"
-                    st.error(f"CHAMADO VENCIDO · prazo do SLA: {deadline_label}. O status não é alterado automaticamente.")
-                    if is_admin() and not ticket_terminal_read_only:
-                        if st.button("Remover marcação de vencido", key=f"clear_ticket_sla_overdue_{ticket['id']}"):
-                            with db() as conn:
-                                fresh_sla = conn.execute("SELECT client_id,sla_overdue,status FROM tickets WHERE id=%s", (ticket["id"],)).fetchone()
-                                if not fresh_sla or not is_client_allowed(conn, current_user(), fresh_sla["client_id"]):
-                                    st.error("O chamado não está autorizado para esta conta.")
-                                    st.stop()
-                                if ticket_is_read_only(fresh_sla["status"]):
-                                    st.error("Chamados resolvidos/fechados são somente leitura; reabra antes de alterar a marcação de SLA.")
-                                    st.stop()
-                                conn.execute("UPDATE tickets SET sla_overdue=0,sla_overdue_cleared_at=%s WHERE id=%s", (now(), ticket["id"]))
-                                audit_event("CLEAR_TICKET_SLA_OVERDUE", "ticket", ticket["id"], {"previously_overdue": bool(fresh_sla["sla_overdue"])}, connection=conn)
-                            st.rerun(scope="fragment")
-                elif sla_deadline is not None and not sla_cleared_at:
-                    st.caption(f"Prazo SLA: {format_server_datetime(sla_deadline.isoformat())}")
-                if sla_overdue and not is_admin() and ticket["assigned_to"] == current_user()["id"]:
-                    st.warning("Este chamado vencido está atribuído a você.")
-                if ticket["merged_into_ticket_id"]:
-                    st.warning(f"Duplicata mesclada ao chamado principal #{ticket['merged_into_ticket_id']}. O registro e o histórico de origem foram preservados.")
-                if ticket["categorization_note"]:
-                    st.caption(ticket["categorization_note"])
-                st.write(ticket["description"] or "Sem descrição.")
-                if ticket["machine_name"]:
-                    st.caption(f"Máquina: {ticket['machine_name']} ({machine_number_label(ticket['client_machine_number'])})")
-                try:
-                    with db() as conn:
-                        saved_custom_values = conn.execute("SELECT field_name_snapshot,option_label_snapshot,option_value_snapshot FROM ticket_custom_field_values WHERE ticket_id=%s ORDER BY field_id", (ticket["id"],)).fetchall()
-                    if saved_custom_values:
-                        st.caption("Campos adicionais: " + " · ".join(f"{row['field_name_snapshot']}: {row['option_label_snapshot']}" + (f" ({row['option_value_snapshot']})" if row["option_value_snapshot"] else "") for row in saved_custom_values))
-                except Exception:
-                    pass
-                render_ticket_classification(ticket, can_edit=bool(not ticket_terminal_read_only and can_manage_tickets()))
-                if ticket["assignee_name"]:
-                    st.caption(f"Responsável atual: {ticket['assignee_name']}")
-                ticket_file_rows = []
-                with db() as conn:
-                    ticket_file_rows = conn.execute("SELECT a.id,a.original_filename,a.uploaded_by,a.created_at,o.byte_size,o.mime_type,o.sha256,o.storage_key FROM ticket_attachments a JOIN ticket_attachment_objects o ON o.id=a.object_id WHERE a.ticket_id=%s ORDER BY a.created_at,a.id", (ticket["id"],)).fetchall()
-                if ticket_file_rows:
-                    with st.expander(f"Anexos ({len(ticket_file_rows)})"):
-                        for attached_file in ticket_file_rows:
-                            file_mb = int(attached_file["byte_size"]) / (1024 * 1024)
-                            st.caption(f"{attached_file['original_filename']} · {file_mb:.2f} MiB · enviado por {attached_file['uploaded_by']} · {format_server_datetime(attached_file['created_at'])}")
-                            if st.button("Preparar download", key=f"ticket_attachment_prepare_{attached_file['id']}"):
-                                try:
-                                    file_bytes = read_blob(attached_file["storage_key"], attached_file["sha256"].strip(), int(attached_file["byte_size"]))
-                                    st.download_button("Baixar arquivo", data=file_bytes, file_name=attached_file["original_filename"], mime=attached_file["mime_type"], key=f"ticket_attachment_download_{attached_file['id']}")
-                                except Exception:
-                                    st.error("Não foi possível validar ou ler o anexo. O arquivo pode estar ausente ou ter sido alterado.")
-                if not ticket_terminal_read_only and can_manage_tickets() and ticket_reply_available and re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", str(ticket["requester_email"] or "")):
-                    with st.expander("Resposta por e-mail ao solicitante"):
-                        st.caption("Escolher ou editar um modelo não envia a mensagem. O envio ocorre apenas ao pressionar o botão e fica registrado no histórico do chamado.")
-                        reply_body_key = f"ticket_reply_body_{ticket['id']}"
-                        # Limpar o editor só é permitido antes de o widget ser criado nesta execução.
-                        if st.session_state.pop(f"ticket_reply_sent_{ticket['id']}", False):
-                            st.session_state[reply_body_key] = ""
-                            st.session_state[f"ticket_reply_sent_notice_{ticket['id']}"] = "Resposta enviada e registrada no histórico."
-                        if st.session_state.get(f"ticket_reply_sent_notice_{ticket['id']}"):
-                            st.success(st.session_state.pop(f"ticket_reply_sent_notice_{ticket['id']}"))
-                        try:
-                            with db() as conn:
-                                available_reply_templates = conn.execute("SELECT id,name,body FROM ticket_reply_templates WHERE enabled=TRUE ORDER BY name,id").fetchall()
-                                favorite_ids = {int(row["template_id"]) for row in conn.execute("SELECT template_id FROM ticket_reply_template_favorites WHERE user_id=%s", (int(current_user()["id"]),)).fetchall()}
-                                recent_work = conn.execute("SELECT service_mode,cause FROM ticket_activities WHERE ticket_id=%s ORDER BY activity_date DESC,start_time DESC,id DESC LIMIT 1", (int(ticket["id"]),)).fetchone()
-                                if not recent_work and ticket.get("activity_id"):
-                                    recent_work = conn.execute("SELECT service_mode,cause FROM machine_activities WHERE id=%s", (int(ticket["activity_id"]),)).fetchone()
-                                suggestion_rows = conn.execute("SELECT t.id,t.name,t.body,r.status,r.service_mode,r.cause FROM ticket_reply_suggestion_rules r JOIN ticket_reply_templates t ON t.id=r.template_id WHERE r.enabled=TRUE AND t.enabled=TRUE ORDER BY t.name,r.id").fetchall()
-                        except Exception:
-                            available_reply_templates, favorite_ids, recent_work, suggestion_rows = [], set(), None, []
-                        reply_accounts = [item for item in load_smtp_accounts() if ticket_reply_smtp_config(item.get("id"))]
-                        account_labels = {f"{item.get('name') or item.get('configuration_name') or 'Conta'} · {item.get('from_email') or item.get('smtp_username','')}": item.get("id") for item in reply_accounts}
-                        selected_account_label = st.selectbox("Conta de envio", list(account_labels), key=f"ticket_reply_account_{ticket['id']}") if account_labels else ""
-                        available_signatures = load_email_signatures()
-                        active_username = str(current_user().get("username") or "")
-                        if not is_admin():
-                            available_signatures = [item for item in available_signatures if not item.get("assigned_users") or active_username in {str(v) for v in item.get("assigned_users", [])}]
-                        signature_labels = {str(item.get("label") or f"Assinatura {index}"): item for index, item in enumerate(available_signatures, 1)}
-                        signature_label = st.selectbox("Assinatura", ["Sem assinatura", *signature_labels], key=f"ticket_reply_signature_{ticket['id']}")
-                        selected_signature = signature_labels.get(signature_label)
-                        selected_ticket_status = str(st.session_state.get(f"ticket_status_{ticket['id']}", ticket["status"]))
-                        suggested_ids = {int(row["id"]) for row in matching_reply_templates(suggestion_rows, status=selected_ticket_status, service_mode=str(recent_work["service_mode"] or "") if recent_work else "", cause=str(recent_work["cause"] or "") if recent_work else "")}
-                        reply_template_labels = {"— Escrever resposta livre —": None}
-                        for row in available_reply_templates:
-                            template_id = int(row["id"])
-                            marker = "Sugestão · " if template_id in suggested_ids else ""
-                            marker += "★ " if template_id in favorite_ids else ""
-                            reply_template_labels[f"{marker}{row['name']} · {template_id}"] = template_id
-                        template_options = list(reply_template_labels)
-                        template_key = f"ticket_reply_template_select_{ticket['id']}"
-                        suggested_first = next((label for label in template_options[1:] if label.startswith("Sugestão · ")), None)
-                        default_index = template_options.index(suggested_first) if suggested_first else 0
-                        template_label = st.selectbox("Modelo de resposta", template_options, index=default_index, key=template_key,
-                                                      help="Modelos com o marcador 'Sugestão' têm regra de sugestão compatível com o status, forma de atendimento e causa atuais. O administrador define as regras; o operador pode editar a mensagem antes de enviar.")
-                        selected_template_id = reply_template_labels[template_label]
-                        selected_template = next((row for row in available_reply_templates if selected_template_id is not None and int(row["id"]) == selected_template_id), None)
-                        if selected_template:
-                            favorite_action = "Desafixar dos meus favoritos" if selected_template_id in favorite_ids else "Fixar nos meus favoritos"
-                            if st.button(favorite_action, key=f"ticket_reply_favorite_{ticket['id']}_{selected_template_id}"):
-                                with db() as conn:
-                                    if selected_template_id in favorite_ids:
-                                        conn.execute("DELETE FROM ticket_reply_template_favorites WHERE user_id=%s AND template_id=%s", (int(current_user()["id"]), selected_template_id))
-                                    else:
-                                        conn.execute("INSERT INTO ticket_reply_template_favorites(user_id,template_id) VALUES(%s,%s) ON CONFLICT DO NOTHING", (int(current_user()["id"]), selected_template_id))
-                                st.rerun(scope="fragment")
-                        if st.button("Carregar modelo no editor", key=f"ticket_reply_load_{ticket['id']}"):
-                            st.session_state[reply_body_key] = selected_template["body"] if selected_template else ""
-                            st.rerun(scope="fragment")
-                        reply_body = st.text_area("Mensagem", key=reply_body_key, max_chars=10000, height=180, help="Variáveis permitidas: [chamado], [assunto], [solicitante], [email_solicitante], [cliente], [maquina], [status], [prioridade], [categoria], [resolucao]. Exemplo: \"Seu chamado com o Assunto: [assunto] e número: #[chamado] foi finalizado com sucesso.\"")
-                        reply_client_name = ticket["client_company"] or ticket["client_name"] or ""
-                        reply_machine_name = ticket["machine_name"] or ""
-                        try:
-                            with db() as conn:
-                                reply_classification = ticket_classification_summary(conn, ticket["id"])
-                            preview_reply = interpolate_ticket_reply(reply_body, ticket, reply_client_name, reply_machine_name, reply_classification)
-                            st.markdown("**Pré-visualização**")
-                            st.code(preview_reply or "(mensagem vazia)", language=None)
-                        except ValueError as exc:
-                            preview_reply = ""
-                            st.error(str(exc))
-                        send_reply_now = st.button("Enviar resposta ao solicitante", type="primary", key=f"ticket_reply_send_{ticket['id']}", disabled=not bool(preview_reply.strip()))
-                        if send_reply_now:
-                            if not can_manage_tickets():
-                                st.error("Sua permissão para responder foi revogada.")
-                            elif not ui_record_lock_owned("ticket", ticket["id"], renew=False):
-                                st.error("Abra a edição e adquira o bloqueio do chamado antes de enviar a resposta.")
-                            else:
-                                try:
-                                    with db() as conn:
-                                        fresh_reply_ticket = conn.execute("SELECT client_id,status,is_archived FROM tickets WHERE id=%s", (ticket["id"],)).fetchone()
-                                        if not fresh_reply_ticket or fresh_reply_ticket["is_archived"] or not is_client_allowed(conn, current_user(), fresh_reply_ticket["client_id"]):
-                                            raise PermissionError("O chamado não está disponível para esta conta.")
-                                        if ticket_is_read_only(fresh_reply_ticket["status"]):
-                                            raise PermissionError("Chamados resolvidos/fechados são somente leitura; reabra antes de responder.")
-                                        stamp = now()
-                                        reply_subject = format_ticket_reply_subject(ticket["id"], ticket["subject"])
-                                        attempt = conn.execute("INSERT INTO ticket_history(ticket_id,event_type,old_value,new_value,actor,created_at,entry_kind) VALUES(%s,'Tentativa de resposta por e-mail',%s,%s,%s,%s,'comment') RETURNING id", (ticket["id"], reply_subject, preview_reply[:10000], current_user()["username"], stamp)).fetchone()
-                                        audit_event("TICKET_CUSTOMER_REPLY_ATTEMPT", "ticket", ticket["id"], {"recipient_domain": str(ticket["requester_email"] or "").rsplit("@", 1)[-1].casefold(), "body_chars": len(preview_reply), "subject": reply_subject}, connection=conn)
-                                        conn.execute("UPDATE tickets SET updated_at=%s WHERE id=%s", (stamp, ticket["id"]))
-                                    try:
-                                        send_ticket_customer_reply(ticket, preview_reply, account_labels.get(selected_account_label), selected_signature)
-                                    except Exception:
-                                        with db() as conn:
-                                            conn.execute("UPDATE ticket_history SET event_type='Falha no envio da resposta por e-mail' WHERE id=%s", (attempt["id"],))
-                                            audit_event("TICKET_CUSTOMER_REPLY_FAILED", "ticket", ticket["id"], {"recipient_domain": str(ticket["requester_email"] or "").rsplit("@", 1)[-1].casefold()}, connection=conn)
-                                        raise
-                                    with db() as conn:
-                                        conn.execute("UPDATE ticket_history SET event_type='Resposta por e-mail enviada' WHERE id=%s", (attempt["id"],))
-                                        audit_event("SEND_TICKET_CUSTOMER_REPLY", "ticket", ticket["id"], {"recipient_domain": str(ticket["requester_email"] or "").rsplit("@", 1)[-1].casefold(), "body_chars": len(preview_reply)}, connection=conn)
-                                    st.session_state[f"ticket_reply_sent_{ticket['id']}"] = True
-                                    st.rerun(scope="fragment")
-                                except Exception as exc:
-                                    if isinstance(exc, (PermissionError, ValueError)) and str(exc):
-                                        st.error(str(exc))
-                                    else:
-                                        st.error(f"Não foi possível confirmar o envio da resposta ({type(exc).__name__}). A tentativa permanece no histórico para auditoria; verifique a caixa do solicitante antes de tentar novamente para evitar duplicidade.")
-                can_edit_any_ticket_action = is_admin() or can_manage_tickets() or can_delete("tickets")
-                ticket_lock_owned = False
-                if can_edit_any_ticket_action and not ticket_terminal_read_only:
-                    if not ticket_is_editing:
-                        if st.button("Editar chamado", key=f"open_edit_ticket_{ticket['id']}", disabled=active_edit is not None):
-                            if acquire_ui_record_lock("ticket", ticket["id"]):
-                                st.session_state["active_record_edit"] = ticket_edit_target
-                                st.rerun(scope="fragment")
-                        if active_edit is not None:
-                            st.caption("Finalize ou cancele a edição atual antes de editar outro chamado.")
-                    else:
-                        if st.button("Encerrar edição do chamado", key=f"cancel_edit_ticket_{ticket['id']}"):
-                            release_ui_record_lock("ticket", ticket["id"])
-                            st.session_state.pop("active_record_edit", None)
-                            st.session_state.pop("pending_ticket_delete_id", None)
-                            st.rerun(scope="fragment")
-                        ticket_lock_owned = ui_record_lock_owned("ticket", ticket["id"])
-                        if not ticket_lock_owned:
-                            st.error("Seu bloqueio global do chamado expirou ou pertence a outra sessão. Nenhuma gravação será aceita; encerre a edição e reabra o chamado.")
                 if ticket_is_editing and is_admin() and not ticket["merged_into_ticket_id"]:
                     with st.expander("Editar chamado completo (administrador)"):
                         ticket_client_options = {"Sem cliente / sem categorização": None, **client_selector_options(clients)}
@@ -6865,326 +7552,6 @@ def _render_main_page_content():
                                                 conn.execute("INSERT INTO ticket_history(ticket_id,event_type,old_value,new_value,actor,created_at,entry_kind) VALUES(%s,'Categorização',%s,%s,%s,%s,'system')", (ticket["id"], f"cliente={fresh['client_id']}; máquina={fresh['machine_id']}", f"cliente={selected_category_client}; máquina={chosen_machine}", current_user()["username"], stamp))
                                                 audit_event("TRIAGE_TICKET", "ticket", ticket["id"], {"client_id": selected_category_client, "machine_id": chosen_machine}, connection=conn)
                                         st.rerun(scope="fragment")
-
-                    st.markdown("#### Status e registro de atividade")
-                    st.caption("Edite o status e registre, na mesma tela, uma atividade do chamado ou uma atividade de máquina executada. O registro pode ser interno ou notificar o cliente; atividades de máquina não resolvem o chamado automaticamente.")
-                    status_options = ["Novo", "Em triagem", "Em andamento", "Resolvido", "Fechado", "Cancelado"]
-                    terminal_statuses = {"Resolvido", "Fechado", "Cancelado"}
-                    if ticket["status"] and ticket["status"] not in status_options:
-                        status_options.insert(3, ticket["status"])  # status legado: mantém visível até trocar
-                    current_status = ticket["status"] if ticket["status"] in status_options else "Novo"
-                    visible_status_options = status_options if current_status not in terminal_statuses or is_admin() else [current_status]
-                    status_widget_key = f"ticket_status_{ticket['id']}"
-                    if st.session_state.get(status_widget_key) not in visible_status_options:
-                        st.session_state[status_widget_key] = current_status
-                    notify_status_key = f"ticket_status_reply_{ticket['id']}"
-                    if notify_status_key not in st.session_state:
-                        st.session_state[notify_status_key] = current_status in {"Resolvido", "Fechado"}
-                    status_col, priority_col, assignee_col = st.columns(3)
-                    changed_status = status_col.selectbox(
-                        "Status", visible_status_options,
-                        index=visible_status_options.index(current_status), key=status_widget_key,
-                        disabled=not can_manage_tickets() or (current_status in terminal_statuses and not is_admin()),
-                        on_change=lambda sk=status_widget_key, nk=notify_status_key, original=current_status: st.session_state.__setitem__(nk, st.session_state.get(sk) in {"Resolvido", "Fechado"} and st.session_state.get(sk) != original),
-                    )
-                    priority_options = ["Baixa", "Normal", "Alta", "Urgente"]
-                    current_priority = ticket["priority"] if ticket["priority"] in priority_options else "Normal"
-                    changed_priority = priority_col.selectbox("Prioridade", priority_options, index=priority_options.index(current_priority), key=f"ticket_priority_{ticket['id']}", disabled=not can_manage_tickets())
-                    assign_options = {"Sem responsável": None, **{f"{row['full_name']} (@{row['username']})": int(row["id"]) for row in active_ticket_users}}
-                    if ticket["assigned_to"] is not None and int(ticket["assigned_to"]) not in assign_options.values():
-                        assign_options[f"Responsável atual indisponível (#{ticket['assigned_to']})"] = int(ticket["assigned_to"])
-                    assigned_label = next((label for label, value in assign_options.items() if value == ticket["assigned_to"]), "Sem responsável")
-                    changed_assignee_label = assignee_col.selectbox("Responsável", list(assign_options), index=list(assign_options).index(assigned_label), key=f"ticket_assignee_{ticket['id']}", disabled=not can_manage_tickets())
-                    correction_reason = ""
-                    if current_status in terminal_statuses and is_admin():
-                        correction_reason = st.text_input("Justificativa da correção de status terminal", max_chars=500, key=f"ticket_status_correction_reason_{ticket['id']}", help="Obrigatória quando o administrador reabre ou corrige um chamado resolvido, fechado ou cancelado.")
-
-                    activity_kind = activity_kind_for_status(changed_status, has_machine=bool(ticket["machine_id"]), machine_activity_exists=bool(ticket["activity_id"]))
-                    activity_mode = "Registrar atividade de máquina executada" if activity_kind == "machine" else "Registrar atividade do chamado"
-                    activity_entry_allowed = can_manage_tickets() or can_log_ticket_activity()
-                    if not activity_entry_allowed:
-                        st.info("Seu perfil não tem permissão para registrar atividades neste chamado.")
-                    elif activity_kind == "machine":
-                        st.caption("Ao resolver ou fechar este chamado, a atividade será vinculada à máquina associada.")
-                    elif changed_status in {"Resolvido", "Fechado"} and ticket["machine_id"] and ticket["activity_id"]:
-                        st.caption("Este chamado já possui uma atividade de máquina vinculada; a nova atividade ficará no histórico do chamado.")
-                    activity_day = work_start = work_end = activity_description = None
-                    activity_service_mode = activity_cause = activity_result = ""
-                    confirm_executed = False
-                    if activity_entry_allowed:
-                        activity_day = st.date_input("Data da atividade", value=date.today(), key=f"ticket_unified_date_{ticket['id']}")
-                        time_cols = st.columns(2)
-                        work_start = time_cols[0].time_input("Hora de início", value=dt_time(9, 0), key=f"ticket_unified_start_{ticket['id']}")
-                        work_end = time_cols[1].time_input("Hora de fim", value=dt_time(10, 0), key=f"ticket_unified_end_{ticket['id']}")
-                        activity_description = st.text_area("Descrição da atividade", max_chars=MAX_ACTIVITY_DESCRIPTION, height=100, key=f"ticket_unified_desc_{ticket['id']}")
-                        category_cols = st.columns(3)
-                        activity_service_mode = category_cols[0].selectbox("Forma de atendimento", ["Não informado", *SERVICE_MODES], key=f"ticket_work_mode_{ticket['id']}")
-                        activity_cause = category_cols[1].selectbox("Causa", ["Não informada", *WORK_CAUSES], key=f"ticket_work_cause_{ticket['id']}")
-                        result_widget_key = f"ticket_work_result_{ticket['id']}"
-                        result_options = ["Não informado", *WORK_RESULTS]
-                        if st.session_state.get(result_widget_key) not in result_options:
-                            st.session_state[result_widget_key] = "Não informado"
-                        activity_result = category_cols[2].selectbox("Resultado do atendimento", result_options, key=result_widget_key, help="Classifica o que foi feito nesta atividade; não altera o status do chamado. O campo Status acima é a única fonte do estado do chamado.")
-                        activity_service_mode = "" if activity_service_mode == "Não informado" else activity_service_mode
-                        activity_cause = "" if activity_cause == "Não informada" else activity_cause
-                        activity_result = "" if activity_result == "Não informado" else activity_result
-                        st.caption("Status define se o chamado permanece aberto, é resolvido ou fechado. Resultado descreve somente o desfecho operacional desta atividade.")
-                        if activity_mode == "Registrar atividade de máquina executada":
-                            st.warning("A atividade de máquina é associada à resolução/fechamento selecionado acima; confirme que o trabalho foi executado.")
-                            confirm_executed = st.checkbox("Confirmo que a atividade foi realmente executada", key=f"ticket_unified_confirm_{ticket['id']}")
-                    requester_has_email = bool(re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", str(ticket["requester_email"] or "")))
-                    reply_customer = False
-                    if requester_has_email and ticket_reply_available:
-                        reply_customer = st.checkbox("Notificar também o cliente (opcional)", key=notify_status_key, help="Ao escolher Resolvido ou Fechado, a opção começa marcada; desmarque para manter a atualização interna.")
-                    notify_client_selected = False
-                    client_channels_selected = []
-                    client_email_options = {"Não enviar e-mail": ""}
-                    client_email_label = "Não enviar e-mail"
-                    if activity_mode == "Registrar atividade de máquina executada":
-                        try:
-                            client_preferences = json.loads(ticket["ticket_notify_channels"] or "[]")
-                        except (TypeError, json.JSONDecodeError):
-                            client_preferences = []
-                        client_preferences = [channel for channel in client_preferences if channel in ("E-mail", "Telegram")] if isinstance(client_preferences, list) else []
-                        if ticket["client_id"]:
-                            with db() as conn:
-                                client_email_rows = conn.execute("SELECT email FROM clients WHERE id=%s AND TRIM(COALESCE(email,''))<>'' UNION ALL SELECT email FROM client_emails WHERE client_id=%s ORDER BY email", (ticket["client_id"], ticket["client_id"])).fetchall()
-                            for index, email_row in enumerate(client_email_rows, start=1):
-                                address = email_row["email"].strip()
-                                if re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", address):
-                                    client_email_options[f"{address} · contato {index}"] = address
-                        notify_client_key = f"ticket_activity_notify_client_{ticket['id']}"
-                        if notify_client_key not in st.session_state:
-                            st.session_state[notify_client_key] = True
-                        notify_client_selected = st.checkbox("Notificar também o cliente (opcional)", key=notify_client_key)
-                        client_channels_selected = st.multiselect("Canais para este aviso ao cliente", ["E-mail", "Telegram"], default=client_preferences, key=f"ticket_activity_client_channels_{ticket['id']}")
-                        client_email_label = st.selectbox("E-mail cadastrado do cliente", list(client_email_options), key=f"ticket_activity_client_email_{ticket['id']}")
-                        if ticket["ticket_telegram_chat_id"]:
-                            st.caption("Chat Telegram do cliente configurado.")
-                        elif "Telegram" in client_channels_selected:
-                            st.warning("O cliente não tem ID de chat Telegram cadastrado.")
-                    if current_status in terminal_statuses and is_admin() and changed_status != current_status and not correction_reason.strip():
-                        st.info("Informe a justificativa acima para permitir a alteração do status terminal.")
-                    submit_update = st.button("Registrar atividade", type="primary", key=f"ticket_unified_submit_{ticket['id']}", disabled=not ticket_lock_owned or ticket["is_archived"] or not activity_entry_allowed)
-                    if submit_update:
-                        if not (can_manage_tickets() or can_log_ticket_activity()):
-                            st.error("Sua permissão para atualizar chamados foi revogada.")
-                            st.stop()
-                        if not ui_record_lock_owned("ticket", ticket["id"], renew=False):
-                            st.error("O bloqueio global do chamado expirou. Nenhuma alteração foi salva; encerre e reabra a edição.")
-                            st.stop()
-                        if activity_mode in ("Registrar atividade do chamado", "Registrar atividade de máquina executada"):
-                            if not activity_description or not activity_description.strip() or work_end <= work_start:
-                                st.error("Informe a descrição e um horário final posterior ao início.")
-                                st.stop()
-                            if len(activity_description.strip()) > MAX_ACTIVITY_DESCRIPTION:
-                                st.error(f"A descrição deve ter até {MAX_ACTIVITY_DESCRIPTION} caracteres.")
-                                st.stop()
-                        if activity_mode == "Registrar atividade de máquina executada" and not confirm_executed:
-                            st.error("Confirme que a atividade de máquina foi realmente executada.")
-                            st.stop()
-                        if activity_mode == "Registrar atividade de máquina executada" and notify_client_selected and (not client_channels_selected or ("E-mail" in client_channels_selected and not client_email_options[client_email_label]) or ("Telegram" in client_channels_selected and not ticket["ticket_telegram_chat_id"])):
-                            st.error("Para notificar o cliente, selecione pelo menos um canal e informe um contato válido.")
-                            st.stop()
-                        if can_manage_tickets() and current_status in terminal_statuses and changed_status != current_status and not correction_reason.strip():
-                            st.error("Informe a justificativa para alterar um status terminal.")
-                            st.stop()
-                        stamp = now()
-                        notification_events = []
-                        fresh = None
-                        with db() as conn:
-                            fresh = conn.execute("SELECT client_id,machine_id,status,priority,assigned_to,resolved_at,activity_id,is_archived FROM tickets WHERE id=%s", (ticket["id"],)).fetchone()
-                            if not fresh or fresh["is_archived"] or not is_client_allowed(conn, current_user(), fresh["client_id"]):
-                                st.error("O chamado não está autorizado ou foi arquivado.")
-                                st.stop()
-                            if ticket_is_read_only(fresh["status"]):
-                                st.error("Chamados resolvidos/fechados são somente leitura; use a reabertura administrativa.")
-                                st.stop()
-                            final_status = changed_status if can_manage_tickets() else fresh["status"]
-                            correcting_terminal = fresh["status"] in terminal_statuses and final_status != fresh["status"]
-                            if correcting_terminal and not is_admin():
-                                st.error("Somente um administrador pode corrigir o status terminal.")
-                                st.stop()
-                            if activity_mode == "Registrar atividade de máquina executada":
-                                if not fresh["machine_id"] or fresh["activity_id"]:
-                                    st.error("O chamado não tem máquina associada ou já possui atividade de máquina registrada.")
-                                    st.stop()
-                                machine_owner = conn.execute("SELECT client_id FROM machines WHERE id=%s", (fresh["machine_id"],)).fetchone()
-                                if not machine_owner or machine_owner["client_id"] != fresh["client_id"]:
-                                    st.error("A máquina do chamado não pertence ao cliente associado.")
-                                    st.stop()
-                                machine_activity_row = conn.execute("INSERT INTO machine_activities(machine_id,activity_date,start_time,end_time,description,created_at,service_mode,cause,result) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id", (fresh["machine_id"], activity_day.isoformat(), work_start.strftime("%H:%M"), work_end.strftime("%H:%M"), activity_description.strip(), stamp, activity_service_mode, activity_cause, activity_result)).fetchone()
-                                conn.execute("UPDATE tickets SET activity_id=%s WHERE id=%s", (machine_activity_row["id"], ticket["id"]))
-                                conn.execute("INSERT INTO ticket_history(ticket_id,event_type,old_value,new_value,actor,created_at,entry_kind) VALUES(%s,'Atividade registrada','',%s,%s,%s,'activity')", (ticket["id"], f"machine_activity_id={machine_activity_row['id']}; atividade executada e confirmada", current_user()["username"], stamp))
-                                audit_event("CREATE_TICKET_MACHINE_ACTIVITY", "ticket", ticket["id"], {"machine_id": fresh["machine_id"], "activity_id": machine_activity_row["id"], "description_chars": len(activity_description.strip())}, connection=conn)
-                            elif activity_mode == "Registrar atividade do chamado":
-                                activity_row = conn.execute("INSERT INTO ticket_activities(ticket_id,activity_date,start_time,end_time,description,created_by,created_at,service_mode,cause,result) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id", (ticket["id"], activity_day.isoformat(), work_start.strftime("%H:%M"), work_end.strftime("%H:%M"), activity_description.strip(), current_user()["username"], stamp, activity_service_mode, activity_cause, activity_result)).fetchone()
-                                activity_summary = f"{activity_day.isoformat()} {work_start.strftime('%H:%M')}-{work_end.strftime('%H:%M')}: {activity_description.strip()}"
-                                conn.execute("INSERT INTO ticket_history(ticket_id,event_type,old_value,new_value,actor,created_at,entry_kind) VALUES(%s,'Atividade do chamado','',%s,%s,%s,'activity')", (ticket["id"], activity_summary, current_user()["username"], stamp))
-                                audit_event("ADD_TICKET_ACTIVITY", "ticket", ticket["id"], {"ticket_activity_id": activity_row["id"], "activity_date": activity_day.isoformat(), "start_time": work_start.strftime("%H:%M"), "end_time": work_end.strftime("%H:%M"), "description_chars": len(activity_description.strip())}, connection=conn)
-                            if can_manage_tickets():
-                                new_assignee = assign_options[changed_assignee_label]
-                                for field, new_value in (("status", final_status), ("priority", changed_priority), ("assigned_to", new_assignee)):
-                                    if fresh[field] != new_value:
-                                        event_label = "Correção administrativa de status" if field == "status" and correcting_terminal else field
-                                        conn.execute("INSERT INTO ticket_history(ticket_id,event_type,old_value,new_value,actor,created_at,entry_kind) VALUES(%s,%s,%s,%s,%s,%s,'system')", (ticket["id"], event_label, str(fresh[field] or ""), str(new_value or ""), current_user()["username"], stamp))
-                                if final_status != fresh["status"] and not correcting_terminal:
-                                    event_type = {"Resolvido": "resolved", "Fechado": "closure", "Cancelado": "cancelled"}.get(final_status)
-                                    if event_type:
-                                        notification_events.append((event_type, f"Status: {fresh['status']} → {final_status}"))
-                                if new_assignee is not None and new_assignee != fresh["assigned_to"]:
-                                    notification_events.append(("assignment", "Responsável designado ou alterado"))
-                                new_priority, new_assignee_value = changed_priority, new_assignee
-                            else:
-                                new_priority, new_assignee_value = fresh["priority"], fresh["assigned_to"]
-                            resolved_at = stamp if final_status in terminal_statuses and fresh["status"] not in terminal_statuses else "" if final_status not in terminal_statuses else fresh["resolved_at"]
-                            conn.execute("UPDATE tickets SET status=%s,priority=%s,assigned_to=%s,resolved_at=%s,updated_at=%s WHERE id=%s", (final_status, new_priority, new_assignee_value, resolved_at, stamp, ticket["id"]))
-                            audit_event("CORRECT_TICKET_STATUS" if correcting_terminal else "UPDATE_TICKET", "ticket", ticket["id"], {"previous": {"status": fresh["status"], "priority": fresh["priority"], "assigned_to": fresh["assigned_to"]}, "new": {"status": final_status, "priority": new_priority, "assigned_to": new_assignee_value}, "activity_mode": activity_mode, **({"reason": correction_reason.strip()[:500]} if correcting_terminal else {})}, connection=conn)
-                        for event_type, event_details in notification_events:
-                            send_ticket_telegram_notification(ticket["id"], event_type, event_details)
-                        if activity_mode in ("Registrar atividade do chamado", "Registrar atividade de máquina executada"):
-                            send_ticket_telegram_notification(ticket["id"], "movement", "Nova atividade registrada no chamado")
-                        if reply_customer:
-                            try:
-                                reply_text = f"Olá {ticket['requester_name'] or 'cliente'},\n\nO chamado #{ticket['id']} — {ticket['subject']} foi atualizado.\nStatus: {final_status}\nPrioridade: {changed_priority}"
-                                reply_text += f"\nAtividade: {activity_description.strip()}\nData: {activity_day.isoformat()}\nHorário: {work_start.strftime('%H:%M')}–{work_end.strftime('%H:%M')}"
-                                reply_text += "\n\nAtenciosamente,\nEquipe de atendimento"
-                                send_ticket_customer_reply(ticket, reply_text)
-                                st.session_state["ticket_reply_notice"] = ("success", "Resposta enviada ao cliente. A atualização foi salva.")
-                            except Exception as exc:
-                                st.session_state["ticket_reply_notice"] = ("warning", f"A atualização foi salva, mas a resposta ao cliente não foi enviada ({type(exc).__name__}).")
-                        if activity_mode == "Registrar atividade de máquina executada" and notify_client_selected:
-                            selected_email = client_email_options[client_email_label] if "E-mail" in client_channels_selected else ""
-                            selected_chat = ticket["ticket_telegram_chat_id"] if "Telegram" in client_channels_selected else ""
-                            customer_notice = notify_client_ticket_activity(ticket["id"], email_address=selected_email, telegram_chat_id=selected_chat, details=activity_description.strip())
-                            if customer_notice.get("failed"):
-                                st.session_state["ticket_client_notice_failed"] = True
-                        st.rerun(scope="fragment")
-
-                    # Campo de comentário permanece separado e logo abaixo do editor unificado.
-                    if can_manage_tickets():
-                        with st.expander("Registrar comentário no chamado"):
-                            with st.form(f"ticket_comment_{ticket['id']}"):
-                                ticket_comment = st.text_area("Comentário", max_chars=5000, key=f"ticket_comment_text_{ticket['id']}", help="Até 5.000 caracteres. O comentário é interno e não é enviado ao cliente automaticamente.")
-                                save_ticket_comment = st.form_submit_button("Registrar comentário", disabled=not ticket_lock_owned)
-                            if save_ticket_comment:
-                                if not can_manage_tickets() or not ui_record_lock_owned("ticket", ticket["id"], renew=False):
-                                    st.error("Sua permissão ou bloqueio para atualizar chamados expirou.")
-                                    st.stop()
-                                clean_comment = ticket_comment.strip()
-                                if not clean_comment:
-                                    st.error("Digite um comentário antes de salvar.")
-                                else:
-                                    stamp = now()
-                                    with db() as conn:
-                                        exists = conn.execute("SELECT id,client_id,status,is_archived FROM tickets WHERE id=%s", (ticket["id"],)).fetchone()
-                                        if not exists or not is_client_allowed(conn, current_user(), exists["client_id"]):
-                                            st.error("O chamado não está autorizado para esta conta.")
-                                            st.stop()
-                                        if exists["is_archived"] or ticket_is_read_only(exists["status"]):
-                                            st.error("Chamados resolvidos/fechados ou arquivados não aceitam comentários.")
-                                            st.stop()
-                                        conn.execute("INSERT INTO ticket_history(ticket_id,event_type,old_value,new_value,actor,created_at,entry_kind) VALUES(%s,'Comentário','',%s,%s,%s,'comment')", (ticket["id"], clean_comment, current_user()["username"], stamp))
-                                        conn.execute("UPDATE tickets SET updated_at=%s WHERE id=%s", (stamp, ticket["id"]))
-                                        audit_event("ADD_TICKET_COMMENT", "ticket", ticket["id"], {"comment_chars": len(clean_comment)}, connection=conn)
-                                    send_ticket_telegram_notification(ticket["id"], "movement", "Novo comentário registrado no chamado")
-                                    st.success("Comentário registrado no histórico. Nenhum aviso foi enviado ao cliente.")
-                                    st.rerun(scope="fragment")
-                show_complete_ticket_history = is_admin()
-                with db() as conn:
-                    history = conn.execute(ticket_history_query(show_complete_ticket_history), (ticket["id"],)).fetchall()
-                    ticket_activities = conn.execute("SELECT id,activity_date,start_time,end_time,description,created_by,created_at,service_mode,cause,result FROM ticket_activities WHERE ticket_id=%s ORDER BY activity_date,start_time,id", (ticket["id"],)).fetchall()
-                    machine_activity = conn.execute("SELECT id,activity_date,start_time,end_time,description,created_at,service_mode,cause,result FROM machine_activities WHERE id=%s", (ticket["activity_id"],)).fetchone() if ticket.get("activity_id") else None
-                timeline_sources = []
-                if ticket["source"] == "E-mail" and ticket["description"]:
-                    timeline_sources.append({"created_at": ticket["created_at"], "event_type": "E-mail recebido — abertura do chamado" if show_complete_ticket_history else "Comentário recebido por e-mail — abertura do chamado", "category": "email" if show_complete_ticket_history else "comment", "description": ticket["description"], "actor": ticket["requester_name"] or ticket["requester_email"], "source_id": int(ticket["id"])})
-                for row in history:
-                    if row["entry_kind"] == "activity" and ((row["event_type"] == "Atividade do chamado" and ticket_activities) or (row["event_type"] == "Atividade registrada" and machine_activity)):
-                        continue
-                    details = str(row["new_value"] or "")
-                    if not details and row["old_value"]:
-                        details = f"{row['old_value']} → {row['new_value']}"
-                    timeline_sources.append({"created_at": row["created_at"], "event_type": row["event_type"], "category": row["entry_kind"], "description": details, "actor": row["actor"], "source_id": 0})
-                effort_rows = [dict(row) for row in ticket_activities]
-                for row in ticket_activities:
-                    labels = [f"Forma: {row.get('service_mode')}" if row.get("service_mode") else "", f"Causa: {row.get('cause')}" if row.get("cause") else "", f"Resultado: {row.get('result')}" if row.get("result") else ""]
-                    detail = str(row["description"] or "")
-                    if any(labels):
-                        detail += "\n" + " · ".join(label for label in labels if label)
-                    timeline_sources.append({"created_at": f"{row['activity_date']} {row['start_time']}", "display_at": format_local_activity_datetime(row["activity_date"], row["start_time"]), "event_type": "Atividade do chamado", "category": "activity", "description": detail, "actor": row["created_by"], "source_id": row["id"]})
-                if machine_activity:
-                    machine_dict = dict(machine_activity)
-                    effort_rows.append(machine_dict)
-                    machine_history_event = next((row for row in history if row["event_type"] == "Atividade registrada" and f"machine_activity_id={machine_activity['id']}" in str(row["new_value"] or "")), None)
-                    labels = [f"Forma: {machine_activity['service_mode']}" if machine_activity["service_mode"] else "", f"Causa: {machine_activity['cause']}" if machine_activity["cause"] else "", f"Resultado: {machine_activity['result']}" if machine_activity["result"] else ""]
-                    detail = str(machine_activity["description"] or "")
-                    if any(labels):
-                        detail += "\n" + " · ".join(label for label in labels if label)
-                    timeline_sources.append({"created_at": f"{machine_activity['activity_date']} {machine_activity['start_time']}", "display_at": format_local_activity_datetime(machine_activity["activity_date"], machine_activity["start_time"]), "event_type": "Atividade de máquina executada", "category": "machine_activity", "description": detail, "actor": machine_history_event["actor"] if show_complete_ticket_history and machine_history_event else "Equipe de atendimento", "source_id": machine_activity["id"]})
-                for attached_file in ticket_file_rows:
-                    timeline_sources.append({"created_at": attached_file["created_at"], "event_type": "Anexo adicionado", "category": "attachment", "description": f"{attached_file['original_filename']} · {int(attached_file['byte_size']) / (1024 * 1024):.2f} MiB", "actor": attached_file["uploaded_by"], "source_id": attached_file["id"]})
-                visible_sources = visible_timeline_events(timeline_sources, is_admin=show_complete_ticket_history)
-                timeline_items = build_timeline(visible_sources, limit=500)
-                total_effort_minutes = total_activity_minutes(effort_rows)
-                st.metric("Tempo de atendimento", format_duration(total_effort_minutes), help="Soma das durações registradas nas atividades deste chamado e na atividade de máquina vinculada.")
-                with st.expander(f"Linha do tempo do chamado ({len(timeline_items)} eventos)", expanded=True):
-                    if timeline_items:
-                        for event in timeline_items:
-                            with st.container(border=True):
-                                st.caption(f"{event['event_type']} · {event.get('display_at') or format_server_datetime(event['created_at'])} · {event['actor'] or 'Usuário'}")
-                                if event["description"]:
-                                    st.markdown(str(event["description"]).replace("\n", "  \n"))
-                    else:
-                        st.caption("Ainda não há interações registradas na linha do tempo.")
-                if show_complete_ticket_history:
-                    with st.expander(f"Histórico completo ({len(history)})"):
-                        if history:
-                            st.dataframe([{"Data e hora do sistema": format_server_datetime(row["created_at"]), "Categoria": row["entry_kind"], "Evento": row["event_type"], "Anterior": row["old_value"], "Novo": row["new_value"], "Responsável": row["actor"]} for row in history], width="stretch", hide_index=True)
-                        else:
-                            st.caption("Sem eventos de histórico.")
-                if ticket_is_editing and ticket_lock_owned and can_manage_tickets() and not ticket["is_archived"]:
-                    with st.expander("Anexar arquivos ao chamado"):
-                        st.caption("Até 20 MiB por arquivo. Os anexos ficam fora do banco em diretório privado do sistema; arquivos idênticos usam o mesmo blob SHA-256. Tipos executáveis e HTML/SVG são bloqueados.")
-                        picked_ticket_files = st.file_uploader("Selecionar anexos", type=["pdf", "png", "jpg", "jpeg", "gif", "webp", "txt", "csv", "log", "md", "json", "docx", "xlsx", "odt", "ods", "zip"], accept_multiple_files=True, max_upload_size=20, key=f"ticket_files_upload_{ticket['id']}")
-                        upload_files_now = st.button("Salvar anexos selecionados", key=f"ticket_files_save_{ticket['id']}", disabled=not bool(picked_ticket_files))
-                        if upload_files_now:
-                          if not ui_record_lock_owned("ticket", ticket["id"], renew=False) or not can_manage_tickets():
-                              st.error("O bloqueio ou a permissão para editar o chamado expirou.")
-                          elif len(picked_ticket_files) > 10:
-                              st.error("Envie no máximo 10 arquivos por vez.")
-                          elif sum(int(getattr(uploaded_file, "size", 0) or 0) for uploaded_file in picked_ticket_files) > MAX_SUBMISSION_BYTES:
-                              st.error(f"O total de anexos por submissão não pode exceder {MAX_SUBMISSION_BYTES // (1024 * 1024)} MiB.")
-                          else:
-                              try:
-                                  upload_infos = validate_uploads((uploaded_file.name, uploaded_file.getvalue()) for uploaded_file in picked_ticket_files)
-                              except ValueError as exc:
-                                  st.error(f"Nenhum anexo foi salvo: {exc}")
-                              else:
-                                  saved_count = 0
-                                  for upload_info in upload_infos:
-                                      try:
-                                          with db() as conn:
-                                              fresh_ticket = conn.execute("SELECT client_id,is_archived,status FROM tickets WHERE id=%s", (ticket["id"],)).fetchone()
-                                              if not fresh_ticket or fresh_ticket["is_archived"]:
-                                                  raise ValueError("O chamado não existe ou está arquivado.")
-                                              if ticket_is_read_only(fresh_ticket["status"]):
-                                                  raise ValueError("Chamados resolvidos/fechados são somente leitura; reabra antes de anexar arquivos.")
-                                              if not is_client_allowed(conn, current_user(), fresh_ticket["client_id"]):
-                                                  raise PermissionError("Seu perfil não tem acesso ao cliente deste chamado.")
-                                              linked, attachment_id = persist_attachment(conn, int(ticket["id"]), upload_info, current_user()["username"])
-                                              if linked:
-                                                  audit_event("ADD_TICKET_ATTACHMENT", "ticket", ticket["id"], {"attachment_id": attachment_id, "sha256": upload_info["sha256"], "size": upload_info["size"], "is_image": upload_info["is_image"]}, connection=conn)
-                                          if linked:
-                                              saved_count += 1
-                                          else:
-                                              st.info(f"{upload_info['filename']}: conteúdo já anexado neste chamado.")
-                                      except (ValueError, PermissionError) as exc:
-                                          st.error(f"{upload_info['filename']}: {exc}")
-                                      except Exception as exc:
-                                          st.error(f"{upload_info['filename']}: falha ao salvar ({type(exc).__name__}).")
-                                  if saved_count:
-                                      st.success(f"{saved_count} anexo(s) salvo(s) fora do banco.")
-                                      st.rerun(scope="fragment")
                 if ticket_is_editing and can_delete("tickets"):
                     archive_action_col, delete_request_col = st.columns(2)
                     if ticket["is_archived"]:
@@ -7266,7 +7633,6 @@ def _render_main_page_content():
                     elif delete_request_col.button("Excluir chamado…", key=f"request_delete_ticket_{ticket['id']}", disabled=not ticket_lock_owned):
                         st.session_state["pending_ticket_delete_id"] = ticket["id"]
                         st.rerun(scope="fragment")
-
     elif page == "Usuários":
         if not is_admin():
             st.error("Acesso restrito a administradores.")
@@ -8249,8 +8615,8 @@ def _render_main_page_content():
                 work_total = total_activity_minutes(report_work_rows)
                 st.metric("Tempo de atendimento no período", format_duration(work_total), help="Soma das durações das atividades do chamado e das atividades de máquina associadas.")
                 if report_work_rows:
-                    st.dataframe([{"Chamado": row["ticket_id"], "Cliente": row["client_name"], "Assunto": row["subject"], "Tipo": row["activity_type"], "Data": display_date(row["activity_date"]), "Início": row["start_time"], "Fim": row["end_time"], "Duração": format_duration(total_activity_minutes([row])), "Forma": row["service_mode"] or "—", "Causa": row["cause"] or "—", "Resultado": row["result"] or "—", "Responsável": row["actor"] or "—"} for row in report_work_rows], width="stretch", hide_index=True)
-                    report_work_df = pd.DataFrame([{ "Chamado": row["ticket_id"], "Cliente": row["client_name"], "Assunto": row["subject"], "Tipo": row["activity_type"], "Data": row["activity_date"], "Início": row["start_time"], "Fim": row["end_time"], "Duração (min)": total_activity_minutes([row]), "Forma": row["service_mode"], "Causa": row["cause"], "Resultado": row["result"], "Responsável": row["actor"]} for row in report_work_rows])
+                    st.dataframe([{"Chamado": row["ticket_id"], "Cliente": row["client_name"], "Assunto": row["subject"], "Tipo": row["activity_type"], "Data": display_date(row["activity_date"]), "Início": row["start_time"] or "—", "Fim": row["end_time"] or "—", "Duração": format_duration(total_activity_minutes([row])), "Forma": row["service_mode"] or "—", "Causa": row["cause"] or "—", "Resultado": row["result"] or "—", "Responsável": row["actor"] or "—"} for row in report_work_rows], width="stretch", hide_index=True)
+                    report_work_df = pd.DataFrame([{ "Chamado": row["ticket_id"], "Cliente": row["client_name"], "Assunto": row["subject"], "Tipo": row["activity_type"], "Data": row["activity_date"], "Início": row["start_time"] or "—", "Fim": row["end_time"] or "—", "Duração (min)": total_activity_minutes([row]), "Forma": row["service_mode"], "Causa": row["cause"], "Resultado": row["result"], "Responsável": row["actor"]} for row in report_work_rows])
                     st.download_button("Baixar CSV de atividades", report_work_df.to_csv(index=False).encode("utf-8-sig"), file_name=f"relatorio-tempo-atendimento-{work_period_start.isoformat()}-{work_period_end.isoformat()}.csv", mime="text/csv", key="download_ticket_work_report")
                 else:
                     st.info("Não há atividades classificadas no período selecionado.")
@@ -8387,7 +8753,7 @@ def _render_main_page_content():
                         machine = machines_by_id.get(int(activity["machine_id"]))
                         if machine is None:
                             continue
-                        activity_rows.append([f"{machine['client_company'] or machine['client_name']}", f"{machine_number_label(machine['client_machine_number'])}", machine["name"], display_date(activity["activity_date"]), activity["start_time"], activity["end_time"], activity["description"]])
+                        activity_rows.append([f"{machine['client_company'] or machine['client_name']}", f"{machine_number_label(machine['client_machine_number'])}", machine["name"], display_date(activity["activity_date"]), activity["start_time"] or "—", activity["end_time"] or "—", activity["description"]])
                     report_sections.append({"title": "Atividades das máquinas no período", "headers": ["Empresa", "ID", "Máquina", "Data", "Início", "Fim", "Descrição da Atividade"], "rows": activity_rows})
             elif report_category == "Contratos":
                 report_title = "Relatório de contratos"
@@ -8473,7 +8839,7 @@ def _render_main_page_content():
                         machine = machines_by_id.get(int(activity["machine_id"]))
                         if machine is None:
                             continue
-                        activity_rows.append([f"{machine_number_label(machine['client_machine_number'])}", machine["name"], display_date(activity["activity_date"]), activity["start_time"], activity["end_time"], activity["description"]])
+                        activity_rows.append([f"{machine_number_label(machine['client_machine_number'])}", machine["name"], display_date(activity["activity_date"]), activity["start_time"] or "—", activity["end_time"] or "—", activity["description"]])
                     section_title = "Atividades do cliente no período" if individual_type == "Somente atividades" else "Atividades das máquinas no período"
                     report_sections.append({"title": section_title, "headers": ["ID", "Máquina", "Data", "Início", "Fim", "Descrição da Atividade"], "rows": activity_rows})
                 report_signature = json.dumps([report_scope, client_for_report["id"], individual_type, selected_machine_ids, include_activities, include_machine_accesses, activity_date_from, activity_date_to, include_activities and activities_newest_first], ensure_ascii=False)
@@ -8904,7 +9270,7 @@ def _render_main_page_content():
                 selected_activities = get_machine_activities_bulk([selected_machine]).get(selected_machine["id"], [])
                 st.markdown(f"**Atividades registradas ({len(selected_activities)})**")
                 if selected_activities:
-                    st.dataframe([{"Data": display_date(row["activity_date"]), "Início": row["start_time"], "Fim": row["end_time"], "Descrição": row["description"]} for row in selected_activities], width="stretch", hide_index=True)
+                    st.dataframe([{"Data": display_date(row["activity_date"]), "Início": row["start_time"] or "—", "Fim": row["end_time"] or "—", "Descrição": row["description"]} for row in selected_activities], width="stretch", hide_index=True)
                 else:
                     st.caption("Nenhuma atividade cadastrada.")
         else:
@@ -9428,16 +9794,19 @@ def _render_main_page_content():
                 with st.form(f"new_machine_activity_{machine['id']}", clear_on_submit=True):
                     activity_date = st.date_input("Data", value=date.today(), key=f"activity_date_{machine['id']}")
                     c1, c2 = st.columns(2)
-                    activity_start = c1.time_input("Hora de início", value=dt_time(9, 0), key=f"activity_start_{machine['id']}")
-                    activity_end = c2.time_input("Hora de fim", value=dt_time(10, 0), key=f"activity_end_{machine['id']}")
+                    activity_start = c1.time_input("Hora de início (opcional)", value=None, key=f"activity_start_{machine['id']}")
+                    activity_end = c2.time_input("Hora de fim (opcional)", value=None, key=f"activity_end_{machine['id']}")
                     activity_description = st.text_area("Descrição das atividades (até 5.000 caracteres)", max_chars=MAX_ACTIVITY_DESCRIPTION, height=100, key=f"activity_description_{machine['id']}")
                     add_activity = st.form_submit_button("Adicionar atividade", disabled=not machine_lock_owned)
                     if add_activity and ui_record_lock_owned("machine", machine["id"], renew=False):
-                        start_text, end_text = activity_start.strftime("%H:%M"), activity_end.strftime("%H:%M")
+                        start_text = activity_start.strftime("%H:%M") if activity_start else ""
+                        end_text = activity_end.strftime("%H:%M") if activity_end else ""
                         description = activity_description.strip()
                         if not description:
                             st.error("Informe a descrição da atividade.")
-                        elif end_text <= start_text:
+                        elif bool(start_text) != bool(end_text):
+                            st.error("Informe as duas horas ou deixe as duas em branco (atividade sem tempo informado).")
+                        elif end_text and end_text <= start_text:
                             st.error("A hora de fim deve ser posterior à hora de início no mesmo dia.")
                         elif len(description) > MAX_ACTIVITY_DESCRIPTION:
                             st.error(f"A descrição pode ter até {MAX_ACTIVITY_DESCRIPTION} caracteres.")
@@ -9453,7 +9822,7 @@ def _render_main_page_content():
                 activities = get_machine_activities(machine["id"])
                 for activity in activities:
                     with st.container(border=True):
-                        st.markdown(f"**{display_date(activity['activity_date'])} · {activity['start_time']}–{activity['end_time']}**")
+                        st.markdown(f"**{display_date(activity['activity_date'])} · {html_lib.escape(activity_time_label(activity))}**")
                         st.write(activity["description"])
                         edit_activity_id = st.session_state.get("active_machine_activity_edit_id")
                         if is_admin() and edit_activity_id == activity["id"]:
@@ -9463,7 +9832,7 @@ def _render_main_page_content():
                                     initial_activity_start = datetime.strptime(activity["start_time"], "%H:%M").time()
                                     initial_activity_end = datetime.strptime(activity["end_time"], "%H:%M").time()
                                 except ValueError:
-                                    initial_activity_date, initial_activity_start, initial_activity_end = date.today(), dt_time(9, 0), dt_time(10, 0)
+                                    initial_activity_date, initial_activity_start, initial_activity_end = date.today(), None, None
                                 updated_activity_date = st.date_input("Data da atividade", value=initial_activity_date, key=f"edit_activity_date_{activity['id']}")
                                 c1, c2 = st.columns(2)
                                 updated_activity_start = c1.time_input("Hora de início", value=initial_activity_start, key=f"edit_activity_start_{activity['id']}")

@@ -579,6 +579,12 @@ def _message_body(message) -> str:
         text = re.sub(r"(?s)<[^>]*>", " ", text)
         text = html.unescape(text)
     text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", text)
+    # Imagens embutidas chegam como referências técnicas [cid:...]; o operador
+    # só precisa saber que havia uma imagem anexada na mensagem.
+    # Preserva alinhamento de blocos de texto (logs); normaliza só a linha marcada.
+    text = re.sub(r"\[cid:[^\]]*\]", " [imagem inline] ", text, flags=re.IGNORECASE)
+    if "[imagem inline]" in text:
+        text = "\n".join(re.sub(r"[ \t]{2,}", " ", line) if "[imagem inline]" in line else line for line in text.split("\n"))
     return re.sub(r"\n{3,}", "\n\n", text).strip()[:MAX_BODY_CHARS]
 
 

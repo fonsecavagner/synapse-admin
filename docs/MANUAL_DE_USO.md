@@ -75,25 +75,39 @@ A exclusão de máquina exige `can_delete_machines` para operador ou perfil admi
 
 ### Fila, filtros e novo chamado
 
-**Chamados** reúne chamados manuais e importados. A fila abre sempre na categoria **Em aberto**: Novo, Em triagem e Em andamento, sem Resolvido, Fechado, Cancelado ou arquivados. Operadores e visualizadores veem **Todos**, **Em aberto**, **Meus chamados**, **Na fila**, **Aguardando atendimento**, **Em andamento** e **Resolvidos**; as categorias **Fechados**, **Excluídos** e **Cancelados** aparecem somente para administradores. Para ver todo o histórico escolha **Todos**. **Aguardando atendimento** agrega Novo e Em triagem. Use **Buscar chamado**, **Categorias**, **Status**, **Prioridade** e **Responsável**. A busca considera título, descrição, cliente, empresa, máquina, solicitante e e-mail. A fila mostra 100 itens por página; **Excluídos** mostra registros arquivados, não uma fila ativa.
+**Chamados** reúne chamados manuais e importados. No topo há duas visões: **Dashboard** (estatísticas) e **Lista de chamados**. A lista abre sempre na categoria **Em aberto**: Novo, Em triagem e Em andamento. Operadores e visualizadores veem **Todos**, **Em aberto**, **Meus chamados**, **Na fila**, **Aguardando atendimento**, **Em andamento** e **Resolvidos**; **Fechados**, **Excluídos** e **Cancelados** aparecem somente para administradores. Para ver todo o histórico escolha **Todos**. **Aguardando atendimento** agrega Novo e Em triagem.
 
-Estados: **Novo**, **Em triagem**, **Em andamento**, **Resolvido**, **Fechado** e **Cancelado** (chamados antigos com o estado retirado *Aguardando cliente* continuam visíveis até a troca de estado). Prioridades: Baixa, Normal, Alta e Urgente. Novo chamado pede cliente, máquina opcional, nome/e-mail do solicitante, título, descrição, prioridade, responsável e campos personalizados. Máquinas e responsáveis são filtrados pelo acesso e elegibilidade.
+Abaixo das categorias ficam quatro filtros: **Cliente**, **Buscar chamado**, **Prioridade** e **Responsável**. A busca considera título, cliente, máquina e solicitante. O **filtro Cliente** fica salvo por usuário: ao reabrir a tela, a última escolha volta selecionada; escolha **Todos os clientes** explicitamente quando quiser a fila completa. O filtro Situação também é lembrado enquanto você atende um chamado. A fila mostra 100 itens por página e a paginação só aparece quando há mais de uma página.
+
+**Clique em qualquer linha da tabela para abrir o chamado** em tela própria, com o botão **← Voltar à lista** no topo. Estados: **Novo**, **Em triagem**, **Em andamento**, **Resolvido**, **Fechado** e **Cancelado**. Prioridades: Baixa, Normal, Alta e Urgente. Novo chamado pede cliente, máquina opcional, nome/e-mail do solicitante, título, descrição, prioridade, responsável e campos personalizados. Máquinas e responsáveis são filtrados pelo acesso e elegibilidade.
 
 ### Atendimento, triagem e mesclagem
 
-No detalhe, altere os campos permitidos e salve; o histórico conserva os eventos. **Triagem: associar cliente e máquina** corrige a associação para um cliente autorizado. Não escolha cliente apenas por semelhança de nome. **Mesclar** aponta a origem ao chamado de destino; acompanhe posteriormente o atendimento de destino.
+No detalhe, a coluna esquerda traz o e-mail de abertura (corpo em texto legível, sem códigos HTML), a **Classificação** em uma única linha com o botão **Classificar/Alterar**, a área **Interação com o chamado** e a linha do tempo. A coluna direita traz o **Resumo do chamado**: Status, Prioridade, Responsável e **Salvar situação**, SLA, cliente, máquina e solicitante. O motivo do estado (ex.: vencido ou crítico) aparece logo abaixo do resumo. Mudar status, prioridade ou responsável é registrado no histórico e não envia e-mail ao cliente. **Triagem: associar cliente e máquina** corrige a associação para um cliente autorizado. Não escolha cliente apenas por semelhança de nome. **Mesclar chamado duplicado** aponta a origem ao chamado de destino.
 
-**Registrar atividade** vincula uma atividade da máquina ao chamado. Além da edição de chamados, exige `can_log_ticket_activity` para operador. A descrição da atividade, duração, forma de atendimento, causa e resultado alimentam a linha do tempo e os relatórios.
+**Classificação em diálogo:** ao clicar em **Classificar**, abre um diálogo com os campos em duas colunas. Campos derivados aparecem logo abaixo do campo pai e os campos sem dependência ficam agrupados em **Campos sem dependência**. Os botões **Salvar classificação**, **Limpar classificação** e **Cancelar** ficam na mesma linha; **Cancelar** descarta as mudanças, restaura os valores salvos e mostra o aviso "Alteração da classificação descartada".
 
-Comentários internos não são enviados ao solicitante. Uma resposta externa é uma ação explícita de envio; abrir, editar ou comentar não publica uma resposta. Avisos automáticos ao cliente seguem os canais preferidos e os eventos configurados.
+### Interação: responder, nota e atividade
+
+A interação usa três abas coloridas, cada uma com o seu próprio botão:
+
+- **✉ Responder ao cliente** (azul): envia e-mail ao solicitante. O destinatário aparece visível ("Para: Nome email"). A aba fica indisponível com aviso quando o solicitante não tem e-mail válido ou não há conta SMTP configurada em **Envios por e-mail**.
+- **🔒 Nota interna** (âmbar): **Salvar nota (não envia ao cliente)**. A equipe recebe um aviso interno pelo Telegram, quando configurado.
+- **⏱ Atividade** (verde): **Registrar atividade** com tempo, forma de atendimento, causa e resultado. A atividade não altera o status do chamado. Além da edição de chamados, exige `can_log_ticket_activity` para operador.
+
+**Bloqueio de edição:** ao clicar em **Responder ao cliente** você assume o bloqueio do chamado para a sua sessão, até clicar em **Concluir edição** ou ficar 15 minutos sem atividade. O mesmo usuário que recarregar a página ou reabrir a aba retoma o bloqueio.
+
+**Tempo da atividade:** os campos Início e Fim começam **vazios** (nada é registrado por engano). Use o **cronômetro** (iniciar/pausar) ou preencha manualmente. O tempo total do chamado é exibido no resumo.
+
+**Notificar o cliente sobre esta atividade** é uma única caixa, **desmarcada por padrão**; só ao marcá-la o cliente recebe um e-mail com a descrição da atividade.
 
 ### Anexos, histórico e respostas
 
-**Anexar arquivos ao chamado** armazena arquivos fora do banco de dados. Os limites da aplicação são **20 MiB por arquivo**, **50 MiB por lote** e **10 arquivos**. Abra/baixe os anexos autorizados pelo diálogo. Não inclua segredos desnecessários.
+Anexos podem ser adicionados à resposta (vão ao cliente) ou à nota (internos). Cada anexo tem o rótulo **Vai ao cliente** ou **Interno** e o destino é validado no servidor. Os limites da aplicação são **20 MiB por arquivo**, **50 MiB por lote** e **10 arquivos**. A área de upload fala em português (**Escolher arquivos**, **Arraste o arquivo aqui ou use o botão ao lado**). Abra/baixe os anexos autorizados pelo diálogo. Não inclua segredos desnecessários.
 
-A **linha do tempo** reúne criação, mudanças de estado, atribuições, atividades, anexos e marcos do atendimento. Filtre por tipo de evento e consulte duração do trabalho. Chamados Resolvidos/Fechados são somente leitura: reabra antes de editar.
+A **linha do tempo** reúne criação, mudanças de estado, atribuições, atividades, anexos e marcos do atendimento. Cada item recebe uma etiqueta: **Enviado ao cliente** (e-mails e avisos que saíram), **Recebido** (e-mails e respostas do solicitante), **🔒 Interno** (notas e atividades sem envio) e **Sistema** (status, prioridade, responsável, classificação). Use os botões **Mostrar** para filtrar. Códigos `[cid:…]` de imagens embutidas são ocultados e a assinatura do e-mail fica recolhida. Chamados Resolvidos/Fechados são somente leitura: reabra antes de editar.
 
-Em **Campos e respostas dos Chamados**, o admin cadastra textos reutilizáveis, modelos ativos/inativos e **Padrões de sugestão manual** por status, forma de atendimento e causa. No atendimento, a resposta preenche o editor como sugestão; revise antes de enviar. Ela não envia uma mensagem sozinha.
+Em **Campos e respostas dos Chamados**, o admin cadastra textos reutilizáveis, modelos ativos/inativos e **Padrões de sugestão manual** por status, forma de atendimento e causa. No atendimento, o editor mostra **Conta de envio**, **Assinatura**, **Modelo de resposta** e **Carregar modelo** (que preenche a mensagem como sugestão); revise antes de enviar. Modelos e respostas não enviam uma mensagem sozinhos.
 
 ### SLA, arquivamento e reabertura
 
