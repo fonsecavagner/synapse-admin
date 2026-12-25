@@ -114,7 +114,7 @@ from reportlab.lib.pagesizes import A4, landscape
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
 from reportlab.graphics.shapes import Drawing, Line, Rect, String
-from reportlab.platypus import Image as ReportImage, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+from reportlab.platypus import Flowable, Image as ReportImage, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
 BASE_DIR = Path(__file__).resolve().parent
 load_dotenv(dotenv_path=BASE_DIR / ".env", override=False)
@@ -384,6 +384,151 @@ def build_horizontal_bar_chart(entries: list[tuple[str, int]]):
     return drawing
 
 
+class PagedTable(Flowable):
+    """Tabela longa de PDF montada página a página, com o cabeçalho repetido.
+
+    O ``Table.split`` do reportlab deixa de dividir a tabela depois de um split feito com
+    pouco espaço no fim da página (LayoutError "too large on page N" em relatórios com
+    milhares de linhas) e remede a tabela inteira a cada página. Aqui a altura de cada
+    linha é medida uma vez e cada página leva só as linhas que cabem nela.
+    """
+
+    def __init__(self, header, rows, col_widths, style, heights=None, header_height=None, offset=0, full_height=0.0):
+        super().__init__()
+        self.full_height = float(full_height)
+        self.header = list(header)
+        self.rows = list(rows)
+        self.col_widths = list(col_widths)
+        self.style = style
+        self._heights = heights
+        self._header_height = header_height
+        self._offset = int(offset)
+        self._used = 0
+        self._table = None
+        self._prepared = False
+        self._prefix = None
+
+    def _make(self, rows):
+        table = Table([self.header] + list(rows), colWidths=self.col_widths, repeatRows=1 if self.header else 0, hAlign="LEFT")
+        table.setStyle(self.style)
+        return table
+
+    def _measure_once(self, avail_width):
+        if self._heights is not None:
+            return
+        self._header_height = self._make([]).wrap(avail_width, 1e6)[1] if self.header else 0.0
+        self._heights = [self._make([row]).wrap(avail_width, 1e6)[1] for row in self.rows]
+
+    def _sums(self):
+        if self._prefix is None:
+            prefix = [0.0]
+            for height in self._heights:
+                prefix.append(prefix[-1] + height)
+            self._prefix = prefix
+        return self._prefix
+
+    def _is_last(self):
+        return self._offset + self._used >= len(self.rows)
+
+    def _fit(self, avail_width, avail_height):
+        prefix = self._sums()
+        header = self._header_height or 0.0
+        base = prefix[self._offset]
+        limit = avail_height - 2
+        count = 0
+        while self._offset + count < len(self.rows) and header + prefix[self._offset + count + 1] - base <= limit:
+            count += 1
+        count = max(1, count)
+        while True:  # a tabela real pode ficar alguns pontos acima da soma das linhas
+            table = self._make(self.rows[self._offset: self._offset + count])
+            width, height = table.wrap(avail_width, avail_height)
+            if height <= limit or count <= 1:
+                break
+            count -= 1
+        self._used = count
+        self._table = table
+        self._width, self._page_height = width, height
+
+    def _total(self):
+        prefix = self._sums()
+        return (self._header_height or 0.0) + prefix[-1] - prefix[self._offset]
+
+    def wrap(self, avail_width, avail_height):
+        self._measure_once(avail_width)
+        if self._prepared:  # página já montada no split: o frame desenha só ela
+            self._prepared = False
+            self._height = self._page_height
+            return self._width, self._height
+        self._fit(avail_width, avail_height)
+        self._height = self._page_height if self._is_last() else self._total()
+        return self._width, self._height
+
+    def split(self, avail_width, avail_height):
+        if self._table is None or self._page_height > avail_height - 1:
+            self._fit(avail_width, avail_height)
+        if self._used <= 1 and self._page_height > avail_height - 1:
+            return []  # nem a primeira linha cabe: o template muda de página
+        if self._is_last():
+            return [self]
+        if (not self._is_last() and avail_height < self.full_height * 0.35
+                and self._page_height < self.full_height * 0.45 and self._next_row_fits_page()):
+            return []  # sobra só um cantinho da página: começa na próxima
+        self._prepared = True
+        return [self, PagedTable(self.header, self.rows, self.col_widths, self.style, self._heights, self._header_height, self._offset + self._used, self.full_height)]
+
+    def _next_row_fits_page(self):
+        nxt = self._offset + self._used
+        if nxt >= len(self.rows):
+            return False
+        return (self._header_height or 0.0) + self._heights[nxt] <= self.full_height
+
+    def draw(self):
+        self._table.drawOn(self.canv, 0, 0)
+
+    def getSpaceBefore(self):
+        return 0
+
+    def getSpaceAfter(self):
+        return 0
+
+
+class CachedParagraph(Paragraph):
+    """Paragraph que reaproveita a quebra de linhas quando medido de novo com a mesma largura.
+
+    Em relatórios de milhares de linhas o reportlab mede a tabela restante em cada página;
+    sem cache isso leva minutos. O cache é descartado se o parágrafo for dividido.
+    """
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._wrap_key = None
+        self._wrap_size = (0, 0)
+
+    def wrap(self, availWidth, availHeight):
+        if self._wrap_key == availWidth:
+            return self._wrap_size
+        size = super().wrap(availWidth, availHeight)
+        self._wrap_key, self._wrap_size = availWidth, size
+        return size
+
+    def split(self, *args, **kwargs):
+        self._wrap_key = None
+        return super().split(*args, **kwargs)
+
+
+def pdf_cell_limits(widths, page_height, font_size=7, leading=9, vertical_margin=26, reserve=60):
+    """Caracteres por célula que cabem na página: nenhuma linha pode ficar maior que o espaço útil."""
+    usable_lines = max(3, int((page_height - vertical_margin * mm - reserve) * 0.9 / leading))
+    return [max(40, int(max(1.0, width) / (font_size * 0.55)) * usable_lines) for width in widths]
+
+
+def _pdf_clip(value, limit):
+    text = "" if value is None else str(value)
+    if len(text) <= limit:
+        return _report_escape(text)
+    return _report_escape(text[:limit]) + f" … (+{len(text) - limit} caracteres)"
+
+
 def build_report_artifacts(title: str, summary: list[str], sections: list[dict], company_name: str = "", logo_bytes: bytes | None = None):
     """Return PDF bytes generated from report sections, optional charts and branding."""
     output = BytesIO()
@@ -415,20 +560,22 @@ def build_report_artifacts(title: str, summary: list[str], sections: list[dict],
         if section.get("description"):
             story.append(Paragraph(_report_escape(section["description"]), summary_style))
         if headers:
-            data = [[Paragraph(_report_escape(head), header_style) for head in headers]]
+            col_widths = report_column_widths(headers, rows, page_size[0] - 24 * mm)
+            cell_limits = pdf_cell_limits(col_widths, page_size[1])
+            data = [[CachedParagraph(_report_escape(head), header_style) for head in headers]]
             shown_rows = rows or [["Nenhum registro."] + [""] * (len(headers) - 1)]
             for row in shown_rows:
                 normalized = list(row) + [""] * max(0, len(headers) - len(row))
-                data.append([Paragraph(_report_escape(value), cell_style) for value in normalized[:len(headers)]])
-            table = Table(data, colWidths=report_column_widths(headers, shown_rows, page_size[0] - 24 * mm), repeatRows=1, hAlign="LEFT")
-            table.setStyle(TableStyle([
+                data.append([CachedParagraph(_pdf_clip(value, cell_limits[index]), cell_style) for index, value in enumerate(normalized[:len(headers)])])
+            table_style = TableStyle([
                 ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#245579")),
                 ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#9aa7b2")),
                 ("VALIGN", (0, 0), (-1, -1), "TOP"),
                 ("LEFTPADDING", (0, 0), (-1, -1), 4), ("RIGHTPADDING", (0, 0), (-1, -1), 4),
                 ("TOPPADDING", (0, 0), (-1, -1), 4), ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
                 ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#f3f6f8")]),
-            ]))
+            ])
+            table = PagedTable(data[0], data[1:], col_widths, table_style, full_height=page_size[1] - 26 * mm - 12)
             story.extend([table, Spacer(1, 3 * mm)])
         elif not section.get("description"):
             story.append(Paragraph("Nenhum dado cadastrado.", summary_style))
