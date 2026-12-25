@@ -24,6 +24,18 @@ Os novos comandos são selecionados por IDs internos de uma allowlist fechada. N
 
 Os antigos checks declarativos DNS/TCP/TLS/HTTP/SSH foram removidos do servidor e do agente. As verificações por API REST continuam disponíveis em **Monitoramento → Agentes, Chaves e SNMP**; elas consultam apenas endpoints e itens configurados pelo administrador. Os checks locais de virtualização e containers descritos acima permanecem independentes dessa funcionalidade aposentada.
 
+## Checagens nativas em Go (Windows, agente 1.6.3 a 1.6.5)
+
+Além dos scripts embarcados, o agente executa cinco checagens nativas em Go (`NTP / Clock Sync`, `Docker Containers`, `OS Updates & Reboot`, `Security Logs` e `Filesystem Inodes & Mounts`). No Windows, elas foram revisadas nas versões 1.6.3 a 1.6.5:
+
+| Check | Comportamento atual |
+| --- | --- |
+| **Synapse: OS Updates & Reboot** | Consulta a Windows Update Agent (WUA, COM `Microsoft.Update.Session`) para atualizações de software pendentes e ocultas, e marca reboot pendente pelos registros `WindowsUpdate\Auto Update\RebootRequired` e `Component Based Servicing\RebootPending`. Métricas: `updates_pending` (Warn 5), `security_updates_pending` (Warn 1, Crit 5) e `reboot_required` (Warn 1). A direção de cada limiar vai no performance data (`~` antes do número = mínimo), então limiares configurados na web nunca invertem o alerta (ver **6.4 Limiares por item** em [INSTALACAO_AGENTES.md](INSTALACAO_AGENTES.md)). Máquina sem pendências fica **OK**. |
+| **Synapse: Security Logs** | Conta, na última hora, logons falhos (4625 e 4771), contas bloqueadas (4740), limpeza do log de segurança (1102) e alertas do Defender (1116/1117). Desde a 1.6.5, "nenhum evento no período" conta como **0** (antes virava UNKNOWN); o canal do Defender inexistente aparece como "Defender: log ausente" (comum com outro antivírus) e um erro real de permissão mostra o motivo ("sem permissão para ler o Event Log Security…"). Timeout de 15 s. Rode o serviço como SYSTEM para ler o log Security. |
+| **Synapse: Windows Antivirus** | Desde a 1.6.4 detecta Microsoft Defender, **Sophos, Bitdefender, Kaspersky, ESET, CrowdStrike (Falcon) e SentinelOne** pelo Security Center (`root/SecurityCenter2`), registro de programas instalados, serviços e processos. Métricas: `av_active_products` (mínimo, CRIT em 0), `av_enabled` (proteção em tempo real, CRIT em 0) e `sig_age_days` (Warn 7 / CRIT 14 dias). O Defender desligado porque outro produto assumiu não é falha; sem nenhum produto ativo o item fica **CRIT**. Tabela de fontes por produto em [INSTALACAO_AGENTES.md](INSTALACAO_AGENTES.md), seção **Check Synapse: Windows Antivirus**. |
+
+Todas as coletas PowerShell do Windows usam saída **UTF-8** desde a 1.6.3 (nomes de serviços, discos e fabricantes com acentos corretos). Os checks nativos são só leitura, usam timeout próprio e retornam `UNKNOWN` com o motivo quando o recurso não está acessível, nunca zero.
+
 ## Testes e validação
 
 Cobertura automatizada adicionada no agente:
