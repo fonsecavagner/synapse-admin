@@ -93,3 +93,39 @@ def test_nested_keyed_tabs_render_only_selected_tab(tmp_path):
     seeded.run()
     assert not seeded.exception
     assert [m.value for m in seeded.markdown] == ["RUN:Dispositivos SNMP"]
+
+
+def test_reissue_token_instructions_show_next_to_button():
+    src = (ROOT / "monitoring_ui.py").read_text(encoding="utf-8")
+    btn = src.index('key=f"btn_reissue_{mid}"')
+    store = src.index("st.session_state[MON_REISSUE_RESULT_KEY] = {", btn)
+    render = src.index("_render_enrollment_token_block(st, reissue_result, api_base_hint)", store)
+    hide = src.index('key=f"btn_hide_reissue_token_{mid}"', render)
+    assert btn < store < render < hide
+    # O token de reinstalação não passa mais pelo bloco do topo (que some da tela após o rerun).
+    assert 'st.session_state["mon_fresh_enrollment_token"] = {**reissued' not in src
+    helper = src[src.index("def _render_enrollment_token_block("):src.index("def _migrate_monitoring_tab_state(")]
+    for expected in ("install_instructions", "install-service", "--ca-cert", "Windows (PowerShell como Administrador)"):
+        assert expected in helper
+
+
+def test_enrollment_token_block_runtime(tmp_path):
+    from streamlit.testing.v1 import AppTest
+
+    script = tmp_path / "tok.py"
+    script.write_text(
+        "import sys\n"
+        f"sys.path.insert(0, {str(ROOT)!r})\n"
+        "import streamlit as st\n"
+        "import monitoring_ui as mui\n"
+        "tok = {'machine_label': 'ACME · Desk01', 'key_generation': 4, 'enrollment_expires_at': '2026-12-25T00:00:00Z',\n"
+        "       'enrollment_token': 'TOKEN-ABC', 'interval_seconds': 120}\n"
+        "mui._render_enrollment_token_block(st, tok, 'https://srv:8766')\n",
+        encoding="utf-8",
+    )
+    at = AppTest.from_file(str(script), default_timeout=60).run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert [c.value for c in at.code][0] == "TOKEN-ABC"
+    assert "--token TOKEN-ABC --interval 120" in at.code[1].value
+    assert "synapse-agent.exe enroll" in at.code[1].value
+    assert at.success[0].value.startswith("Token único de pareamento gerado para **ACME · Desk01**")

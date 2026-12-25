@@ -79,3 +79,7 @@ As oito abas viraram cinco:
 - Mensagens que citavam a antiga aba passam a indicar **Monitoração › Administração › 'Agentes, chaves e SNMP'**.
 
 Testes: `tests/test_monitoring_tabs_reorganization.py` (migração de rótulos, permissões, atalho e execução real de subabas lazy com AppTest), `tests/test_dashboard_fullscreen_rendering.py::test_tabs_reorganized_package_c` e `tests/test_no_duplicated_widget_blocks.py` (regressão do erro `StreamlitDuplicateElementKey` causado por bloco duplicado).
+
+## 9. Instruções do token ao revogar e refazer negociação (1.6.12)
+
+Ao clicar em **Revogar e refazer negociação (reinstalação)** no painel do agente, o token único e os comandos de primeira conexão (Linux/macOS e Windows, com `--ca-cert` para certificado autoassinado) agora aparecem **logo abaixo dos botões do agente**, onde foi clicado, e permanecem na tela até **Ocultar instruções do token**. O resultado fica na sessão (`mon_reissue_result`) apenas até ser ocultado. A criação de token em **Parear agente** continua usando o mesmo bloco de instruções (função `_render_enrollment_token_block`).

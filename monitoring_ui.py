@@ -1594,6 +1594,8 @@ MON_ADMIN_TABS_KEY = "mon_admin_tabs"
 MON_ADMIN_TAB_AGENTS = "Agentes, chaves e SNMP"
 MON_ADMIN_TAB_DOWNLOADS = "Downloads do agente"
 MON_MAIN_TABS_KEY = "monitoring_main_tabs"
+# Resultado da última "Revogar e refazer negociação": exibido no editor do agente até ser ocultado.
+MON_REISSUE_RESULT_KEY = "mon_reissue_result"
 # Rótulos da organização anterior (1.6.10 e versões anteriores).
 _LEGACY_MAIN_TAB_MAP = {
     "Visão Geral de Clientes": MON_MAIN_TAB_OVERVIEW,
@@ -1605,6 +1607,32 @@ _LEGACY_MAIN_TAB_MAP = {
     "Agentes": MON_MAIN_TAB_ADMIN,
     "Relatórios de Monitoração": MON_MAIN_TAB_REPORTS,
 }
+
+
+def _render_enrollment_token_block(st: Any, fresh_token: dict, api_base_hint: str) -> None:
+    """Token único de pareamento e comandos de primeira conexão (Linux/macOS e Windows)."""
+    int_hint = int(fresh_token.get("interval_seconds") or DEFAULT_INTERVAL_SECONDS)
+    binary_hint = "synapse-agent"
+    st.success(
+        f"Token único de pareamento gerado para **{fresh_token['machine_label']}** "
+        f"(geração #{fresh_token['key_generation']}, agente de monitoração). "
+        f"Válido até `{fresh_token['enrollment_expires_at']}`. Copie agora — ele não será exibido novamente."
+    )
+    st.code(fresh_token["enrollment_token"], language="text")
+    st.markdown("**Comandos de primeira conexão (intervalo escolhe entre 60, 120, 180 ou 300 segundos):**")
+    install_instructions = (
+        "# Linux / macOS\n"
+        f"sudo {binary_hint} enroll --server {api_base_hint} --token {fresh_token['enrollment_token']} --interval {int_hint}\n"
+        f"sudo {binary_hint} install-service\n"
+        + "\n"
+        + f"# Windows (PowerShell como Administrador)\n"
+        + f"{binary_hint}.exe enroll --server {api_base_hint} --token {fresh_token['enrollment_token']} --interval {int_hint}\n"
+        + f"{binary_hint}.exe install-service"
+    )
+    st.code(install_instructions, language="bash")
+    st.info(
+        "Se o servidor usa certificado autoassinado ou uma CA privada, copie o certificado público confiável para a máquina do agente e acrescente `--ca-cert /caminho/synapse-server-ca.crt` ao comando `enroll` (no Windows, informe o caminho do arquivo PEM). Não use opções para ignorar a verificação TLS."
+    )
 
 
 def _migrate_monitoring_tab_state(st: Any, available_tabs: Sequence[str], admin_tabs: Sequence[str]) -> None:
@@ -5071,28 +5099,7 @@ def render_monitoring_page(
 
             fresh_token = st.session_state.pop("mon_fresh_enrollment_token", None)
             if fresh_token:
-                int_hint = int(fresh_token.get("interval_seconds") or DEFAULT_INTERVAL_SECONDS)
-                binary_hint = "synapse-agent"
-                st.success(
-                    f"Token único de pareamento gerado para **{fresh_token['machine_label']}** "
-                    f"(geração #{fresh_token['key_generation']}, agente de monitoração). "
-                    f"Válido até `{fresh_token['enrollment_expires_at']}`. Copie agora — ele não será exibido novamente."
-                )
-                st.code(fresh_token["enrollment_token"], language="text")
-                st.markdown("**Comandos de primeira conexão (intervalo escolhe entre 60, 120, 180 ou 300 segundos):**")
-                install_instructions = (
-                    "# Linux / macOS\n"
-                    f"sudo {binary_hint} enroll --server {api_base_hint} --token {fresh_token['enrollment_token']} --interval {int_hint}\n"
-                    f"sudo {binary_hint} install-service\n"
-                    + "\n"
-                    + f"# Windows (PowerShell como Administrador)\n"
-                    + f"{binary_hint}.exe enroll --server {api_base_hint} --token {fresh_token['enrollment_token']} --interval {int_hint}\n"
-                    + f"{binary_hint}.exe install-service"
-                )
-                st.code(install_instructions, language="bash")
-                st.info(
-                    "Se o servidor usa certificado autoassinado ou uma CA privada, copie o certificado público confiável para a máquina do agente e acrescente `--ca-cert /caminho/synapse-server-ca.crt` ao comando `enroll` (no Windows, informe o caminho do arquivo PEM). Não use opções para ignorar a verificação TLS."
-                )
+                _render_enrollment_token_block(st, fresh_token, api_base_hint)
 
             with db_ctx() as conn:
                 all_pairing_candidates = list_machines_requiring_agent_pairing(
@@ -7386,8 +7393,21 @@ def render_monitoring_page(
                                 with db_ctx() as conn:
                                     reissued = reissue_agent_enrollment(conn, mid, actor_username=user["username"], reason=k_reason)
                                 audit_event("REISSUE_AGENT_ENROLLMENT", "machine", mid, {"agent_uuid": reissued["agent_uuid"], "key_generation": reissued["key_generation"], "reason": k_reason[:200]})
-                                st.session_state["mon_fresh_enrollment_token"] = {**reissued, "machine_label": f"{item['client_label']} · {item['machine_name']}", "interval_seconds": curr_int}
+                                st.session_state[MON_REISSUE_RESULT_KEY] = {
+                                    "machine_id": int(mid),
+                                    **reissued,
+                                    "machine_label": f"{item['client_label']} · {item['machine_name']}",
+                                    "interval_seconds": curr_int,
+                                }
                                 st.rerun()
+                            reissue_result = st.session_state.get(MON_REISSUE_RESULT_KEY)
+                            if reissue_result and int(reissue_result.get("machine_id") or 0) == int(mid):
+                                # Instruções exibidas junto do botão clicado e mantidas até "Ocultar instruções".
+                                st.caption("Reinstalação: use o comando abaixo na máquina. A chave anterior foi revogada.")
+                                _render_enrollment_token_block(st, reissue_result, api_base_hint)
+                                if st.button("Ocultar instruções do token", key=f"btn_hide_reissue_token_{mid}"):
+                                    st.session_state.pop(MON_REISSUE_RESULT_KEY, None)
+                                    st.rerun()
 
     if show_reports_tab and MON_MAIN_TAB_REPORTS in main_tabs:
         if _tab_is_open(main_tabs[MON_MAIN_TAB_REPORTS]):
