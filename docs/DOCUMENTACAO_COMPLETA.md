@@ -448,3 +448,11 @@ Em **Configurações → Email do sistema** havia duas seções de configuraçã
 - Todas as leituras para envio usam essas funções: `system_smtp_config`, `smtp_ready`, `ticket_reply_smtp_config`, notificações financeiras, `dispatch_internal_ticket_event`, aviso de atividade do cliente, propostas, `monitoring_notifications.load_smtp_config` e `ticket_worker` (que passou a carregar `smtp_accounts` no SELECT).
 - O teste de envio escolhe a conta (**Conta para enviar o teste**) e o **Destinatário do teste**; **Validar configuração** testa conexão e autenticação sem enviar.
 - Testes: `tests/test_smtp_accounts_selection.py` cobre normalização, escolha por usuário, contas desativadas e ausência de contas ativas.
+
+## Versão 1.6.28 · Motivo visível quando o aviso ao cliente por e-mail falha
+
+- **Aviso de atividade:** quando **Notificar o cliente** falha, a tela mostra *"A atividade foi registrada, mas o aviso ao cliente falhou: <motivo>"* em vez de uma mensagem genérica. O motivo (até 220 caracteres) vai também para a auditoria `CLIENT_TICKET_ACTIVITY_NOTIFICATION` (`error`).
+- **E-mail do solicitante aceito:** o endereço que abriu o chamado (`tickets.requester_email`) passa a valer como destinatário permitido, mesmo que ainda não esteja no cadastro do cliente.
+- **Sem conta ativa:** se não houver conta SMTP ativa para o usuário, a mensagem indica ativar a conta ou atribuí-la ao usuário ou a “Todos”.
+- **Erros SMTP específicos** (`finance_integrations.smtp_failure_detail`): destinatário recusado (código, sem mostrar o endereço), remetente recusado, mensagem recusada, conexão recusada; textos com quebras de linha removidas e senhas/tokens mascarados.
+- **Resposta ao cliente:** a aba **Responder ao cliente** mostra o motivo quando fica indisponível (IMAP desativado, conta SMTP diferente da conta IMAP dos chamados, conta desativada, sem conta ativa). A auditoria `TICKET_CUSTOMER_REPLY_FAILED` grava `error`.

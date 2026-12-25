@@ -232,6 +232,25 @@ def _fetch_oauth_access_token(config: dict[str, str], timeout: int = 20) -> str:
     return token
 
 
+def smtp_failure_detail(exc: BaseException, limit: int = 220) -> str:
+    """Short, single-line reason for an SMTP failure (no credentials, no passwords)."""
+    text = ""
+    if isinstance(exc, smtplib.SMTPRecipientsRefused):
+        codes = sorted({int(code) for code, _ in exc.recipients.values()}) if isinstance(getattr(exc, "recipients", None), dict) else []
+        text = "o servidor recusou o destinatário" + (f" (código {codes[0]})" if codes else "")
+    elif isinstance(exc, smtplib.SMTPSenderRefused):
+        text = f"o servidor recusou o remetente (código {exc.smtp_code})"
+    elif isinstance(exc, smtplib.SMTPDataError):
+        text = f"o servidor recusou a mensagem (código {exc.smtp_code})"
+    elif isinstance(exc, smtplib.SMTPConnectError):
+        text = f"o servidor recusou a conexão (código {exc.smtp_code})"
+    else:
+        text = str(exc or "")
+    text = re.sub(r"[\r\n\t]+", " ", text).strip()
+    text = re.sub(r"(?i)(pass(word)?|token|bearer)\s*[:=]\s*\S+", r"\1: ***", text)
+    return text[:limit] or "erro desconhecido"
+
+
 def validate_configured_email(config: dict[str, str], timeout: int = 20) -> None:
     """Connect and authenticate using SMTP settings without sending any message."""
     host = (config.get("smtp_host") or "").strip()
@@ -351,7 +370,7 @@ def send_configured_email(config: dict[str, str], recipient: str, subject: str, 
     except smtplib.SMTPAuthenticationError as exc:
         raise RuntimeError("O servidor SMTP recusou as credenciais configuradas.") from exc
     except (smtplib.SMTPException, OSError) as exc:
-        raise RuntimeError("Não foi possível enviar a mensagem pelo servidor SMTP.") from exc
+        raise RuntimeError("Não foi possível enviar a mensagem pelo servidor SMTP: " + smtp_failure_detail(exc)) from exc
     finally:
         try:
             client.quit()

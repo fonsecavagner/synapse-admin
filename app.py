@@ -30,7 +30,7 @@ from io import BytesIO
 from pathlib import Path
 from crm import CRM_ACTIVITY_TYPES, CRM_SOURCES, CRM_STAGE_PROBABILITY, CRM_STAGES, crm_user_can_edit, money_to_cents, parse_br_date, render_crm_page, validate_activity, validate_opportunity
 from smtp_settings import normalize_accounts_payload, pick_active_smtp_account
-from finance_integrations import SMTP_AUTH_DEFAULT, SMTP_AUTH_ORDER, parse_ofx, send_configured_email, smtp_auth_preset, smtp_auth_provider_from_config, validate_configured_email, validate_signature_image
+from finance_integrations import SMTP_AUTH_DEFAULT, SMTP_AUTH_ORDER, parse_ofx, send_configured_email, smtp_auth_preset, smtp_auth_provider_from_config, smtp_failure_detail, validate_configured_email, validate_signature_image
 from login_security import next_account_lockout_state
 from security_events import log_security_event, normalize_ip as _security_normalize_ip
 from proposals import proposals_user_can_view, render_proposals_page, render_public_acceptance_page
@@ -2160,27 +2160,31 @@ def attachment_is_previewable_image(mime_type, filename, content=None) -> bool:
 def notify_client_ticket_activity(ticket_id, *, email_address="", telegram_chat_id="", details=""):
     """Send an explicitly selected customer notice after confirmed machine work."""
     with db() as conn:
-        ticket = conn.execute("SELECT t.id,t.subject,t.status,t.client_id,c.ticket_telegram_chat_id FROM tickets t LEFT JOIN clients c ON c.id=t.client_id WHERE t.id=%s", (ticket_id,)).fetchone()
+        ticket = conn.execute("SELECT t.id,t.subject,t.status,t.client_id,t.requester_email,c.ticket_telegram_chat_id FROM tickets t LEFT JOIN clients c ON c.id=t.client_id WHERE t.id=%s", (ticket_id,)).fetchone()
     if not ticket:
-        return {"email_sent": False, "telegram_sent": False, "failed": 0}
+        return {"email_sent": False, "telegram_sent": False, "failed": 0, "error": "chamado não encontrado"}
     summary = str(details or "Atividade executada e registrada no chamado").strip()[:500]
     message = format_ticket_notification(ticket["id"], ticket["subject"], ticket["status"], "activity", summary)
-    outcome = {"email_sent": False, "telegram_sent": False, "failed": 0}
+    outcome = {"email_sent": False, "telegram_sent": False, "failed": 0, "error": ""}
     if email_address:
         try:
             if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", str(email_address).strip()):
                 raise ValueError("E-mail do cliente inválido.")
             with db() as conn:
                 allowed_addresses = {str(row[0] or "").strip().casefold() for row in conn.execute("SELECT email FROM clients WHERE id=%s UNION ALL SELECT email FROM client_emails WHERE client_id=%s", (ticket["client_id"], ticket["client_id"]))}
+            allowed_addresses.add(str(ticket["requester_email"] or "").strip().casefold())
             if str(email_address).strip().casefold() not in allowed_addresses:
                 raise ValueError("O e-mail selecionado não está cadastrado para este cliente.")
             smtp_config = system_smtp_config()
+            if not smtp_config:
+                raise RuntimeError("nenhuma conta SMTP ativa para este usuário (ative uma conta ou atribua-a ao usuário ou a “Todos” em Email do sistema)")
             if not smtp_config.get("enabled"):
                 raise RuntimeError("SMTP desabilitado")
             send_configured_email(smtp_config, email_address, f"Atualização do chamado #{ticket['id']}", message)
             outcome["email_sent"] = True
-        except Exception:
+        except Exception as exc:
             outcome["failed"] += 1
+            outcome["error"] = smtp_failure_detail(exc)
     if telegram_chat_id:
         try:
             telegram_config = next((config for config in load_ticket_telegram_configs() if config.get("enabled")), {})
@@ -2188,14 +2192,20 @@ def notify_client_ticket_activity(ticket_id, *, email_address="", telegram_chat_
                 raise RuntimeError("Telegram desabilitado")
             send_telegram_message(telegram_config.get("bot_token", ""), telegram_chat_id, message)
             outcome["telegram_sent"] = True
-        except Exception:
+        except Exception as exc:
             outcome["failed"] += 1
-    audit_event("CLIENT_TICKET_ACTIVITY_NOTIFICATION", "ticket", ticket_id, {"email_selected": bool(email_address), "email_sent": outcome["email_sent"], "telegram_selected": bool(telegram_chat_id), "telegram_sent": outcome["telegram_sent"], "failed_count": outcome["failed"]})
+            outcome["error"] = (outcome["error"] + "; " if outcome["error"] else "") + "Telegram: " + smtp_failure_detail(exc)
+    audit_event("CLIENT_TICKET_ACTIVITY_NOTIFICATION", "ticket", ticket_id, {"email_selected": bool(email_address), "email_sent": outcome["email_sent"], "telegram_selected": bool(telegram_chat_id), "telegram_sent": outcome["telegram_sent"], "failed_count": outcome["failed"], "error": outcome.get("error", "")[:220]})
     return outcome
 
 
 def ticket_reply_smtp_config(account_id=None):
     """Return SMTP settings only when enabled and the sender matches ticket IMAP identity."""
+    return _ticket_reply_smtp_lookup(account_id)[0]
+
+
+def _ticket_reply_smtp_lookup(account_id=None):
+    """(config or None, motivo curto) para a resposta ao cliente por e-mail."""
     mailbox = load_integration_setting("ticket_imap")
     user_id = str(current_user().get("username", ""))
     accounts = load_smtp_accounts()
@@ -2203,11 +2213,19 @@ def ticket_reply_smtp_config(account_id=None):
     smtp_config = next((item for item in available if str(item.get("id")) == str(account_id)), None) if account_id else (available[0] if len(available) == 1 else None)
     if smtp_config is None and not accounts:
         smtp_config = system_smtp_config()
+    if not smtp_config:
+        return None, "nenhuma conta SMTP ativa disponível para este usuário (ative uma conta em Email do sistema)"
     imap_identity = str(mailbox.get("username") or "").strip().casefold()
     smtp_sender = str(smtp_config.get("from_email") or smtp_config.get("smtp_username") or "").strip().casefold()
-    if not mailbox.get("enabled") or not smtp_config.get("enabled") or not imap_identity or smtp_sender != imap_identity:
-        return None
-    return smtp_config
+    if not smtp_config.get("enabled"):
+        return None, "a conta SMTP escolhida está desativada"
+    if not imap_identity:
+        return None, "configure o recebimento de chamados por e-mail (Chamados por E-mail) com uma conta de e-mail"
+    if not mailbox.get("enabled"):
+        return None, f"o recebimento de chamados por e-mail está desativado; a resposta exige a mesma conta IMAP ({imap_identity})"
+    if smtp_sender != imap_identity:
+        return None, f"a conta SMTP {smtp_sender or '(sem remetente)'} é diferente da conta de recebimento de chamados ({imap_identity}); use a mesma conta ou permita outra na tela de resposta"
+    return smtp_config, ""
 
 
 def send_ticket_customer_reply(ticket, body, account_id=None, signature=None, attachments=None):
@@ -2218,9 +2236,9 @@ def send_ticket_customer_reply(ticket, body, account_id=None, signature=None, at
     recipient = str(ticket["requester_email"] or "").strip()
     if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", recipient):
         raise ValueError("O chamado não possui um e-mail válido do solicitante.")
-    smtp_config = ticket_reply_smtp_config(account_id)
+    smtp_config, reason = _ticket_reply_smtp_lookup(account_id)
     if smtp_config is None:
-        raise RuntimeError("A resposta exige SMTP habilitado e remetente igual à conta IMAP dos chamados.")
+        raise RuntimeError("A resposta por e-mail não pôde ser enviada: " + reason + ".")
     reply_subject = format_ticket_reply_subject(ticket["id"], ticket["subject"])
     send_configured_email(smtp_config, recipient, reply_subject, body, signature=signature, attachments=attachments or None)
     audit_event("TICKET_CUSTOMER_REPLY_SENT", "ticket", ticket["id"], {"recipient_domain": recipient.rsplit("@", 1)[-1].casefold(), "subject": reply_subject, "attachments": len(attachments or [])})
@@ -6341,8 +6359,9 @@ def _render_main_page_content():
                 remove_blob(stale_key)
         except Exception:
             pass
-        if st.session_state.pop("ticket_client_notice_failed", False):
-            st.warning("A atividade foi registrada, mas um ou mais avisos ao cliente falharam. Confira a configuração de e-mail/Telegram e a auditoria.")
+        notice_failure = st.session_state.pop("ticket_client_notice_failed", "")
+        if notice_failure:
+            st.warning("A atividade foi registrada, mas o aviso ao cliente falhou: " + str(notice_failure)[:220] + ". Confira Email do sistema e a auditoria.")
         st.caption("Chamados de e-mail são categorizados apenas quando o domínio corresponde a um único cliente. Associação de máquina e registro de trabalho realizado são ações explícitas.")
         ticket_main_view = st.radio("Visão de chamados", ["Dashboard", "Lista de chamados"], index=1, horizontal=True, key="ticket_main_view")
         if ticket_main_view == "Dashboard":
@@ -6868,7 +6887,7 @@ def _render_main_page_content():
                         if not reply_recipient_valid:
                             st.caption("Responder ao cliente: informe o e-mail do solicitante (Triagem › associar cliente e máquina ou Editar chamado completo) para habilitar o envio.")
                         elif not ticket_reply_available:
-                            st.caption("Responder ao cliente: nenhuma conta de e-mail do sistema configurada em Configurações › Envios por e-mail.")
+                            st.caption("Responder ao cliente indisponível: " + (_ticket_reply_smtp_lookup()[1] or "nenhuma conta de e-mail compatível") + ". Ajuste em Configurações › Email do sistema ou em Chamados por E-mail.")
                     with st.container(border=True):
                         if ticket_lock_owned:
                             lock_cols = st.columns([4.2, 1.2], vertical_alignment="center")
@@ -6986,10 +7005,10 @@ def _render_main_page_content():
                                             try:
                                                 send_ticket_customer_reply(ticket, preview_reply, account_labels.get(selected_account_label), selected_signature,
                                                                            attachments=[(item["filename"], item["mime_type"], item["content"]) for item in reply_uploads])
-                                            except Exception:
+                                            except Exception as reply_exc:
                                                 with db() as conn:
                                                     conn.execute("UPDATE ticket_history SET event_type='Falha no envio da resposta por e-mail' WHERE id=%s", (attempt["id"],))
-                                                    audit_event("TICKET_CUSTOMER_REPLY_FAILED", "ticket", tid, {"recipient_domain": reply_recipient.rsplit("@", 1)[-1].casefold()}, connection=conn)
+                                                    audit_event("TICKET_CUSTOMER_REPLY_FAILED", "ticket", tid, {"recipient_domain": reply_recipient.rsplit("@", 1)[-1].casefold(), "error": smtp_failure_detail(reply_exc)[:220]}, connection=conn)
                                                 raise
                                             with db() as conn:
                                                 conn.execute("UPDATE ticket_history SET event_type='Resposta por e-mail enviada' WHERE id=%s", (attempt["id"],))
@@ -7196,7 +7215,7 @@ def _render_main_page_content():
                                     customer_notice = notify_client_ticket_activity(tid, email_address=selected_email, telegram_chat_id=selected_chat, details=activity_description.strip())
                                     notice += " Aviso enviado ao cliente." if not customer_notice.get("failed") else " O aviso ao cliente falhou."
                                     if customer_notice.get("failed"):
-                                        st.session_state["ticket_client_notice_failed"] = True
+                                        st.session_state["ticket_client_notice_failed"] = customer_notice.get("error") or "erro desconhecido"
                                 if time_mode == "Cronômetro":
                                     st.session_state.pop(f"ticket_stopwatch_{tid}", None)
                                 touch_ui_record_lock("ticket", tid)
