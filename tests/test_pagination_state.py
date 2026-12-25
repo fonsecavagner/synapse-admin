@@ -62,3 +62,9 @@ def test_invalid_page_value_falls_back_to_first_page():
 
     assert result == 1
     assert state["page"] == 1
+
+
+def test_page_input_value_avoids_streamlit_warning():
+    from pagination_state import page_input_value
+
+    assert page_input_value({"p": 1}, "p", 4) == {}

@@ -119,6 +119,18 @@ Instalação do agente, plataformas e resolução de problemas: [INSTALACAO_AGEN
 - [Segurança e triagem de scripts](docs/SEGURANCA_TRIAGEM_SCRIPTS.md)
 - [Avaliação de Segurança (SCA · CIS, SSG, STIG, HardeningKitty e CVE)](docs/AVALIACAO_SEGURANCA_SCA.md): perfis e categorias de máquina, catálogo versionado e assinado, atualizações mensais, CIS Controls v8, vulnerabilidades, frequência com custo e dependências por sistema operacional
 
+## Testes e auditoria da interface
+
+```bash
+pip install -r requirements.txt
+pytest tests -q                    # suíte automatizada
+# Auditoria dinâmica (AppTest): percorre menus, abas e seletores e reporta exceções e avisos do Streamlit
+DATABASE_URL="host=127.0.0.1 dbname=seu_banco user=... password=..." \
+ADMIN_PASSWORD="..." APP_ENCRYPTION_KEY="..." python tools/ui_smoke_audit.py
+```
+
+A auditoria entra com o usuário `admin` existente no banco informado e apenas abre menus e troca abas; ela não clica em botões de salvar, enviar ou excluir. Ainda assim, prefira um banco de homologação.
+
 ## Estrutura do repositório
 
 ```text
@@ -141,6 +153,7 @@ Instalação do agente, plataformas e resolução de problemas: [INSTALACAO_AGEN
 ├── docs/                      # Manuais, implantação, configuração e segurança
 ├── systemd/                   # Unidades de serviço do painel e worker de backup
 ├── tests/                     # Testes automatizados
+├── tools/                     # Auditoria dinâmica da interface (ui_smoke_audit.py)
 ├── run_https.sh               # Launcher Linux com supervisão dos serviços
 ├── .env.example               # Modelo de configuração sem credenciais reais
 ├── requirements.txt           # Dependências da aplicação

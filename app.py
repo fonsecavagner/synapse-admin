@@ -10,6 +10,7 @@ import hmac
 import ipaddress
 import json
 import html as html_lib
+import traceback
 import math
 import os
 import re
@@ -52,7 +53,7 @@ from activity_reporting import (
     activity_order_label,
     sort_activities_for_report,
 )
-from pagination_state import reset_page_on_signature_change
+from pagination_state import page_input_value, reset_page_on_signature_change
 from ticket_notifications import format_ticket_notification, send_telegram_message, validate_telegram_settings
 from ticket_worker import start_background_worker
 from record_locks import acquire_record_lock, check_record_lock, ensure_lock_schema, get_record_lock, release_record_lock, release_session_locks, renew_record_lock
@@ -1439,17 +1440,6 @@ def normalize_date(value: str) -> str:
         except ValueError:
             pass
     raise ValueError("Data inválida. Informe uma data real no formato DD/MM/AAAA.")
-
-
-def money_to_cents(value) -> int:
-    from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
-    try:
-        amount = Decimal(str(value)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-    except (InvalidOperation, ValueError) as exc:
-        raise ValueError("Informe um valor monetário válido.") from exc
-    if not amount.is_finite() or amount < 0:
-        raise ValueError("O valor precisa ser positivo ou zero.")
-    return int(amount * 100)
 
 
 def money_from_cents(value) -> float:
@@ -7274,9 +7264,13 @@ def _render_main_page_content():
                         status_widget_key = f"ticket_status_{tid}"
                         if st.session_state.get(status_widget_key) not in visible_status_options:
                             st.session_state[status_widget_key] = current_status
+                        status_seeded = status_widget_key in st.session_state
                         with st.form(f"ticket_situation_form_{tid}"):
-                            changed_status = st.selectbox("Status", visible_status_options, index=visible_status_options.index(current_status), key=status_widget_key,
+                            changed_status = st.selectbox("Status", visible_status_options, index=None if status_seeded else visible_status_options.index(current_status), key=status_widget_key,
+                                                          placeholder="Selecione o status",
                                                           disabled=current_status in terminal_statuses and not is_admin())
+                            if changed_status is None:
+                                changed_status = st.session_state.get(status_widget_key) or current_status
                             changed_priority = st.selectbox("Prioridade", priority_options, index=priority_options.index(current_priority), key=f"ticket_priority_{tid}")
                             changed_assignee_label = st.selectbox("Responsável", list(assign_options), index=list(assign_options).index(assigned_label), key=f"ticket_assignee_{tid}")
                             if current_status in terminal_statuses and is_admin():
@@ -7298,31 +7292,30 @@ def _render_main_page_content():
                             stamp = now()
                             notification_events = []
                             final_status = changed_status
+                            # Leitura e validação em conexão própria: um erro aqui nunca deixa a
+                            # transação de gravação pela metade.
                             with db() as conn:
-                                fresh = conn.execute("SELECT client_id,machine_id,status,priority,assigned_to,resolved_at FROM tickets WHERE id=%s", (tid,)).fetchone()
-                                if not fresh or not is_client_allowed(conn, current_user(), fresh["client_id"]):
-                                    st.error("O chamado não está autorizado para esta conta.")
-                                    st.stop()
-                                if fresh["is_archived"]:
-                                    st.error("O chamado está arquivado; restaure-o antes de alterar a situação.")
-                                    st.stop()
-                                if ticket_is_read_only(fresh["status"]):
-                                    st.error("Chamados resolvidos/fechados são somente leitura; use a reabertura administrativa.")
-                                    st.stop()
+                                fresh = conn.execute("SELECT client_id,machine_id,status,priority,assigned_to,resolved_at,is_archived FROM tickets WHERE id=%s", (tid,)).fetchone()
+                                fresh_allowed = bool(fresh) and is_client_allowed(conn, current_user(), fresh["client_id"])
+                            correcting_terminal = False
+                            situation_error = ""
+                            if not fresh or not fresh_allowed:
+                                situation_error = "O chamado não está autorizado para esta conta."
+                            elif fresh["is_archived"]:
+                                situation_error = "O chamado está arquivado; restaure-o antes de alterar a situação."
+                            elif ticket_is_read_only(fresh["status"]):
+                                situation_error = "Chamados resolvidos/fechados são somente leitura; use a reabertura administrativa."
+                            else:
                                 correcting_terminal = fresh["status"] in terminal_statuses and final_status != fresh["status"]
                                 if correcting_terminal and not is_admin():
-                                    st.error("Somente um administrador pode corrigir o status terminal.")
-                                    st.stop()
-                                if correcting_terminal and not correction_reason.strip():
-                                    st.error("Informe a justificativa para corrigir ou reabrir um chamado em estado terminal.")
-                                    st.stop()
-                                if new_assignee_value is not None and new_assignee_value != fresh["assigned_to"] and new_assignee_value not in {int(row["id"]) for row in active_ticket_users}:
-                                    st.error("O responsável precisa ser uma conta ativa que não seja administrador nem visualizador de painéis.")
-                                    st.stop()
-                                for field, new_value in (("status", final_status), ("priority", changed_priority), ("assigned_to", new_assignee_value)):
-                                    if fresh[field] != new_value:
-                                        event_label = "Correção administrativa de status" if field == "status" and correcting_terminal else field
-                                        conn.execute("INSERT INTO ticket_history(ticket_id,event_type,old_value,new_value,actor,created_at,entry_kind) VALUES(%s,%s,%s,%s,%s,%s,'system')", (tid, event_label, str(fresh[field] or ""), str(new_value or ""), current_user()["username"], stamp))
+                                    situation_error = "Somente um administrador pode corrigir o status terminal."
+                                elif correcting_terminal and not correction_reason.strip():
+                                    situation_error = "Informe a justificativa para corrigir ou reabrir um chamado em estado terminal."
+                                elif new_assignee_value is not None and new_assignee_value != fresh["assigned_to"] and new_assignee_value not in {int(row["id"]) for row in active_ticket_users}:
+                                    situation_error = "O responsável precisa ser uma conta ativa que não seja administrador nem visualizador de painéis."
+                            if situation_error:
+                                st.error(situation_error)
+                            else:
                                 if final_status != fresh["status"] and not correcting_terminal:
                                     event_type = {"Resolvido": "resolved", "Fechado": "closure", "Cancelado": "cancelled"}.get(final_status)
                                     if event_type:
@@ -7330,13 +7323,23 @@ def _render_main_page_content():
                                 if new_assignee_value is not None and new_assignee_value != fresh["assigned_to"]:
                                     notification_events.append(("assignment", "Responsável designado ou alterado"))
                                 resolved_at = stamp if final_status in terminal_statuses and fresh["status"] not in terminal_statuses else "" if final_status not in terminal_statuses else fresh["resolved_at"]
-                                conn.execute("UPDATE tickets SET status=%s,priority=%s,assigned_to=%s,resolved_at=%s,updated_at=%s WHERE id=%s", (final_status, changed_priority, new_assignee_value, resolved_at, stamp, tid))
-                                audit_event("CORRECT_TICKET_STATUS" if correcting_terminal else "UPDATE_TICKET", "ticket", tid, {"previous": {"status": fresh["status"], "priority": fresh["priority"], "assigned_to": fresh["assigned_to"]}, "new": {"status": final_status, "priority": changed_priority, "assigned_to": new_assignee_value}, "activity_mode": "situação", **({"reason": correction_reason.strip()[:500]} if correcting_terminal else {})}, connection=conn)
-                            for event_type, event_details in notification_events:
-                                send_ticket_telegram_notification(tid, event_type, event_details)
-                            touch_ui_record_lock("ticket", tid)
-                            st.session_state[f"ticket_situation_notice_{tid}"] = "Situação salva e registrada no histórico. Nenhum e-mail foi enviado."
-                            st.rerun(scope="fragment")
+                                try:
+                                    with db() as conn:
+                                        for field, new_value in (("status", final_status), ("priority", changed_priority), ("assigned_to", new_assignee_value)):
+                                            if fresh[field] != new_value:
+                                                event_label = "Correção administrativa de status" if field == "status" and correcting_terminal else field
+                                                conn.execute("INSERT INTO ticket_history(ticket_id,event_type,old_value,new_value,actor,created_at,entry_kind) VALUES(%s,%s,%s,%s,%s,%s,'system')", (tid, event_label, str(fresh[field] or ""), str(new_value or ""), current_user()["username"], stamp))
+                                        conn.execute("UPDATE tickets SET status=%s,priority=%s,assigned_to=%s,resolved_at=%s,updated_at=%s WHERE id=%s", (final_status, changed_priority, new_assignee_value, resolved_at, stamp, tid))
+                                        audit_event("CORRECT_TICKET_STATUS" if correcting_terminal else "UPDATE_TICKET", "ticket", tid, {"previous": {"status": fresh["status"], "priority": fresh["priority"], "assigned_to": fresh["assigned_to"]}, "new": {"status": final_status, "priority": changed_priority, "assigned_to": new_assignee_value}, "activity_mode": "situação", **({"reason": correction_reason.strip()[:500]} if correcting_terminal else {})}, connection=conn)
+                                except Exception as situation_failure:  # a falha precisa aparecer ao operador
+                                    traceback.print_exc()
+                                    st.error(f"A situação não foi salva: {situation_failure}")
+                                else:
+                                    for event_type, event_details in notification_events:
+                                        send_ticket_telegram_notification(tid, event_type, event_details)
+                                    touch_ui_record_lock("ticket", tid)
+                                    st.session_state[f"ticket_situation_notice_{tid}"] = "Situação salva e registrada no histórico. Nenhum e-mail foi enviado."
+                                    st.rerun(scope="fragment")
                     info_cols = st.columns(2)
                     info_cols[0].caption("Cliente")
                     info_cols[0].markdown(f"**{html_lib.escape(client_title)}**")
@@ -9985,8 +9988,8 @@ def _render_main_page_content():
                     max_page=access_page_count,
                 )
                 access_page_number = access_page_col.number_input(
-                    "Página", min_value=1, max_value=access_page_count,
-                    value=access_page_number, step=1, key="view_access_page_number",
+                    "Página", min_value=1, max_value=access_page_count, step=1, key="view_access_page_number",
+                    **page_input_value(st.session_state, "view_access_page_number", access_page_number),
                 )
                 st.caption(f"{total_access_rows} acesso(s) · página {int(access_page_number)} de {access_page_count} · até {int(access_page_size)} por página.")
             accesses = conn.execute(

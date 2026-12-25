@@ -6445,33 +6445,33 @@ def render_monitoring_page(
                     machine_options = {"Todos os hosts": 0} if allowed_client_ids is None else {}
                     rows_m = []
                     with db_ctx() as conn:
+                        machine_scope_sql = ""
+                        machine_scope_params = []
+                        if allowed_client_ids is not None:
+                            if allowed_client_ids:
+                                scoped_ids = sorted({int(cid) for cid in allowed_client_ids})
+                                machine_scope_sql = " WHERE m.client_id IN (" + ",".join("%s" for _ in scoped_ids) + ")"
+                                machine_scope_params.extend(scoped_ids)
+                            else:
+                                machine_scope_sql = " WHERE 1=0"
+                        rows_m = conn.execute("SELECT m.id,m.client_id,m.name,m.hostname,m.category,m.operating_system,m.monitoring_mode,COALESCE(NULLIF(c.company,''),c.name) AS client_label FROM machines m LEFT JOIN clients c ON c.id=m.client_id" + machine_scope_sql + " ORDER BY client_label,m.name", machine_scope_params).fetchall()
+                    snmp_target_by_machine: dict[int, dict[str, Any]] = {}
+                    for snmp_row in snmp_rows:
                         try:
-                            machine_scope_sql = ""
-                            machine_scope_params = []
-                            if allowed_client_ids is not None:
-                                if allowed_client_ids:
-                                    scoped_ids = sorted({int(cid) for cid in allowed_client_ids})
-                                    machine_scope_sql = " WHERE m.client_id IN (" + ",".join("%s" for _ in scoped_ids) + ")"
-                                    machine_scope_params.extend(scoped_ids)
-                                else:
-                                    machine_scope_sql = " WHERE 1=0"
-                            rows_m = conn.execute("SELECT m.id,m.client_id,m.name,m.hostname,m.category,m.operating_system,m.monitoring_mode,COALESCE(NULLIF(c.company,''),c.name) AS client_label FROM machines m LEFT JOIN clients c ON c.id=m.client_id" + machine_scope_sql + " ORDER BY client_label,m.name", machine_scope_params).fetchall()
-                            snmp_target_by_machine: dict[int, dict[str, Any]] = {}
-                            for snmp_row in snmp_rows:
-                                target_machine_id = int(snmp_row.get("target_machine_id") or 0)
-                                if target_machine_id:
-                                    snmp_target_by_machine[target_machine_id] = snmp_row
-                            for row_m in rows_m:
-                                target = snmp_target_by_machine.get(int(row_m["id"]))
-                                if target:
-                                    target_label = str(target.get("target_name") or row_m["name"])
-                                    target_host = str(target.get("target_host") or row_m["hostname"] or "")
-                                    label = f"{row_m['client_label']} · SNMP · {target_label}" + (f" ({target_host})" if target_host else "")
-                                else:
-                                    label = f"{row_m['client_label']} · {row_m['name']}"
-                                machine_options[label] = int(row_m["id"])
-                        except Exception:
-                            pass
+                            target_machine_id = int(snmp_row.get("target_machine_id") or 0)
+                        except (TypeError, ValueError):
+                            target_machine_id = 0
+                        if target_machine_id:
+                            snmp_target_by_machine[target_machine_id] = snmp_row
+                    for row_m in rows_m:
+                        target = snmp_target_by_machine.get(int(row_m["id"]))
+                        if target:
+                            target_label = str(target.get("target_name") or row_m["name"] or "")
+                            target_host = str(target.get("target_host") or row_m["hostname"] or "")
+                            label = f"{row_m['client_label']} · SNMP · {target_label}" + (f" ({target_host})" if target_host else "")
+                        else:
+                            label = f"{row_m['client_label']} · {row_m['name']}"
+                        machine_options[label] = int(row_m["id"])
                     if not machine_options:
                         machine_options["Nenhum host autorizado"] = 0
                     machine_labels = list(machine_options)
