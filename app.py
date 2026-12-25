@@ -168,6 +168,28 @@ INTERFACE_PALETTES = {
     },
 }
 
+# Cores das etiquetas e filtros da linha do tempo do chamado (mesmo par de cores nos dois temas).
+TIMELINE_COLORS = {
+    "Escuro": {
+        "client": {"fg": "#BFE9F8", "sel_fg": "#EAF8FD", "bd": "#55C2E8", "bg": "rgba(85,194,232,0.14)", "sel": "rgba(85,194,232,0.34)", "dashed": False},
+        "recv": {"fg": "#DCD2FF", "sel_fg": "#F1EDFF", "bd": "#9C8CF5", "bg": "rgba(156,140,245,0.16)", "sel": "rgba(156,140,245,0.36)", "dashed": False},
+        "internal": {"fg": "var(--syn-text)", "sel_fg": "var(--syn-text)", "bd": "#8A94A6", "bg": "rgba(138,148,166,0.14)", "sel": "rgba(138,148,166,0.34)", "dashed": False},
+        "system": {"fg": "var(--syn-muted)", "sel_fg": "var(--syn-text)", "bd": "var(--syn-muted)", "bg": "transparent", "sel": "rgba(200,208,220,0.16)", "dashed": True},
+    },
+    "Claro": {
+        "client": {"fg": "#0B5E80", "sel_fg": "#0A4F6C", "bd": "#1E8FC0", "bg": "rgba(30,143,192,0.10)", "sel": "rgba(30,143,192,0.22)", "dashed": False},
+        "recv": {"fg": "#4E3AA6", "sel_fg": "#3E2D88", "bd": "#7B66D9", "bg": "rgba(123,102,217,0.10)", "sel": "rgba(123,102,217,0.22)", "dashed": False},
+        "internal": {"fg": "var(--syn-text)", "sel_fg": "var(--syn-text)", "bd": "#7C8797", "bg": "rgba(124,135,151,0.10)", "sel": "rgba(124,135,151,0.22)", "dashed": False},
+        "system": {"fg": "var(--syn-muted)", "sel_fg": "var(--syn-text)", "bd": "var(--syn-muted)", "bg": "transparent", "sel": "rgba(60,75,95,0.12)", "dashed": True},
+    },
+}
+
+
+def timeline_color_vars(mode) -> str:
+    palette = TIMELINE_COLORS.get(mode, TIMELINE_COLORS["Escuro"])
+    return " ".join(f"--tl-{kind}-{prop.replace('_', '-')}:{value};" for kind, colors in palette.items() for prop, value in colors.items() if prop != "dashed")
+
+
 st.set_page_config(page_title="Synapse Admin", page_icon="🧠", layout="wide")
 
 
@@ -495,7 +517,7 @@ def apply_interface_theme(mode, palette_name):
     primary_text = "#FFFFFF"
     css = f"""
     <style>
-    :root {{ color-scheme:{'dark' if mode == 'Escuro' else 'light'}; --syn-bg:{palette['background']}; --syn-surface:{palette['surface']}; --syn-text:{palette['text']}; --syn-muted:{palette['muted']}; --syn-accent:{palette['accent']}; --syn-primary:{primary_fill}; --syn-primary-text:{primary_text}; --syn-border:{palette['border']}; --background-color:{palette['background']}; --secondary-background-color:{palette['surface']}; --text-color:{palette['text']}; --primary-color:{palette['accent']}; }}
+    :root {{ {timeline_color_vars(mode)} color-scheme:{'dark' if mode == 'Escuro' else 'light'}; --syn-bg:{palette['background']}; --syn-surface:{palette['surface']}; --syn-text:{palette['text']}; --syn-muted:{palette['muted']}; --syn-accent:{palette['accent']}; --syn-primary:{primary_fill}; --syn-primary-text:{primary_text}; --syn-border:{palette['border']}; --background-color:{palette['background']}; --secondary-background-color:{palette['surface']}; --text-color:{palette['text']}; --primary-color:{palette['accent']}; }}
     html {{ font-size:110% !important; }}
     html, body, .stApp, [data-testid="stAppViewContainer"], section.main {{ background:var(--syn-bg) !important; color:var(--syn-text) !important; color-scheme:{'dark' if mode == 'Escuro' else 'light'}; }}
     [data-testid="stHeader"] {{ background:var(--syn-bg); }}
@@ -558,12 +580,12 @@ def apply_interface_theme(mode, palette_name):
     a {{ color:var(--syn-accent) !important; }}
     /* Chamados 1.6.21 · etiquetas da linha do tempo e abas de interação */
     .syn-badge {{ display:inline-block; padding:0.05rem 0.55rem; border-radius:999px; font-size:0.78rem; font-weight:600; line-height:1.45; border:1px solid var(--syn-border); white-space:nowrap; }}
-    .syn-badge-client {{ color:#BFE9F8; border-color:#55C2E8; background:rgba(85,194,232,0.14); }}
-    .syn-badge-recv {{ color:#DCD2FF; border-color:#9C8CF5; background:rgba(156,140,245,0.16); }}
-    .syn-badge-internal {{ color:var(--syn-muted); background:var(--syn-bg); }}
-    .syn-badge-system {{ color:var(--syn-muted); background:transparent; border-style:dashed; }}
-    .syn-tl-client {{ border-left:3px solid #55C2E8; }}
-    .syn-tl-recv {{ border-left:3px solid #9C8CF5; }}
+    .syn-badge-client {{ color:var(--tl-client-fg); border-color:var(--tl-client-bd); background:var(--tl-client-bg); }}
+    .syn-badge-recv {{ color:var(--tl-recv-fg); border-color:var(--tl-recv-bd); background:var(--tl-recv-bg); }}
+    .syn-badge-internal {{ color:var(--tl-internal-fg); border-color:var(--tl-internal-bd); background:var(--tl-internal-bg); }}
+    .syn-badge-system {{ color:var(--tl-system-fg); background:transparent; border-color:var(--tl-system-bd); border-style:dashed; }}
+    .syn-tl-client {{ border-left:3px solid var(--tl-client-bd); }}
+    .syn-tl-recv {{ border-left:3px solid var(--tl-recv-bd); }}
     .syn-tl-internal {{ border-left:3px solid var(--syn-muted); }}
     .syn-tl-system {{ border-left:3px solid var(--syn-border); }}
     .syn-ticket-meta {{ color:var(--syn-muted); margin-top:-0.4rem; margin-bottom:0.6rem; }}
@@ -590,6 +612,37 @@ def apply_interface_theme(mode, palette_name):
     </style>
     """
     st.markdown(css, unsafe_allow_html=True)
+
+
+# Filtros da linha do tempo: as mesmas variáveis --tl-<tipo>-* usadas nas etiquetas (syn-badge-*).
+TIMELINE_LEGEND_HTML = (
+    "<div class='syn-tl-legend'>"
+    "<span class='syn-badge syn-badge-client'>Enviado ao cliente</span> = e-mail/aviso que saiu · "
+    "<span class='syn-badge syn-badge-recv'>Recebido</span> = e-mail do solicitante · "
+    "<span class='syn-badge syn-badge-internal'>🔒 Interno</span> = nota e atividade sem envio · "
+    "<span class='syn-badge syn-badge-system'>Sistema</span> = mudanças de status, prioridade, responsável e classificação."
+    "</div>"
+)
+
+
+def timeline_filter_styles(ticket_id, kinds) -> str:
+    """CSS que pinta cada filtro (pill) com a cor do rótulo correspondente na linha do tempo."""
+    key_class = f"st-key-ticket_timeline_kinds_{int(ticket_id)}"
+    rules = [".syn-tl-legend { color:var(--syn-muted); font-size:0.86rem; line-height:2.1; }",
+             ".syn-tl-legend .syn-badge { vertical-align:middle; }"]
+    for index, kind in enumerate(kinds, start=1):
+        colors = TIMELINE_COLORS["Escuro"].get(kind)
+        if not colors:
+            continue
+        style = "dashed" if colors["dashed"] else "solid"
+        var = f"--tl-{kind}"
+        base = f'.{key_class} [data-testid="stButtonGroup"] button:nth-of-type({index})'
+        rules.append(f"{base} {{ color:var({var}-fg) !important; background:var({var}-bg) !important; border:1px {style} var({var}-bd) !important; }}")
+        rules.append(f"{base} * {{ color:var({var}-fg) !important; }}")
+        rules.append(f"{base}:hover {{ background:var({var}-sel) !important; }}")
+        rules.append(f"{base}[aria-pressed=\"true\"] {{ color:var({var}-sel-fg) !important; background:var({var}-sel) !important; border:1px solid var({var}-bd) !important; font-weight:650; }}")
+        rules.append(f"{base}[aria-pressed=\"true\"] * {{ color:var({var}-sel-fg) !important; }}")
+    return "<style>" + "\n".join(rules) + "</style>"
 
 
 def merge_tickets(conn, source_ticket_id: int, target_ticket_id: int, actor_user_id: int, actor_name: str, reason: str = "") -> None:
@@ -7175,6 +7228,7 @@ def _render_main_page_content():
                     if not timeline_items:
                         st.caption("Ainda não há interações registradas na linha do tempo.")
                     else:
+                        st.markdown(timeline_filter_styles(tid, available_kinds), unsafe_allow_html=True)
                         try:
                             seeded = kinds_key in st.session_state
                             selected_kinds = st.pills("Mostrar", available_kinds, selection_mode="multi", default=None if seeded else list(available_kinds), key=kinds_key,
@@ -7183,7 +7237,7 @@ def _render_main_page_content():
                             selected_kinds = st.multiselect("Mostrar", available_kinds, default=list(available_kinds), key=kinds_key,
                                                             format_func=lambda kind: TIMELINE_KIND_LABELS.get(kind, "Sistema"), placeholder="Selecione as situações")
                         selected_kinds = selected_kinds if selected_kinds is not None else list(available_kinds)
-                        st.caption("Enviado ao cliente = e-mail/aviso que saiu · Recebido = e-mail do solicitante · 🔒 Interno = nota e atividade sem envio · Sistema = mudanças de status, prioridade, responsável e classificação.")
+                        st.markdown(TIMELINE_LEGEND_HTML, unsafe_allow_html=True)
                         shown_events = 0
                         for event_index, event in enumerate(timeline_items):
                             if event["kind"] not in selected_kinds:

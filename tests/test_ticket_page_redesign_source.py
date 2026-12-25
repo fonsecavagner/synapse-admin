@@ -176,3 +176,34 @@ def test_page_number_widget_does_not_pass_value_when_session_state_exists():
     assert page_input_value({}, "k", 3) == {"value": 3}
     assert page_input_value({"k": 2}, "k", 3) == {}
     assert 'key="view_access_page_number",\n                    **page_input_value(' in APP
+
+
+def test_timeline_filters_use_the_badge_colors():
+    assert "TIMELINE_COLORS = {" in APP and '"Claro": {' in APP
+    assert "timeline_color_vars(mode)" in APP
+    for kind in ("client", "recv", "internal", "system"):
+        assert f"var(--tl-{kind}-fg)" in APP and f"var(--tl-{kind}-bd)" in APP
+    styles = APP[APP.index("def timeline_filter_styles"): APP.index("def merge_tickets")]
+    assert "st-key-ticket_timeline_kinds_" in styles and 'aria-pressed=\\"true\\"' in styles
+    assert "timeline_filter_styles(tid, available_kinds)" in APP
+    assert "st.markdown(TIMELINE_LEGEND_HTML, unsafe_allow_html=True)" in APP
+    for label in ("syn-badge-client'>Enviado ao cliente", "syn-badge-recv'>Recebido", "syn-badge-internal'>🔒 Interno", "syn-badge-system'>Sistema"):
+        assert label in APP
+
+
+def test_timeline_color_vars_use_css_hyphen_names():
+    import ast
+
+    source = APP[APP.index("def timeline_color_vars"): APP.index("st.set_page_config")]
+    source = source[: source.index('st.set_page_config')] if "st.set_page_config" in source else source
+    func = source
+    namespace = {"TIMELINE_COLORS": {}}
+    tree = ast.parse(func)
+    exec(compile(tree, "<app>", "exec"), namespace)  # type: ignore[arg-type]
+    app_namespace = {}
+    colors_src = APP[APP.index("TIMELINE_COLORS = {"): APP.index("def timeline_color_vars")]
+    exec(colors_src, app_namespace)
+    namespace["TIMELINE_COLORS"] = app_namespace["TIMELINE_COLORS"]
+    out = namespace["timeline_color_vars"]("Escuro")
+    assert "--tl-recv-sel-fg:" in out and "--tl-client-bd:" in out
+    assert "_" not in out.split(":")[0] and "sel_fg" not in out
