@@ -157,3 +157,22 @@ def test_image_attachments_have_preview_button_verified_by_magic_bytes():
     assert not check("image/png", "a.png", b"<html>")
     assert not check("application/pdf", "a.pdf", b"%PDF")
     assert APP.count('"Ocultar imagem" if') >= 2
+
+
+def test_save_situation_reads_every_column_it_uses_and_reports_failures():
+    start = APP.index("if save_situation:")
+    block = APP[start: APP.index("info_cols = st.columns(2)", start)]
+    select = block[block.index("SELECT client_id,machine_id,status,priority,assigned_to,resolved_at,is_archived FROM tickets"):]
+    used = set(re.findall(r'fresh\["([a-z_]+)"\]', block))
+    columns = set(re.split(r"[,\s]+", select.split(" FROM tickets")[0].replace("SELECT ", "").strip()))
+    assert used <= columns, f"colunas usadas sem SELECT: {used - columns}"
+    assert "traceback.print_exc()" in block and "A situação não foi salva" in block
+    assert "st.stop()" not in block, "validações devem rodar fora da transação de gravação"
+
+
+def test_page_number_widget_does_not_pass_value_when_session_state_exists():
+    from pagination_state import page_input_value
+
+    assert page_input_value({}, "k", 3) == {"value": 3}
+    assert page_input_value({"k": 2}, "k", 3) == {}
+    assert 'key="view_access_page_number",\n                    **page_input_value(' in APP

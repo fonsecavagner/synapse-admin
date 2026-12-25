@@ -410,8 +410,8 @@ def _create_internal_ticket_alert(path: str, ticket_id: int, dedupe_key: str, ti
                     (account["id"], dedupe_key[:180], title[:200], body[:1000], "Chamados", stamp, stamp[:10]),
                 )
         conn.commit()
-    except Exception:
-        pass
+    except Exception as exc:  # noqa: BLE001 - alerta auxiliar não deve derrubar o worker
+        print(f"Alerta interno do chamado #{ticket_id} não foi gravado ({type(exc).__name__}).", file=sys.stderr)
     finally:
         if conn:
             conn.close()
