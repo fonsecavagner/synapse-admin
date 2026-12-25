@@ -225,3 +225,31 @@ def validate_classification(fields: list[Mapping[str, Any]], options: list[Mappi
             field_name = next((f["name"] for f in fields if int(f["id"]) == field_id), str(field_id))
             raise ValueError(f"A opção escolhida em {field_name} não pertence à classificação atual. Revise a hierarquia.")
     return selected_path(fields, options, normalized)
+
+
+def classification_grid(
+    fields: list[Mapping[str, Any]],
+    options: list[Mapping[str, Any]],
+    selections: Mapping[int, int | None],
+) -> tuple[list[list[dict[str, Any]]], list[dict[str, Any]]]:
+    """Ordered entries for the two-column dialog (1.6.21), replacing the stair indent.
+
+    Returns (columns, complementary). `columns` is a list of columns; each column is a
+    list of {"entry", "depth"} in reading order (top to bottom, then left to right),
+    so a derived field appears right after the field it depends on, still flagged
+    with its depth for the "↳" hint. Fields without any dependent are returned
+    separately as `complementary` (rendered at the end, in their own two columns).
+    """
+    parent_field_ids = {int(field["parent_field_id"]) for field in fields if field.get("parent_field_id") is not None}
+    ordered: list[tuple[dict[str, Any], int]] = []
+    complementary: list[dict[str, Any]] = []
+    for depth, level in enumerate(classification_levels(fields, options, selections)):
+        for entry in level:
+            if depth == 0 and int(entry["id"]) not in parent_field_ids:
+                complementary.append(entry)
+                continue
+            ordered.append((entry, depth))
+    columns_count = 2 if len(ordered) > 1 else 1
+    height = (len(ordered) + columns_count - 1) // columns_count if ordered else 0
+    columns = [ordered[index * height:(index + 1) * height] for index in range(columns_count)] if height else []
+    return [[{"entry": entry, "depth": depth} for entry, depth in column] for column in columns], complementary

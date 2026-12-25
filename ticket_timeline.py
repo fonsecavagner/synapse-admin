@@ -4,6 +4,7 @@
 """Pure helpers for unified ticket timelines, work-time totals, and reply suggestions."""
 from __future__ import annotations
 
+import re
 from datetime import date, datetime, time
 from typing import Iterable, Mapping, Any
 
@@ -120,3 +121,144 @@ def matching_reply_templates(templates: Iterable[Mapping[str, Any]], *, status: 
             continue
         matched.append(item)
     return matched
+
+
+# ---------------------------------------------------------------------------
+# 1.6.21 · Redesenho da tela de chamados
+# ---------------------------------------------------------------------------
+
+CLIENT_SENT_EVENTS = (
+    "Resposta por e-mail enviada",
+    "Tentativa de resposta por e-mail",
+    "Falha no envio da resposta por e-mail",
+    "Aviso ao cliente enviado",
+)
+CLIENT_SENT_PREFIXES = ("Resposta ao cliente", "Anexo enviado")
+RECEIVED_EVENT_PREFIXES = ("E-mail recebido", "Comentário recebido", "Resposta recebida")
+INTERNAL_PREFIXES = ("Atividade", "Comentário", "Anexo interno", "Nota")
+
+TIMELINE_KIND_LABELS = {
+    "client": "Enviado ao cliente",
+    "recv": "Recebido",
+    "internal": "Interno",
+    "system": "Sistema",
+}
+
+
+def timeline_kind(event: Mapping[str, Any]) -> str:
+    """Classify one timeline event for the visibility badge (never changes stored data).
+
+    client   → e-mail/aviso que saiu para o solicitante ou para o cliente
+    recv     → e-mail que chegou do solicitante
+    internal → nota interna e atividade (sem envio ao cliente)
+    system   → mudanças de status, prioridade, responsável e classificação
+    """
+    event_type = str(event.get("event_type") or "").strip()
+    category = str(event.get("category") or "").strip().lower()
+    if event_type in CLIENT_SENT_EVENTS:
+        return "client"
+    if event_type.startswith(CLIENT_SENT_PREFIXES):
+        return "client"
+    if event_type.startswith(RECEIVED_EVENT_PREFIXES) or category in {"email", "received", "recv"}:
+        return "recv"
+    if event_type.startswith(INTERNAL_PREFIXES):
+        return "internal"
+    if event_type.startswith(("Aviso", "Envio", "E-mail enviado")):
+        return "client"
+    if category in {"comment", "activity", "machine_activity", "attachment", "internal"}:
+        return "internal"
+    return "system"
+
+
+def timeline_visibility(entry_kind: Any, event_type: Any = "") -> str:
+    """Same rule as timeline_kind(), from raw ticket_history columns."""
+    return timeline_kind({"category": str(entry_kind or "system").strip().lower(), "event_type": event_type})
+
+
+def filter_timeline(events: Iterable[Mapping[str, Any]], kinds: Iterable[str] | None = None) -> list[dict]:
+    """Return events whose badge kind is in `kinds` (None/empty keeps everything)."""
+    wanted = {str(kind) for kind in (kinds or []) if kind}
+    result = []
+    for event in events:
+        item = dict(event)
+        item["kind"] = timeline_kind(item)
+        if not wanted or item["kind"] in wanted:
+            result.append(item)
+    return result
+
+
+_SIGNATURE_LINE = re.compile(
+    r"^\s*(?:--|—|-{3,}|_{3,}|={3,}"
+    r"|(?:atenciosamente|cordialmente|abraços|abracos|att\.?|sinceros\s+cumprimentos|cumprimentos|obrigad[oa]s?"
+    r"|saudações|saudacoes|um\s+abraço|um\s+abraco|best\s+regards|kind\s+regards|regards|thanks|thank\s+you)[,\.!]*)\s*$",
+    re.IGNORECASE,
+)
+_SIGNATURE_DEVICE = re.compile(
+    r"^\s*(sent\s+from\s+my\s+|enviado\s+do\s+meu\s+|get\s+outlook\s+for\s+|obtido\s+do\s+)", re.IGNORECASE
+)
+MIN_BODY_CHARS = 30
+
+
+def split_signature(text: Any) -> tuple[str, str]:
+    """Split a message body into (visible body, collapsed signature).
+
+    Heuristic for display only: a separator line ("--"), a closing greeting
+    (Atenciosamente/Att/Regards/…) or a device footer near the end of the text.
+    The first such marker is searched from the bottom; it is accepted only when
+    the body above it keeps at least MIN_BODY_CHARS non-space characters.
+    """
+    body = str(text or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not body:
+        return "", ""
+    lines = body.split("\n")
+    if len(lines) < 3:
+        return body, ""
+    start_search = max(2, int(len(lines) * 0.5))
+    for index in range(len(lines) - 1, start_search - 1, -1):
+        line = lines[index]
+        if not (_SIGNATURE_LINE.match(line) or _SIGNATURE_DEVICE.match(line)):
+            continue
+        head = "\n".join(lines[:index]).strip()
+        tail = "\n".join(lines[index:]).strip()
+        if len(head) >= MIN_BODY_CHARS and tail and head != body:
+            return head, tail
+    return body, ""
+
+
+def format_elapsed(total_seconds: float) -> str:
+    """Stopwatch label: 00:00:07 / 01:02:03."""
+    seconds = max(0, int(total_seconds))
+    hours, remainder = divmod(seconds, 3600)
+    minutes, secs = divmod(remainder, 60)
+    return f"{hours:02d}:{minutes:02d}:{secs:02d}"
+
+
+def activity_time_fields(mode: str, start: Any = None, end: Any = None) -> tuple[str, str]:
+    """Return stored start/end texts for the selected time mode.
+
+    "Não informado" grava textos vazios (colunas NOT NULL aceitam '').
+    "Início e fim" usa os horários informados; "Cronômetro" usa os horários gravados ao parar.
+    Raises ValueError when an incomplete or inverted range is sent.
+    """
+    if mode == "Início e fim":
+        if start is None or end is None:
+            raise ValueError("Informe a hora de início e a hora de fim da atividade.")
+        start_text, end_text = start.strftime("%H:%M"), end.strftime("%H:%M")
+        if end_text <= start_text:
+            raise ValueError("A hora de fim deve ser posterior à hora de início no mesmo dia.")
+        return start_text, end_text
+    if mode == "Cronômetro":
+        if not start or not end:
+            raise ValueError("Use o cronômetro para registrar o tempo desta atividade.")
+        return str(start)[:5], str(end)[:5]
+    return "", ""
+
+
+def activity_time_label(activity: Mapping[str, Any]) -> str:
+    """'sem tempo informado' for empty ranges; otherwise start–end (and minutes)."""
+    start, end = _time_minutes(activity.get("start_time")), _time_minutes(activity.get("end_time"))
+    if start is None or end is None:
+        return "sem tempo informado"
+    if end <= start:
+        return f"{activity.get('start_time')}–{activity.get('end_time')}"
+    return f"{activity.get('start_time')}–{activity.get('end_time')} · {format_duration(end - start)}"

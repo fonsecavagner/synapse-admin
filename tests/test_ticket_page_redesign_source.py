@@ -1,0 +1,134 @@
+# Copyright (C) 2026 Vagner Fonseca / Synapse Admin Project.
+# SPDX-License-Identifier: AGPL-3.0-only; see LICENSE for the full text.
+
+"""1.6.21 · Garantias de código da tela de Chamados redesenhada (sem migração)."""
+
+import re
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+APP = (ROOT / "app.py").read_text(encoding="utf-8")
+START = APP.index('st.radio("Situação"')
+TICKETS = APP[START - 3000: APP.index("def ", APP.index("Histórico completo"))]
+
+
+def test_single_queue_radio_replaces_status_multiselect():
+    assert APP.count('st.radio("Situação"') == 1
+    assert 'st.multiselect("Status"' not in TICKETS
+
+
+def test_client_filter_is_saved_per_user():
+    assert "ticket_user_preferences" in APP
+    assert "ON CONFLICT(user_id) DO UPDATE SET client_filter" in APP
+    assert "CREATE TABLE IF NOT EXISTS ticket_user_preferences" in APP
+    assert "_ticket_client_keep" in APP and "_ticket_queue_keep" in APP
+
+
+def test_pagination_only_when_more_than_one_page():
+    assert re.search(r"if page_count\s*>\s*1", TICKETS) or "page_count > 1" in APP
+
+
+def test_table_rendered_only_without_open_ticket_and_rerun_after_selection():
+    assert 'st.session_state["ticket_open_id"] = opened_ticket_id\n' in APP
+    assert re.search(r'st\.session_state\["ticket_open_id"\] = opened_ticket_id\s*\n\s*#[^\n]*\n\s*st\.rerun\(scope="fragment"\)', APP)
+
+
+def test_back_to_list_releases_lock():
+    idx = APP.index('if st.button("← Voltar à lista"')
+    block = APP[idx: idx + 600]
+    assert "release_ui_record_lock" in block
+    assert "clear_ticket_selection" in block
+
+
+def test_three_colored_write_tabs_with_own_buttons():
+    assert '"reply": "✉ Responder ao cliente"' in APP
+    assert '"note": "🔒 Nota interna"' in APP
+    assert '"activity": "⏱ Atividade"' in APP
+    assert "st-key-ticket_tab_reply_" in APP and "st-key-ticket_tab_note_" in APP and "st-key-ticket_tab_activity_" in APP
+    assert 'Enviar e-mail para {reply_recipient}' in APP
+    assert "Salvar nota (não envia ao cliente)" in APP
+    assert '"Registrar atividade"' in APP
+
+
+def test_only_one_client_notification_checkbox_default_false():
+    assert APP.count("Notificar o cliente sobre esta atividade") == 1
+    checkbox_line = APP[APP.index("Notificar o cliente sobre esta atividade"):][:400]
+    assert "value=True" not in checkbox_line
+    assert "Desmarcada por padrão" in checkbox_line
+    assert "Notificar também o cliente" not in TICKETS
+    assert 'placeholder="Selecione os canais"' in APP
+
+
+def test_activity_time_is_optional_by_default():
+    assert '["Não informado", "Início e fim", "Cronômetro"]' in APP
+    assert 'value=None' in APP
+    assert "Hora de início (opcional)" in APP or "Hora de início/fim (opcional)" in APP or "(opcional)" in APP
+
+
+def test_classification_rendered_as_one_line_with_dialog():
+    assert '@st.dialog("Alterar classificação do chamado"' in APP
+    assert 'action_col.button("Alterar" if saved_label else "Classificar"' in APP
+    assert "classification_grid(" in APP
+    assert "Campos adicionais" not in TICKETS
+
+
+def test_timeline_opening_uses_short_reference_and_badges():
+    assert "E-mail de abertura (ver descrição acima)" in APP
+    assert "TIMELINE_KIND_LABELS" in APP and "split_signature(" in APP
+    assert "Mostrar assinatura de e-mail" in APP
+    assert "Vai ao cliente" in APP and '"Interno"' in APP
+
+
+def test_portuguese_uploader_labels_and_no_technical_texts():
+    assert 'content:"Escolher arquivos"' in APP
+    assert 'content:"Arraste o arquivo aqui ou use o botão ao lado"' in APP
+    assert "blob SHA-256" not in TICKETS
+    assert "Aguardando aprovação ainda não existem" not in APP
+
+
+def test_dialog_and_pills_follow_theme():
+    assert '[data-testid="stDialog"] section[role="dialog"]' in APP
+    assert '[data-testid="stButtonGroup"] button[aria-pressed="true"]' in APP
+    assert '[data-testid="stFileUploaderDropzone"] button::after' in APP
+
+
+def test_same_user_lock_can_be_resumed_after_reload():
+    idx = APP.index("def acquire_ui_record_lock")
+    block = APP[idx: idx + 2500]
+    assert 'str(result.get("owner_user_id") or "") == str(user.get("id"))' in block
+    assert "release_record_lock" in block
+
+
+def test_attachments_have_scope_column_without_alter_table_migration():
+    assert "scope TEXT NOT NULL DEFAULT 'internal' CHECK(scope IN ('client','internal'))" in APP
+    assert "ALTER TABLE ticket_attachments" not in APP
+    assert 'persist_attachment(conn, tid, item, current_user()["username"], scope="client")' in APP
+
+
+def test_stopwatch_fragment_exists():
+    assert '@st.fragment(run_every=1)' in APP
+    assert "def _ticket_stopwatch_fragment(" in APP
+    assert '"Iniciar"' in APP and '"Pausar e usar"' in APP
+
+
+def test_classification_dialog_closes_on_cancel():
+    idx = APP.index('key=f"ticket_class_cancel_{ticket_id}"')
+    assert re.search(r"if cancel_clicked:\s*\n\s*#[^\n]*\n\s*st\.rerun\(\)", APP[idx: idx + 400])
+
+
+def test_email_bodies_are_rendered_as_plain_text():
+    import html as html_lib
+
+    start = APP.index("def _plain_ticket_text")
+    namespace = {"re": re, "html_lib": html_lib}
+    exec(APP[start: APP.index("def render_ticket_classification", start)], namespace)
+    clean = namespace["_plain_ticket_text"]
+    assert clean("<p>Olá,</p><p>Servidor <b>SRV01</b><br>lento</p>") == "Olá,\nServidor SRV01\nlento"
+    assert clean("Assunto: Atualização #2\\nTexto") == "Assunto: Atualização #2\nTexto"
+    assert 'st.write(_plain_ticket_text(ticket["description"])' in APP
+    assert 'description_text = _plain_ticket_text(event["description"])' in APP
+
+
+def test_timeline_kind_pills_avoid_default_and_session_state_conflict():
+    assert "default=None if seeded else list(available_kinds)" in APP
+    assert 'st.session_state[kinds_key] = list(available_kinds)' not in APP

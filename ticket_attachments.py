@@ -18,6 +18,7 @@ import time
 import zipfile
 from io import BytesIO
 from pathlib import Path
+from typing import Any
 
 MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024
 MAX_SUBMISSION_BYTES = 50 * 1024 * 1024
@@ -214,8 +215,41 @@ def read_blob(storage_key: str, expected_sha256: str, expected_size: int) -> byt
     return content
 
 
-def persist_attachment(conn, ticket_id: int, upload: dict, username: str) -> tuple[bool, int | None]:
-    """Store bytes outside PG and link metadata in the caller's transaction."""
+ATTACHMENT_SCOPES = {"client": "Vai ao cliente", "internal": "Interno"}
+
+_SCOPE_COLUMN_SUPPORTED: bool | None = None
+
+
+def ticket_attachment_scope_supported(conn) -> bool:
+    """True when ticket_attachments.scope exists (bancos criados antes da 1.6.21).
+
+    O esquema novo já cria a coluna. Sem script de migração, bancos antigos
+    continuam funcionando com todos os anexos tratados como internos.
+    """
+    global _SCOPE_COLUMN_SUPPORTED
+    if _SCOPE_COLUMN_SUPPORTED is None:
+        try:
+            row = conn.execute(
+                "SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='ticket_attachments' AND column_name='scope'"
+            ).fetchone()
+            _SCOPE_COLUMN_SUPPORTED = row is not None
+        except Exception:
+            _SCOPE_COLUMN_SUPPORTED = False
+    return bool(_SCOPE_COLUMN_SUPPORTED)
+
+
+def normalize_attachment_scope(scope: Any) -> str:
+    """Only 'client' or 'internal'; anything else stays internal (never sent by e-mail)."""
+    return "client" if str(scope or "").strip().lower() == "client" else "internal"
+
+
+def persist_attachment(conn, ticket_id: int, upload: dict, username: str, scope: str = "internal") -> tuple[bool, int | None]:
+    """Store bytes outside PG and link metadata in the caller's transaction.
+
+    scope='client' marks files that may be sent with a reply e-mail; 'internal' files
+    stay in the ticket only.
+    """
+    scope = normalize_attachment_scope(scope)
     storage_key = store_blob(upload["content"], upload["sha256"])
     conn.execute(
         "INSERT INTO ticket_attachment_objects(sha256,storage_key,byte_size,mime_type,is_image) VALUES(%s,%s,%s,%s,%s) ON CONFLICT(sha256) DO NOTHING",
@@ -224,10 +258,21 @@ def persist_attachment(conn, ticket_id: int, upload: dict, username: str) -> tup
     obj = conn.execute("SELECT id,storage_key,byte_size,mime_type FROM ticket_attachment_objects WHERE sha256=%s", (upload["sha256"],)).fetchone()
     if not obj or obj["storage_key"] != storage_key or int(obj["byte_size"]) != upload["size"]:
         raise RuntimeError("Metadados do objeto não correspondem ao arquivo enviado.")
-    row = conn.execute(
-        "INSERT INTO ticket_attachments(ticket_id,object_id,original_filename,uploaded_by) VALUES(%s,%s,%s,%s) ON CONFLICT(ticket_id,object_id) DO NOTHING RETURNING id",
-        (int(ticket_id), int(obj["id"]), upload["filename"], str(username)[:200]),
-    ).fetchone()
+    if ticket_attachment_scope_supported(conn):
+        row = conn.execute(
+            "INSERT INTO ticket_attachments(ticket_id,object_id,original_filename,uploaded_by,scope) VALUES(%s,%s,%s,%s,%s) ON CONFLICT(ticket_id,object_id) DO UPDATE SET scope=EXCLUDED.scope WHERE ticket_attachments.scope<>EXCLUDED.scope RETURNING id,scope",
+            (int(ticket_id), int(obj["id"]), upload["filename"], str(username)[:200], scope),
+        ).fetchone()
+    else:
+        row = conn.execute(
+            "INSERT INTO ticket_attachments(ticket_id,object_id,original_filename,uploaded_by) VALUES(%s,%s,%s,%s) ON CONFLICT(ticket_id,object_id) DO NOTHING RETURNING id",
+            (int(ticket_id), int(obj["id"]), upload["filename"], str(username)[:200]),
+        ).fetchone()
+        if row:
+            row = dict(row, scope="internal")
+    # Same file re-sent with another scope: the row comes back only when the scope changed.
+    if row and str(row["scope"]) != scope:
+        return True, int(row["id"])
     return bool(row), int(row["id"]) if row else None
 
 
