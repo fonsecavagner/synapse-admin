@@ -1942,6 +1942,29 @@ def send_ticket_telegram_notification(ticket_id, event_type, details="", assigne
         return False
 
 
+IMAGE_PREVIEW_MIMES = frozenset({"image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp"})
+
+
+def attachment_is_previewable_image(mime_type, filename, content=None) -> bool:
+    """Allow preview only for raster images verified by magic bytes (never SVG: scripts inside SVG)."""
+    mime = str(mime_type or "").lower().strip()
+    if mime not in IMAGE_PREVIEW_MIMES:
+        return False
+    if content is None:
+        return True
+    if mime == "image/png":
+        return content.startswith(b"\x89PNG\r\n\x1a\n")
+    if mime == "image/jpeg":
+        return content.startswith(b"\xff\xd8\xff")
+    if mime == "image/gif":
+        return content.startswith((b"GIF87a", b"GIF89a"))
+    if mime == "image/webp":
+        return content[:4] == b"RIFF" and content[8:12] == b"WEBP"
+    if mime == "image/bmp":
+        return content.startswith(b"BM")
+    return False
+
+
 def notify_client_ticket_activity(ticket_id, *, email_address="", telegram_chat_id="", details=""):
     """Send an explicitly selected customer notice after confirmed machine work."""
     with db() as conn:
@@ -6981,7 +7004,7 @@ def _render_main_page_content():
                             notify_client = st.checkbox("Notificar o cliente sobre esta atividade", key=f"ticket_activity_notify_client_{tid}",
                                                         help="Desmarcada por padrão. Sem esta marcação, nada é enviado ao cliente.")
                             client_channels_selected: list[str] = []
-                            client_email_options = {"Não enviar e-mail": ""}
+                            client_email_options: dict[str, str] = {}
                             client_email_label = "Não enviar e-mail"
                             if notify_client:
                                 try:
@@ -6989,16 +7012,26 @@ def _render_main_page_content():
                                 except (TypeError, json.JSONDecodeError):
                                     client_preferences = []
                                 client_preferences = [channel for channel in client_preferences if channel in ("E-mail", "Telegram")] if isinstance(client_preferences, list) else []
+                                # E-mail é sempre o canal padrão do aviso.
+                                client_channels_selected_default = ["E-mail"] + [channel for channel in ("Telegram",) if channel in client_preferences]
+                                requester_address = str(ticket["requester_email"] or "").strip()
+                                if re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", requester_address):
+                                    client_email_options[f"{requester_address} · abertura do chamado"] = requester_address
                                 if ticket["client_id"]:
                                     with db() as conn:
                                         client_email_rows = conn.execute("SELECT email FROM clients WHERE id=%s AND TRIM(COALESCE(email,''))<>'' UNION ALL SELECT email FROM client_emails WHERE client_id=%s ORDER BY email", (ticket["client_id"], ticket["client_id"])).fetchall()
-                                    for index, email_row in enumerate(client_email_rows, start=1):
+                                    contact_index = 0
+                                    for email_row in client_email_rows:
                                         address = email_row["email"].strip()
-                                        if re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", address):
-                                            client_email_options[f"{address} · contato {index}"] = address
-                                notify_cols = st.columns([1, 1.2])
-                                client_channels_selected = notify_cols[0].multiselect("Canais deste aviso", ["E-mail", "Telegram"], default=client_preferences, key=f"ticket_activity_client_channels_{tid}", placeholder="Selecione os canais")
-                                client_email_label = notify_cols[1].selectbox("E-mail cadastrado do cliente", list(client_email_options), key=f"ticket_activity_client_email_{tid}")
+                                        if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", address) or address.lower() == requester_address.lower():
+                                            continue
+                                        contact_index += 1
+                                        client_email_options[f"{address} · contato {contact_index}"] = address
+                                client_email_options["Não enviar e-mail"] = ""
+                                notify_cols = st.columns([1, 1.2], vertical_alignment="bottom")
+                                client_channels_selected = notify_cols[0].multiselect("Canais deste aviso", ["E-mail", "Telegram"], default=client_channels_selected_default, key=f"ticket_activity_client_channels_{tid}", placeholder="Selecione os canais")
+                                client_email_label = notify_cols[1].selectbox("E-mail de resposta ao cliente", list(client_email_options), index=0, key=f"ticket_activity_client_email_{tid}",
+                                                                              help="Por padrão, o e-mail usado para abrir o chamado (solicitante).")
                                 if ticket["ticket_telegram_chat_id"]:
                                     st.caption("Chat Telegram do cliente configurado.")
                                 elif "Telegram" in client_channels_selected:
@@ -7082,18 +7115,35 @@ def _render_main_page_content():
                                 touch_ui_record_lock("ticket", tid)
                                 st.session_state[f"ticket_activity_notice_{tid}"] = notice
                                 st.rerun(scope="fragment")
+                ticket_files_by_id = {attached_file["id"]: attached_file for attached_file in ticket_file_rows}
+                image_preview_key = f"ticket_attachment_preview_{tid}"
                 if ticket_file_rows:
                     with st.expander(f"Anexos do chamado ({len(ticket_file_rows)})"):
                         for attached_file in ticket_file_rows:
                             file_mb = int(attached_file["byte_size"]) / (1024 * 1024)
                             scope_label = "Vai ao cliente" if str(attached_file["scope"] or "internal") == "client" else "🔒 Interno"
                             st.caption(f"{attached_file['original_filename']} · {file_mb:.2f} MiB · {scope_label} · enviado por {attached_file['uploaded_by']} · {format_server_datetime(attached_file['created_at'])}")
-                            if st.button("Preparar download", key=f"ticket_attachment_prepare_{attached_file['id']}"):
+                            preview_shown = st.session_state.get(image_preview_key) == attached_file["id"]
+                            attachment_actions = st.columns([1.5, 1.3, 3.2], vertical_alignment="center")
+                            if attachment_actions[0].button("Preparar download", key=f"ticket_attachment_prepare_{attached_file['id']}", width="stretch"):
                                 try:
                                     file_bytes = read_blob(attached_file["storage_key"], attached_file["sha256"].strip(), int(attached_file["byte_size"]))
                                     st.download_button("Baixar arquivo", data=file_bytes, file_name=attached_file["original_filename"], mime=attached_file["mime_type"], key=f"ticket_attachment_download_{attached_file['id']}")
                                 except Exception:
                                     st.error("Não foi possível validar ou ler o anexo. O arquivo pode estar ausente ou ter sido alterado.")
+                            if attachment_is_previewable_image(attached_file["mime_type"], attached_file["original_filename"]):
+                                if attachment_actions[1].button("Ocultar imagem" if preview_shown else "Exibir imagem", key=f"ticket_attachment_preview_button_{attached_file['id']}", width="stretch"):
+                                    st.session_state[image_preview_key] = None if preview_shown else attached_file["id"]
+                                    st.rerun(scope="fragment")
+                                if preview_shown:
+                                    try:
+                                        image_bytes = read_blob(attached_file["storage_key"], attached_file["sha256"].strip(), int(attached_file["byte_size"]))
+                                        if attachment_is_previewable_image(attached_file["mime_type"], attached_file["original_filename"], image_bytes):
+                                            st.image(image_bytes, caption=attached_file["original_filename"], width=640)
+                                        else:
+                                            st.error("O conteúdo do arquivo não corresponde a uma imagem suportada.")
+                                    except Exception:
+                                        st.error("Não foi possível ler a imagem. O arquivo pode estar ausente ou ter sido alterado.")
                 # ----------------------------------------------------------
                 # Linha do tempo
                 # ----------------------------------------------------------
@@ -7171,6 +7221,20 @@ def _render_main_page_content():
                                         st.write(visible_text)
                                 else:
                                     st.write(visible_text)
+                                if event.get("category") == "attachment":
+                                    timeline_file = ticket_files_by_id.get(event.get("source_id"))
+                                    if timeline_file and attachment_is_previewable_image(timeline_file["mime_type"], timeline_file["original_filename"]):
+                                        timeline_preview_shown = st.session_state.get(image_preview_key) == timeline_file["id"]
+                                        if st.button("Ocultar imagem" if timeline_preview_shown else "Exibir imagem", key=f"ticket_timeline_attachment_preview_{tid}_{timeline_file['id']}"):
+                                            st.session_state[image_preview_key] = None if timeline_preview_shown else timeline_file["id"]
+                                            st.rerun(scope="fragment")
+                                        if timeline_preview_shown:
+                                            try:
+                                                timeline_image = read_blob(timeline_file["storage_key"], timeline_file["sha256"].strip(), int(timeline_file["byte_size"]))
+                                                if attachment_is_previewable_image(timeline_file["mime_type"], timeline_file["original_filename"], timeline_image):
+                                                    st.image(timeline_image, caption=timeline_file["original_filename"], width=640)
+                                            except Exception:
+                                                st.error("Não foi possível ler a imagem. O arquivo pode estar ausente ou ter sido alterado.")
                                 if signature_text:
                                     if st.toggle("Mostrar assinatura de e-mail", key=f"ticket_sig_show_{tid}_{event_index}", value=False):
                                         st.caption(signature_text.replace("\n", " · "))

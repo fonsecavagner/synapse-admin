@@ -99,11 +99,11 @@ A interação usa três abas coloridas, cada uma com o seu próprio botão:
 
 **Tempo da atividade:** os campos Início e Fim começam **vazios** (nada é registrado por engano). Use o **cronômetro** (iniciar/pausar) ou preencha manualmente. O tempo total do chamado é exibido no resumo.
 
-**Notificar o cliente sobre esta atividade** é uma única caixa, **desmarcada por padrão**; só ao marcá-la o cliente recebe um e-mail com a descrição da atividade.
+**Notificar o cliente sobre esta atividade** é uma única caixa, **desmarcada por padrão**; só ao marcá-la o cliente recebe um e-mail com a descrição da atividade. Com a caixa marcada aparecem **Canais deste aviso** (sempre com **E-mail** marcado; Telegram opcional) e **E-mail de resposta ao cliente**, que já vem com o **e-mail usado para abrir o chamado** (solicitante). Os outros e-mails cadastrados do cliente aparecem logo abaixo, e **Não enviar e-mail** fica no fim da lista para quando quiser avisar só pelo Telegram.
 
 ### Anexos, histórico e respostas
 
-Anexos podem ser adicionados à resposta (vão ao cliente) ou à nota (internos). Cada anexo tem o rótulo **Vai ao cliente** ou **Interno** e o destino é validado no servidor. Os limites da aplicação são **20 MiB por arquivo**, **50 MiB por lote** e **10 arquivos**. A área de upload fala em português (**Escolher arquivos**, **Arraste o arquivo aqui ou use o botão ao lado**). Abra/baixe os anexos autorizados pelo diálogo. Não inclua segredos desnecessários.
+Anexos podem ser adicionados à resposta (vão ao cliente) ou à nota (internos). Cada anexo tem o rótulo **Vai ao cliente** ou **Interno** e o destino é validado no servidor. Os limites da aplicação são **20 MiB por arquivo**, **50 MiB por lote** e **10 arquivos**. A área de upload fala em português (**Escolher arquivos**, **Arraste o arquivo aqui ou use o botão ao lado**). Abra/baixe os anexos autorizados pelo diálogo. Anexos de imagem (PNG, JPEG, GIF, WebP e BMP) têm o botão **Exibir imagem / Ocultar imagem**, tanto na lista de anexos quanto na linha do tempo; o conteúdo é conferido pelo servidor antes de ser mostrado (SVG não é exibido por segurança). Não inclua segredos desnecessários.
 
 A **linha do tempo** reúne criação, mudanças de estado, atribuições, atividades, anexos e marcos do atendimento. Cada item recebe uma etiqueta: **Enviado ao cliente** (e-mails e avisos que saíram), **Recebido** (e-mails e respostas do solicitante), **🔒 Interno** (notas e atividades sem envio) e **Sistema** (status, prioridade, responsável, classificação). Use os botões **Mostrar** para filtrar. Códigos `[cid:…]` de imagens embutidas são ocultados e a assinatura do e-mail fica recolhida. Chamados Resolvidos/Fechados são somente leitura: reabra antes de editar.
 
