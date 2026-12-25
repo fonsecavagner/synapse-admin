@@ -31,7 +31,9 @@ var (
 	embeddedCacheAt       time.Time
 	embeddedCachedResults []PluginResult
 	embeddedCacheInterval = 5 * time.Minute
-	embeddedScriptTimeout = 4 * time.Second
+	// Alguns scripts (ex.: antivírus/EDR via SecurityCenter2 + Get-MpComputerStatus no
+	// PowerShell 5.1) levam alguns segundos na primeira chamada.
+	embeddedScriptTimeout = 8 * time.Second
 )
 
 // ListEmbeddedPlatformScripts returns all embedded builtin scripts active for the current OS

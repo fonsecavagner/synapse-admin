@@ -3,6 +3,8 @@
 O **Synapse Agent** é o agente oficial multiplataforma do Synapse Admin, escrito em **Go** e compilado como um **binário estático único (`CGO_ENABLED=0`)**. Ele opera em modo **push**: o agente sempre inicia a conexão de saída para a API do servidor Synapse Admin (porta padrão `8766`), usando criptografia assimétrica individual por máquina (`X25519 + Ed25519 + HKDF-SHA256 + AES-256-GCM`) e autenticação mútua.
 
 > **Versão 1.6.3 (agente) e servidor 1.6.16.** Corrige o `HTTP 500 internal_error` da telemetria (visto no primeiro pareamento do agente Windows): caracteres de controle (NUL) vindos do sistema são removidos antes da gravação, blocos opcionais (SCA, VULN, inventário de hardware, logs de segurança, SNMP, poda) rodam em savepoints e não derrubam mais a telemetria, e o esquema de telemetria é reconciliado no início do servidor (colunas ausentes e contadores INTEGER→BIGINT). Falhas restantes são gravadas em `logs/agent_ingest_errors.log` com uma `ref` que aparece na mensagem do agente. Também força UTF-8 nas coletas PowerShell do Windows.
+
+> **Versão 1.6.4 (agente) e servidor 1.6.17.** O check **Synapse: Windows Antivirus** passa a detectar, além do Microsoft Defender, **Sophos, Bitdefender, Kaspersky, ESET, CrowdStrike (Falcon) e SentinelOne**, consultando o Security Center (`root/SecurityCenter2`), programas instalados (registro), serviços e processos em execução; o resumo lista os produtos ativos, os parados e a idade das assinaturas, e o item fica **CRIT** quando nenhum antivírus/EDR está ativo. Corrige também o **falso CRIT de Windows Update** ("Windows Update pendentes: 0 … métricas fora do limite: updates_pending=0 (crítico ≤ 0), reboot_required=0 (crítico ≥ 0)"): a tabela de itens mostrava `0` em limiares vazios e, ao salvar, esses zeros viravam regras; agora limiar superior vale como **≥** e limiar mínimo como **≤** (direção enviada pelo agente com o prefixo `~`, ex. `av_enabled=1;~0;~0`), zeros gravados por engano são ignorados e células vazias significam **sem limiar**. Veja a seção **Limiares por item (WARN/CRIT)** abaixo.
 > **Versão 1.6.2 (agente).** Log local do serviço: quando o agente roda como serviço (sem console), ele grava `agent.log` ao lado do `config.json` (`C:\ProgramData\SynapseAgent\agent.log` no Windows, `/etc/synapse-agent/agent.log` no Linux, `/Library/Application Support/SynapseAgent/agent.log` no macOS), com 5 MiB por arquivo e 3 backups. `synapse-agent status` mostra o caminho e as 12 últimas linhas do log. Atualize os agentes com **Solicitar atualização segura** ou **Atualizar todos os agentes**.
 >
 > **Versão 1.6.1 (agente).** `install-service` agora é idempotente: em máquina já pareada, quando o serviço **SynapseAgent** já existe (Windows/SCM ou systemd), o comando informa que o serviço foi mantido em vez de falhar. Isso permite refazer o pareamento (revogar e refazer negociação) com `stop-service` › `enroll` › `install-service` › `start-service`. Atualize os agentes com **Solicitar atualização segura** ou **Atualizar todos os agentes**.
@@ -415,7 +417,7 @@ Além da telemetria principal (CPU, RAM, discos, rede, TCP, serviços, processos
 |---|---|---|
 | **Linux** (`linux-*`) | 31 | APT, Zypper, DNF/YUM, LVM, MDADM RAID, File Handles, nftables/iptables, NFS, Quotas, Bonding, DM-Multipath, Ceph, CUPS, Postfix/Mailq, Systemd failed units, IPMI, S.M.A.R.T., Dell OpenManage, ISC DHCPD, Docker Engine, Container interfaces, Logins ativos, SSHD config, IBM DB2, Oracle DB, SAP HANA, Antivírus Linux (ClamAV/Kaspersky/Symantec), Mailman, TSM Backup, Hardware RAID (StorCLI/MegaCLI) e NVIDIA GPU. |
 | **BSD / macOS** (`freebsd-*`, `openbsd-*`, `darwin-*`) | 12 | ZFS Pools, HAProxy, atualizações `pkg`/`syspatch`, PF Firewall, GEOM Mirror, FreeBSD Jails, CARP HA, Inodes BSD, S.M.A.R.T., SSHD config, Logins ativos e NTP BSD. |
-| **Windows** (`windows-*`) | 22 | Active Directory Replication, IIS App Pools, Hyper-V VMs, MSSQL Server, MS Exchange, Windows Update (WUA), Scheduled Tasks, Veeam Backup, Arcserve Backup, Citrix Farm, RDS Licenses, Windows DHCP Pools, Windows License, Impressoras Windows, NIC Teaming/Bonding, MPIO Multipath, Windows Defender/Antivírus, Hardware RAID (StorCLI), NVIDIA GPU, MySQL, Oracle DB e MS Office License. |
+| **Windows** (`windows-*`) | 22 | Active Directory Replication, IIS App Pools, Hyper-V VMs, MSSQL Server, MS Exchange, Windows Update (WUA), Scheduled Tasks, Veeam Backup, Arcserve Backup, Citrix Farm, RDS Licenses, Windows DHCP Pools, Windows License, Impressoras Windows, NIC Teaming/Bonding, MPIO Multipath, Antivírus/EDR (Defender, Sophos, Bitdefender, Kaspersky, ESET, CrowdStrike, SentinelOne), Hardware RAID (StorCLI), NVIDIA GPU, MySQL, Oracle DB e MS Office License. |
 | **Multiplataforma** (em todos os binários) | 12 | Apache `server-status`, Nginx `stub_status`, PostgreSQL, MySQL/MariaDB, Redis, MongoDB, DNS Resolver, JVM Jolokia, Crash Files, System Logwatch, Kernel TCP Sockets e Gateway Latency. |
 
 ---
@@ -485,6 +487,40 @@ Detalhes técnicos:
 - **NVMe no Linux:** o `smartctl` precisa de `CAP_SYS_ADMIN` para ler NVMe. A unidade blindada já permite SATA/SCSI (`CAP_SYS_RAWIO`); para NVMe, crie o drop-in `sudo systemctl edit SynapseAgent.service` com `CapabilityBoundingSet=... CAP_SYS_ADMIN` (mantendo as demais capacidades listadas em `systemctl cat SynapseAgent.service`).
 - **Limites do servidor:** até 64 discos por host; identificadores validados (`sda`, `nvme0n1` ou `UniqueId`; caminhos como `/dev/sda` são rejeitados); resultados são sanitizados antes de gravar.
 - **Testar no cliente:** `sudo smartctl -H -A /dev/sda` (Linux) ou `Get-PhysicalDisk | Get-StorageReliabilityCounter` (Windows, PowerShell como Administrador).
+
+## 6.4 Limiares por item (WARN/CRIT) e direção do alerta
+
+No painel do agente (**Monitoração › Agentes, Chaves e SNMP › Agentes configurados** › escolher cliente e agente › **Habilitar/desabilitar itens e thresholds**), a tabela mostra cada item monitorado com o valor atual e os limiares **Atenção (Warn)** e **Crítico (Crit)**. A partir do servidor 1.6.17:
+
+| Situação na tabela | Efeito |
+| --- | --- |
+| Célula **vazia** | Item **sem limiar**: o valor não gera alerta por limiar. |
+| Só **Warn** preenchido (ex.: 5) | Alerta **WARN** quando o valor for **≥ 5**. |
+| **Warn 5** e **Crit 0** (Crit menor que Warn) | Limiar **mínimo**: **CRIT** quando o valor for **≤ 0** (útil para espaço livre, porcentagem de saúde etc.). |
+| Limiares iguais aos do check | Nada é gravado; o check continua com seus limites padrão. |
+
+Os limiares do próprio check aparecem pré-preenchidos; só o que o administrador alterar é gravado. Apagar uma célula que vinha do check grava "sem limite" para aquele item. Regras antigas com `0` gravadas por engano pela tabela anterior (métrica sem limiar exibida como `0`) são ignoradas no cálculo e removidas na próxima gravação.
+
+**Falso alerta de Windows Update (corrigido).** A mensagem `Windows Update pendentes: 0 (segurança: 0) · Reboot pendente: Não · métricas fora do limite: updates_pending=0 (crítico ≤ 0), reboot_required=0 (crítico ≥ 0)` acontecia porque a tabela anterior mostrava `0` nas células vazias de métricas sem limiar (`updates_pending` só tem Warn 5; `reboot_required` não tem limiar). Ao salvar a configuração do agente, esses zeros viravam regras e o servidor, seguindo a convenção do performance data, tratava `Crit 0 < Warn 5` como "mínimo" (CRIT quando ≤ 0) e `≥ 0` como "máximo" (sempre verdadeiro). Agora:
+
+- a tabela exibe célula vazia (não `0`) para limiares inexistentes;
+- zeros gravados por engano são descartados no cálculo;
+- o agente 1.6.4 marca a direção de cada métrica no performance data: `~` antes do limiar indica **mínimo** (ex.: `av_active_products=1;~0;~0|av_enabled=1;~0;~0|sig_age_days=2;7;14`), e `reboot_required` passa a levar `Warn 1`;
+- servidores e agentes antigos continuam compatíveis (a direção é inferida pela convenção `crit < warn`).
+
+### Check Synapse: Windows Antivirus (agente 1.6.4)
+
+| Produto | Fontes de detecção |
+| --- | --- |
+| Microsoft Defender | `Get-MpComputerStatus`, serviço `WinDefend`, Security Center |
+| Sophos | Security Center, registro ("Sophos…"), serviços `SAVService`, `SophosEndpointDefenseService`, `SophosSystemProtectionService`, `SophosFileScannerService`, `SophosHealthService`…, processos `SAVService`, `savonaccess`, `SophosFS` |
+| Bitdefender | Security Center, registro, serviços `VSSERV`, `BDAuxSvc`, `BDAgent`, processos `vsserv`, `bdservicehost`, `bdagent` |
+| Kaspersky | Security Center, registro, serviço `AVP`, processo `avp` |
+| ESET | Security Center, registro, serviço `ESET Service`/`ekrn`, processo `ekrn` |
+| CrowdStrike Falcon | Security Center, registro, serviços `CSFalconService`, `CSFalconContainer` |
+| SentinelOne | Security Center, registro, serviços `SentinelAgent`, `SentinelHelperService`, `SentinelStaticEngine`… |
+
+Métricas enviadas: `av_active_products` (quantidade de produtos ativos, mínimo, CRIT em 0), `av_enabled` (1 quando há algum produto com proteção em tempo real, mínimo, CRIT em 0) e `sig_age_days` (maior idade de assinaturas conhecida; WARN acima de 7 e CRIT acima de 14 dias). O resumo mostra os produtos **ativos** e **inativos**; o Defender desligado porque outro antivírus/EDR assumiu não é listado como falha. Máquinas sem nenhum antivírus/EDR ativo ficam **CRIT**.
 
 ## 7. Operação, revogação e solução de problemas
 
@@ -577,6 +613,8 @@ No macOS o binário fica em `/usr/local/bin/synapse-agent` e a configuração em
 | Pareou, mas o painel só mostra o contato do `enroll` | Serviço não está rodando (o `enroll` não inicia o serviço) ou falha em cada ciclo | Windows: `Get-Service SynapseAgent` e `synapse-agent.exe status --config C:\ProgramData\SynapseAgent\config.json` (mostra "Último erro de envio" e as últimas linhas de `agent.log`). Linux: `systemctl status SynapseAgent` e `journalctl -u SynapseAgent -n 30`. Teste um envio manual: `synapse-agent once`. |
 | Agente aparece `OFFLINE` após revogação | Chave antiga foi revogada pelo administrador | Gere novo token em **Agentes, Chaves e SNMP** e rode novo `enroll` no cliente. |
 | `erro no servidor de telemetria (HTTP 500): internal_error (ref=…)` | O servidor recusou gravar algum dado deste host (dado inválido enviado pelo agente ou estrutura de banco desatualizada) | Desde o servidor 1.6.16, a falha é registrada em `logs/agent_ingest_errors.log` (no diretório do servidor; `SYNAPSE_LOG_DIR` altera o local) com a `ref` exibida pelo agente, a tabela/coluna e o erro do PostgreSQL. SCA, VULN, inventário de hardware, logs de segurança e SNMP já não derrubam a telemetria principal. Peça o trecho do log com aquela `ref` ao suporte. |
+| `Windows Update pendentes: 0 … métricas fora do limite: updates_pending=0 (crítico ≤ 0)` (falso CRIT) | Regras com `0` gravadas pela tabela antiga de itens | Corrigido no servidor 1.6.17 e no agente 1.6.4. Atualize servidor e agente; a regra errada é ignorada e some ao salvar a configuração do agente novamente (seção **6.4 Limiares por item**). |
+| `Synapse: Windows Antivirus`: nenhum produto ativo / CRIT em máquina com antivírus | Antivírus desligado, serviço parado, assinaturas > 14 dias ou produto não reconhecido | O resumo do item lista os produtos encontrados (ativos e inativos). Inicie o serviço, atualize as assinaturas ou abra o console do produto. Produtos não suportados: `synapse-agent checks results` no cliente mostra o resultado detalhado. |
 
 #### Diagnóstico de `HTTP 500 internal_error`
 
@@ -587,6 +625,12 @@ No macOS o binário fica em `/usr/local/bin/synapse-agent` e a configuração em
    - `42703 column ... does not exist`: banco criado por versão antiga sem alguma coluna (corrigido automaticamente na 1.6.16);
    - `22021 ... NUL (0x00) bytes`: texto com caracteres de controle vindo do sistema (agora removidos pelo servidor).
 4. Se a falha persistir depois da 1.6.16, envie ao suporte o bloco do log (JSON + traceback) correspondente à `ref`.
+
+#### Novidades do agente 1.6.4
+
+- Check **Synapse: Windows Antivirus** cobre Defender, Sophos, Bitdefender, Kaspersky, ESET, CrowdStrike e SentinelOne (Security Center, registro, serviços e processos).
+- Direção de limiares no performance data (`~` = mínimo); métricas `av_active_products`, `av_enabled` e `sig_age_days`; `reboot_required` com `Warn 1` no check **Synapse: OS Updates & Reboot**.
+- Timeout dos checks embarcados de 4 s para 8 s (consultas de antivírus no PowerShell 5.1).
 
 #### Novidades do agente 1.6.3
 

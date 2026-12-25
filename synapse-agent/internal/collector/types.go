@@ -215,7 +215,17 @@ type PluginMetric struct {
 	Crit  *float64 `json:"crit,omitempty"`
 	Min   *float64 `json:"min,omitempty"`
 	Max   *float64 `json:"max,omitempty"`
+	// Dir indica a direção dos limiares: "min" (alerta quando o valor fica ABAIXO do
+	// limiar, como espaço livre em disco) ou "max" (alerta quando fica ACIMA, como uso
+	// de CPU). Vazio = inferido pelos próprios limiares.
+	Dir string `json:"dir,omitempty"`
 }
+
+// Direções de limiar aceitas em PluginMetric.Dir.
+const (
+	MetricDirMin = "min"
+	MetricDirMax = "max"
+)
 
 type PluginResult struct {
 	Name     string         `json:"name"`

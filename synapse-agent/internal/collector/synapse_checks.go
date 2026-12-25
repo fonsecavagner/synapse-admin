@@ -439,7 +439,7 @@ func checkOSUpdatesAndReboot(ctx context.Context) *PluginResult {
 		summary := fmt.Sprintf("Atualizações pendentes (%s): %d (segurança: %d) · Reboot pendente: %s",
 			pkgMgr, pending, secPending, map[bool]string{true: "Sim", false: "Não"}[rebootReq > 0])
 		wUpd, cSec := 10.0, 10.0
-		wSec := 1.0
+		wSec, wReboot := 1.0, 1.0
 		return &PluginResult{
 			Name:    "Synapse: OS Updates & Reboot",
 			Status:  st,
@@ -448,7 +448,7 @@ func checkOSUpdatesAndReboot(ctx context.Context) *PluginResult {
 			Metrics: []PluginMetric{
 				{Name: "updates_pending", Value: float64(pending), Unit: "", Warn: &wUpd},
 				{Name: "security_updates_pending", Value: float64(secPending), Unit: "", Warn: &wSec, Crit: &cSec},
-				{Name: "reboot_required", Value: rebootReq, Unit: ""},
+				{Name: "reboot_required", Value: rebootReq, Unit: "", Warn: &wReboot, Dir: MetricDirMax},
 			},
 		}
 	}
@@ -492,6 +492,7 @@ func checkOSUpdatesAndReboot(ctx context.Context) *PluginResult {
 		msg := fmt.Sprintf("Windows Update pendentes: %d (segurança: %d) · Reboot pendente: %s",
 			pending, secPending, map[bool]string{true: "Sim", false: "Não"}[rebootReq > 0])
 		wUpd, wSec, cSec := 5.0, 1.0, 5.0
+		wReboot := 1.0
 		return &PluginResult{
 			Name:    "Synapse: OS Updates & Reboot",
 			Status:  st,
@@ -500,7 +501,7 @@ func checkOSUpdatesAndReboot(ctx context.Context) *PluginResult {
 			Metrics: []PluginMetric{
 				{Name: "updates_pending", Value: float64(pending), Unit: "", Warn: &wUpd},
 				{Name: "security_updates_pending", Value: float64(secPending), Unit: "", Warn: &wSec, Crit: &cSec},
-				{Name: "reboot_required", Value: rebootReq, Unit: ""},
+				{Name: "reboot_required", Value: rebootReq, Unit: "", Warn: &wReboot, Dir: MetricDirMax},
 			},
 		}
 	}

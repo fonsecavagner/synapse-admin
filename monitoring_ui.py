@@ -125,6 +125,8 @@ from telemetry import (
     normalize_snmp_monitoring_policy,
     normalize_nagvis_markers,
     normalize_thresholds,
+    limit_breached,
+    metric_direction,
     open_telemetry_db,
     ensure_telemetry_schema,
     parse_mib_file,
@@ -2126,9 +2128,10 @@ def _build_custom_metric_render_data(
         w_v = float(warn_th) if warn_th is not None else (float(found_m["warn"]) if found_m.get("warn") is not None else None)
         c_v = float(crit_th) if crit_th is not None else (float(found_m["crit"]) if found_m.get("crit") is not None else None)
         max_val = 100.0 if unit == "%" else max(value * 1.35, float(c_v or 0), float(w_v or 0), 10.0)
-        if c_v is not None and value >= c_v:
+        _dir = metric_direction({**found_m, "warn": w_v, "crit": c_v})
+        if limit_breached(value, c_v, _dir):
             status_color, status_badge = "#EF4444", "CRIT"
-        elif w_v is not None and value >= w_v:
+        elif limit_breached(value, w_v, _dir):
             status_color, status_badge = "#F59E0B", "WARN"
         else:
             pl_st = str(found_pl.get("status") or "OK").upper()
@@ -3685,6 +3688,42 @@ def _item_limit_or_none(value: Any) -> float | None:
     return num
 
 
+def _legacy_zero_limit_artifact(field: str, limit: float | None, rule: dict[str, Any], d_warn: float | None, d_crit: float | None) -> bool:
+    """``0`` gravado pela tabela antiga em métricas que não tinham limiar (mesma regra do servidor).
+
+    A tabela mostrava ``0`` em células vazias; ao salvar, esses zeros viravam regras e o
+    servidor marcava como CRIT qualquer valor (``reboot_required=0`` → "crítico ≥ 0").
+    Um ``0`` que difere do limiar real do check, com o outro limiar igual ao do check, só
+    pode ter vindo da tabela antiga; uma configuração intencional de limiar mínimo altera
+    os dois limiares e é preservada."""
+    if limit is None or limit != 0:
+        return False
+    if field == "warn" and "crit" not in rule:
+        return False  # "warn=0" isolado é um limiar aceito explicitamente
+    if (d_warn if field == "warn" else d_crit) == 0:
+        return False
+    eff_warn = _item_limit_or_none(rule.get("warn")) if "warn" in rule else d_warn
+    eff_crit = _item_limit_or_none(rule.get("crit")) if "crit" in rule else d_crit
+    if eff_warn is not None and eff_crit is not None and eff_crit < eff_warn:
+        new_warn = _item_limit_or_none(rule.get("warn")) if "warn" in rule else None
+        if new_warn is not None and new_warn > 0 and new_warn != d_warn:
+            return False  # limiar mínimo intencional (Crit menor que Warn, com Warn novo)
+    return True
+
+
+def _clean_item_rule(rule: dict[str, Any], d_warn: float | None, d_crit: float | None) -> dict[str, Any]:
+    """Remove de uma regra gravada os zeros que a tabela antiga inventou para limiares vazios."""
+    out: dict[str, Any] = {k: v for k, v in (rule or {}).items() if k not in ("warn", "crit")}
+    for field, default in (("warn", d_warn), ("crit", d_crit)):
+        if field not in rule:
+            continue
+        limit = _item_limit_or_none(rule.get(field))
+        if _legacy_zero_limit_artifact(field, limit, rule, d_warn, d_crit):
+            continue
+        out[field] = limit
+    return out
+
+
 def _item_value_text(value: Any, unit: str = "") -> str:
     try:
         num = float(value)
@@ -3742,16 +3781,16 @@ def build_agent_item_rule_rows(
     keys: list[str] = []
     defaults: list[tuple[float | None, float | None]] = []
     for key, label, value, unit, d_warn, d_crit in system_rows:
-        rule = item_rules.get(key, {})
+        rule = _clean_item_rule(item_rules.get(key, {}), d_warn, d_crit)
         default_enabled = key not in AGENT_ITEM_DEFAULT_DISABLED
-        warn = rule.get("warn", d_warn)
-        crit = rule.get("crit", d_crit)
+        warn = rule["warn"] if "warn" in rule else d_warn
+        crit = rule["crit"] if "crit" in rule else d_crit
         rows.append({
             "Habilitado": bool(rule.get("enabled", default_enabled)),
             "Item monitorado": f"Sistema · {label}",
             "Valor atual": _item_value_text(value, unit),
-            "Atenção (Warn)": float(warn),
-            "Crítico (Crit)": float(crit),
+            "Atenção (Warn)": float("nan") if warn is None else float(warn),
+            "Crítico (Crit)": float("nan") if crit is None else float(crit),
         })
         keys.append(key)
         is_default_disabled = key in AGENT_ITEM_DEFAULT_DISABLED
@@ -3761,20 +3800,19 @@ def build_agent_item_rule_rows(
         for metric in sorted(observed_metrics.get(plugin_key, []), key=lambda m: str(m.get("name")).casefold()):
             metric_name = " ".join(str(metric.get("name") or "").split())[:120]
             key = f"plugin_metric:{plugin_name}::{metric_name}"
-            rule = item_rules.get(key, {})
             m_warn = _item_limit_or_none(metric.get("warn"))
             m_crit = _item_limit_or_none(metric.get("crit"))
+            rule = _clean_item_rule(item_rules.get(key, {}), m_warn, m_crit)
             unit = str(metric.get("unit") or "").strip()[:16]
-            r_warn = rule.get("warn")
-            r_warn = m_warn if r_warn is None else r_warn
-            r_crit = rule.get("crit")
-            r_crit = m_crit if r_crit is None else r_crit
+            r_warn = rule["warn"] if "warn" in rule else m_warn
+            r_crit = rule["crit"] if "crit" in rule else m_crit
             rows.append({
                 "Habilitado": bool(rule.get("enabled", True)),
                 "Item monitorado": f"{plugin_name} · {metric_name}",
                 "Valor atual": _item_value_text(metric.get("value"), unit),
-                "Atenção (Warn)": float(r_warn if r_warn is not None else 0.0),
-                "Crítico (Crit)": float(r_crit if r_crit is not None else 0.0),
+                # Célula vazia = sem limiar (nunca gravar 0 por engano em métricas sem limiar).
+                "Atenção (Warn)": float("nan") if r_warn is None else float(r_warn),
+                "Crítico (Crit)": float("nan") if r_crit is None else float(r_crit),
             })
             keys.append(key)
             defaults.append((m_warn, m_crit))
@@ -3819,10 +3857,17 @@ def parse_agent_item_rule_rows(
             continue
         if not enabled:
             rule["enabled"] = False
-        if warn is not None and (d_warn is None or abs(warn - d_warn) > 1e-9):
-            rule["warn"] = warn
-        if crit is not None and (d_crit is None or abs(crit - d_crit) > 1e-9):
-            rule["crit"] = crit
+        for field, value, default in (("warn", warn, d_warn), ("crit", crit, d_crit)):
+            if value is None:
+                # Célula apagada: se o check define um limiar, grava "sem limite" (null);
+                # se o check não define nada, não grava nada.
+                if default is not None:
+                    rule[field] = None
+                continue
+            if _legacy_zero_limit_artifact(field, value, {"warn": warn, "crit": crit}, d_warn, d_crit):
+                continue
+            if default is None or abs(value - default) > 1e-9:
+                rule[field] = value
         if rule:
             result[key] = rule
     return result
@@ -3847,8 +3892,8 @@ def render_agent_item_rule_editor(st, machine_id: int, rows: list[dict[str, Any]
             "Habilitado": st.column_config.CheckboxColumn("Habilitado", help="Desmarcar remove o item da monitoração deste host (alertas, estatísticas e inventário).", default=True),
             "Item monitorado": st.column_config.TextColumn("Item monitorado", width="large"),
             "Valor atual": st.column_config.TextColumn("Valor atual", help="Último valor reportado pelo agente.", width="small"),
-            "Atenção (Warn)": st.column_config.NumberColumn("Atenção (Warn)", help="Limiar WARN. Use Crit menor que Warn para alertar quando o valor ficar ABAIXO do limite.", format="%g", min_value=-1e15, max_value=1e15),
-            "Crítico (Crit)": st.column_config.NumberColumn("Crítico (Crit)", help="Limiar CRIT. Use Crit menor que Warn para alertar quando o valor ficar ABAIXO do limite.", format="%g", min_value=-1e15, max_value=1e15),
+            "Atenção (Warn)": st.column_config.NumberColumn("Atenção (Warn)", help="Limiar WARN. Vazio = sem limiar. Para alertar quando o valor ficar ABAIXO do limite, informe o Crit menor que o Warn.", format="%g", min_value=-1e15, max_value=1e15),
+            "Crítico (Crit)": st.column_config.NumberColumn("Crítico (Crit)", help="Limiar CRIT. Vazio = sem limiar. Para alertar quando o valor ficar ABAIXO do limite, informe o Crit menor que o Warn.", format="%g", min_value=-1e15, max_value=1e15),
         },
     )
 

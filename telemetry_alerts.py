@@ -80,26 +80,55 @@ def _fmt_number(value: float) -> str:
     return f"{value:.2f}".rstrip("0").rstrip(".")
 
 
+def _metric_limit(value: Any) -> float | None:
+    """Limiar finito ou ``None`` (ausente/inválido)."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        num = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return num if math.isfinite(num) else None
+
+
+def metric_direction(metric: dict[str, Any]) -> str:
+    """``min`` (alerta no limiar ou abaixo) ou ``max`` (no limiar ou acima).
+
+    Usa ``dir`` enviado pelo agente; sem ele, aplica a convenção do performance data
+    (crit < warn = limiar mínimo). Limiar ``0`` isolado não transforma qualquer valor
+    em violação: só é avaliado o limiar efetivamente configurado."""
+    raw = str(metric.get("dir") or "").strip().lower()
+    if raw in ("min", "lower", "<"):
+        return "min"
+    if raw in ("max", "upper", ">"):
+        return "max"
+    warn_f = _metric_limit(metric.get("warn"))
+    crit_f = _metric_limit(metric.get("crit"))
+    if warn_f is not None and crit_f is not None and crit_f < warn_f:
+        return "min"
+    return "max"
+
+
+def _breaches(value: float, limit: float | None, direction: str) -> bool:
+    if limit is None:
+        return False
+    return value <= limit if direction == "min" else value >= limit
+
+
 def _metric_breached(metric: dict[str, Any]) -> str:
-    """Return 'crítico'/'alerta'/'' when a plugin metric exceeds its crit/warn threshold."""
+    """Return 'crítico'/'alerta'/'' when a plugin metric violates its crit/warn threshold."""
     try:
         value = float(metric.get("value"))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return ""
     if not math.isfinite(value):
         return ""
-    warn = metric.get("warn")
-    crit = metric.get("crit")
-    try:
-        crit_f = float(crit) if crit is not None else None
-        warn_f = float(warn) if warn is not None else None
-    except (TypeError, ValueError):
-        return ""
-    # Limiares "máximos" (crit > warn) ou "mínimos" (crit < warn), como no formato de performance data.
-    lower_bound = crit_f is not None and warn_f is not None and crit_f < warn_f
-    if crit_f is not None and (value <= crit_f if lower_bound else value >= crit_f):
+    warn_f = _metric_limit(metric.get("warn"))
+    crit_f = _metric_limit(metric.get("crit"))
+    direction = metric_direction(metric)
+    if _breaches(value, crit_f, direction):
         return "crítico"
-    if warn_f is not None and (value <= warn_f if lower_bound else value >= warn_f):
+    if _breaches(value, warn_f, direction):
         return "alerta"
     return ""
 
@@ -126,9 +155,7 @@ def _plugin_broken_metrics(plugin: dict[str, Any], level: str) -> list[str]:
             limit = _fmt_number(float(metric.get(limit_key)))
         except (TypeError, ValueError):
             limit = "?"
-        warn_f = metric.get("warn")
-        crit_f = metric.get("crit")
-        symbol = "≤" if (warn_f is not None and crit_f is not None and float(crit_f) < float(warn_f)) else "≥"
+        symbol = "≤" if metric_direction(metric) == "min" else "≥"
         out.append(f"{name}={value}{(' ' + unit) if unit else ''} ({kind} {symbol} {limit})")
     if not out and str(level).upper() == "CRIT":
         return _plugin_broken_metrics(plugin, "WARN")

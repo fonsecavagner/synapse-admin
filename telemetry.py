@@ -1816,18 +1816,47 @@ def normalize_agent_item_rules(raw: Any) -> dict[str, dict[str, Any]]:
         if key.startswith("system:") and key not in AGENT_SYSTEM_ITEM_KEYS:
             continue
         rule: dict[str, Any] = {"enabled": bool(raw_rule.get("enabled", True))}
-        warn = _item_rule_limit(raw_rule.get("warn"))
-        crit = _item_rule_limit(raw_rule.get("crit"))
-        if warn is not None:
-            rule["warn"] = warn
-        if crit is not None:
-            rule["crit"] = crit
+        for field in ("warn", "crit"):
+            if field not in raw_rule:
+                continue
+            limit = _item_rule_limit(raw_rule.get(field))
+            # ``null`` explícito = sem limite (o administrador apagou o limiar do check).
+            if limit is not None or raw_rule.get(field) is None:
+                rule[field] = limit
         rules[key] = rule
     return rules
 
 
-def _plugin_metric_level(metric: dict[str, Any]) -> int:
-    """0=OK, 1=WARN, 2=CRIT; limiar mínimo quando crit < warn (mesma regra do formato de performance data)."""
+def metric_direction(metric: dict[str, Any]) -> str:
+    """Direção dos limiares de uma métrica de plugin: ``min`` (alerta quando o valor fica
+    NO limiar ou abaixo, ex. espaço livre) ou ``max`` (alerta quando fica NO limiar ou
+    acima, ex. uso de CPU). O agente envia ``dir`` explicitamente (limiares ``~`` no
+    performance data); sem ``dir``, usa-se a convenção do performance data (crit < warn =
+    mínimo). Métricas sem limiar algum são ``max``, mas sem limiar nada é avaliado."""
+    raw = str(metric.get("dir") or "").strip().lower() if isinstance(metric, dict) else ""
+    if raw in ("min", "lower", "<"):
+        return "min"
+    if raw in ("max", "upper", ">"):
+        return "max"
+    if isinstance(metric, dict):
+        warn = _item_rule_limit(metric.get("warn"))
+        crit = _item_rule_limit(metric.get("crit"))
+        if warn is not None and crit is not None and crit < warn:
+            return "min"
+    return "max"
+
+
+def limit_breached(value: float, limit: float | None, direction: str) -> bool:
+    """``True`` quando ``value`` viola ``limit`` na direção informada."""
+    if limit is None:
+        return False
+    return value <= limit if direction == "min" else value >= limit
+
+
+def plugin_metric_level(metric: dict[str, Any]) -> int:
+    """0=OK, 1=WARN, 2=CRIT para uma métrica de plugin, respeitando a direção dos limiares."""
+    if not isinstance(metric, dict):
+        return 0
     try:
         value = float(metric.get("value"))
     except (TypeError, ValueError, OverflowError):
@@ -1836,12 +1865,70 @@ def _plugin_metric_level(metric: dict[str, Any]) -> int:
         return 0
     warn = _item_rule_limit(metric.get("warn"))
     crit = _item_rule_limit(metric.get("crit"))
-    lower_bound = crit is not None and warn is not None and crit < warn
-    if crit is not None and (value <= crit if lower_bound else value >= crit):
+    direction = metric_direction(metric)
+    if limit_breached(value, crit, direction):
         return 2
-    if warn is not None and (value <= warn if lower_bound else value >= warn):
+    if limit_breached(value, warn, direction):
         return 1
     return 0
+
+
+_plugin_metric_level = plugin_metric_level  # nome anterior, mantido para compatibilidade
+
+
+def _is_legacy_zero_limit(field: str, limit: float, rule: dict[str, Any], metric: dict[str, Any]) -> bool:
+    """Detecta limiar ``0`` gravado por engano pela tabela antiga da interface.
+
+    A tabela mostrava ``0`` nas células de métricas que não tinham limiar; ao salvar a
+    configuração, esses zeros viravam regras e marcavam como CRIT qualquer valor
+    (``updates_pending=0`` com ``crit=0`` → "crítico ≤ 0"; ``reboot_required=0`` com
+    ``warn=0/crit=0`` → "≥ 0").
+
+    Regra: um limiar ``0`` que difere do limiar real do check, com o outro limiar
+    mantido igual ao do check, só pode ter vindo da tabela antiga (ninguém escolhe
+    "crítico quando o valor ≥ 0"). Uma configuração intencional de limiar mínimo
+    (ex.: ``warn=10, crit=0``) altera os dois limiares e é preservada, assim como
+    métricas cujo check já define ``0`` (``av_enabled=1;~0;~0``)."""
+    if limit != 0:
+        return False
+    if field == "warn" and "crit" not in rule:
+        return False  # "warn=0" isolado é um limiar aceito explicitamente
+    if _item_rule_limit(metric.get(field)) == 0:
+        return False
+    rule_warn = _item_rule_limit(rule.get("warn")) if "warn" in rule else _item_rule_limit(metric.get("warn"))
+    rule_crit = _item_rule_limit(rule.get("crit")) if "crit" in rule else _item_rule_limit(metric.get("crit"))
+    if rule_warn is not None and rule_crit is not None and rule_crit < rule_warn:
+        # par de limiar mínimo (crit < warn): intencional só se a regra também trocou o Warn
+        # por um valor positivo; senão é o "crit=0" da tabela antiga ao lado do Warn do check.
+        new_warn = _item_rule_limit(rule.get("warn")) if "warn" in rule else None
+        if new_warn is not None and new_warn > 0 and _limit_changed(new_warn, _item_rule_limit(metric.get("warn"))):
+            return False
+    return True
+
+
+def _limit_changed(new: float | None, original: float | None) -> bool:
+    """``True`` quando a regra muda de fato o limiar do check (``0`` equivale a ausente)."""
+    if new is None:
+        return original is not None
+    if original is None:
+        return new != 0
+    return new != original
+
+
+def apply_metric_rule(metric: dict[str, Any], rule: dict[str, Any]) -> dict[str, Any]:
+    """Aplica ``warn``/``crit`` da regra por item sobre a métrica (``None`` remove o limiar)."""
+    adjusted = dict(metric)
+    for field in ("warn", "crit"):
+        if field not in rule:
+            continue
+        limit = rule.get(field)
+        if limit is None:
+            adjusted.pop(field, None)
+            continue
+        if _is_legacy_zero_limit(field, float(limit), rule, metric):
+            continue
+        adjusted[field] = limit
+    return adjusted
 
 
 def apply_agent_item_rules(payload: dict[str, Any], rules: dict[str, Any] | None) -> dict[str, Any]:
@@ -1881,6 +1968,7 @@ def apply_agent_item_rules(payload: dict[str, Any], rules: dict[str, Any] | None
             new_plugins.append(plugin)
             continue
         overridden = False
+        removed = False
         new_metrics: list[Any] = []
         for metric in metrics:
             if not isinstance(metric, dict):
@@ -1892,20 +1980,32 @@ def apply_agent_item_rules(payload: dict[str, Any], rules: dict[str, Any] | None
                 continue
             overridden = True
             if rule.get("enabled") is False:
+                removed = True
                 continue
-            adjusted = dict(metric)
-            if "warn" in rule:
-                adjusted["warn"] = rule["warn"]
-            if "crit" in rule:
-                adjusted["crit"] = rule["crit"]
-            new_metrics.append(adjusted)
+            new_metrics.append(apply_metric_rule(metric, rule))
         if not overridden:
+            new_plugins.append(plugin)
+            continue
+        has_limits = any(
+            _item_rule_limit(m.get("warn")) is not None or _item_rule_limit(m.get("crit")) is not None
+            for m in new_metrics if isinstance(m, dict)
+        )
+        if not has_limits and not removed:
+            # Nenhum limiar em jogo: vale a avaliação do próprio check (ex.: reboot pendente).
             new_plugins.append(plugin)
             continue
         updated = dict(plugin)
         updated["metrics"] = new_metrics
         computed = level_label[max((_plugin_metric_level(m) for m in new_metrics if isinstance(m, dict)), default=0)]
         original = str(plugin.get("status") or "").upper()
+        unlimited = any(
+            isinstance(m, dict) and _item_rule_limit(m.get("warn")) is None and _item_rule_limit(m.get("crit")) is None
+            for m in new_metrics
+        )
+        if computed == "OK" and unlimited and original in ("WARN", "CRIT"):
+            # Métricas sem limiar (ex.: reboot pendente em agentes antigos) refletem a lógica do
+            # próprio check, que não pode ser recalculada aqui: o estado do check é preservado.
+            computed = original
         if original in ("UNKNOWN", "") and computed == "OK":
             computed = original or "UNKNOWN"
         updated["status"] = computed
@@ -3631,6 +3731,7 @@ def _validate_rest_api_plugin_results(payload: dict[str, Any], monitoring_rules:
             result["metrics"] = [{
                 "name": "value", "value": value, "unit": str(spec.get("unit") or "")[:16],
                 "warn": warn, "crit": crit,
+                "dir": "min" if direction == "lower_is_worse" else "max",
             }]
         elif raw.get("metrics") not in (None, []):
             continue
