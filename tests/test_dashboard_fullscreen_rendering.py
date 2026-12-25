@@ -127,9 +127,13 @@ def test_fullscreen_exit_restores_originating_page_and_tab_before_tabs_render():
     exit_trigger = MONITORING_UI.index('fs_trigger = st.session_state.pop("dash_fullscreen_trigger_js", None)')
     restore_page = MONITORING_UI.index('return_page = st.session_state.pop("dash_fullscreen_return_page", None)', exit_trigger)
     restore_tab = MONITORING_UI.index('return_tab = st.session_state.pop("dash_fullscreen_return_tab", None)', restore_page)
-    render_tabs = MONITORING_UI.index('tabs = st.tabs(tab_names, key="monitoring_main_tabs"', restore_tab)
+    render_tabs = MONITORING_UI.index('tabs = st.tabs(tab_names, key=MON_MAIN_TABS_KEY', restore_tab)
     assert exit_trigger < restore_page < restore_tab < render_tabs
-    assert 'st.session_state["dash_fullscreen_return_tab"] = st.session_state.get("monitoring_main_tabs", "Dashboards Personalizados")' in MONITORING_UI
+    assert 'st.session_state["dash_fullscreen_return_tab"] = st.session_state.get("monitoring_main_tabs", MON_MAIN_TAB_DASHBOARDS)' in MONITORING_UI
+    assert 'MON_MAIN_TAB_DASHBOARDS = "Dashboards"' in MONITORING_UI
+    # Sessões antigas guardam o rótulo "Dashboards Personalizados": migrar antes das abas.
+    assert MONITORING_UI.index("_migrate_monitoring_tab_state(st, tab_names, admin_tab_names)") < render_tabs
+    assert '"Dashboards Personalizados": MON_MAIN_TAB_DASHBOARDS' in MONITORING_UI
 
 
 def test_client_overview_fullscreen_uses_client_route_and_persists_aspect_ratio():
@@ -147,7 +151,7 @@ def test_client_overview_fullscreen_uses_client_route_and_persists_aspect_ratio(
     assert "FULLSCREEN_ASPECT_RATIOS," in client_ui
     assert 'height="stretch" if fullscreen_mode else "content"' in client_ui
     assert 'st.rerun(scope="fragment")' in client_ui
-    assert 'st.session_state["dash_fullscreen_return_tab"] = st.session_state.get("monitoring_main_tabs", "Visão Geral de Clientes")' in client_ui
+    assert 'st.session_state["dash_fullscreen_return_tab"] = st.session_state.get("monitoring_main_tabs", "Visão Geral")' in client_ui
 
 
 def test_declarative_network_and_ssh_monitoring_tab_is_removed():
@@ -251,13 +255,20 @@ def test_fullscreen_ratio_centers_canvas_and_preserves_bottom_clearance():
     assert (viewport_height - 80 - 44 - canvas_height) / 2 >= 0
 
 
-def test_agents_tab_is_final_after_reports_and_requires_valid_compiled_release():
-    assert "from agent_downloads import available_agent_assets, render_agent_downloads_ui" in MONITORING_UI
-    assert 'show_agents_tab = bool(available_agent_assets().get("available"))' in MONITORING_UI
-    assert 'tab_names.append("Relatórios de Monitoração")' in MONITORING_UI
-    assert MONITORING_UI.index('tab_names.append("Relatórios de Monitoração")') < MONITORING_UI.index('tab_names.append("Agentes")')
-    assert 'if _tab_is_open(tabs[tab_names.index("Relatórios de Monitoração")])' in MONITORING_UI
-    assert 'if _tab_is_open(tabs[tab_names.index("Agentes")])' in MONITORING_UI
+def test_tabs_reorganized_package_c():
+    # Pacote C: abas principais Visão Geral, Dashboards, Dispositivos, Administração, Relatórios.
+    assert 'tab_names = [MON_MAIN_TAB_OVERVIEW, MON_MAIN_TAB_DASHBOARDS]' in MONITORING_UI
+    assert 'tab_names.append(MON_MAIN_TAB_DEVICES)' in MONITORING_UI
+    assert 'tab_names.append(MON_MAIN_TAB_ADMIN)' in MONITORING_UI
+    assert 'tab_names.append(MON_MAIN_TAB_REPORTS)' in MONITORING_UI
+    # Downloads do agente ficam na Administração, depois de "Agentes, chaves e SNMP".
+    assert MONITORING_UI.index('admin_tab_names.append(MON_ADMIN_TAB_AGENTS)') < MONITORING_UI.index('admin_tab_names.append(MON_ADMIN_TAB_DOWNLOADS)')
+    assert 'st.tabs(admin_tab_names, key=MON_ADMIN_TABS_KEY, on_change="rerun"' in MONITORING_UI
+    assert 'if _tab_is_open(admin_tabs[MON_ADMIN_TAB_DOWNLOADS]):\n            render_agent_downloads_ui(st)' in MONITORING_UI
+    # Subabas Dispositivos também são lazy.
+    assert 'st.tabs(device_tab_names, key=MON_DEVICES_TABS_KEY, on_change="rerun"' in MONITORING_UI
+    for name in ("Painel Geral", "Detalhes da Máquina", "Dispositivos SNMP"):
+        assert f'MON_DEVICES_TAB_{ {"Painel Geral":"PANEL","Detalhes da Máquina":"DETAIL","Dispositivos SNMP":"SNMP"}[name] } in device_tabs' in MONITORING_UI
 
 
 def test_fullscreen_modes_are_bounded_by_viewport_edges_for_every_supported_ratio():

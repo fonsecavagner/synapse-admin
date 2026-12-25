@@ -105,11 +105,17 @@ A reabertura de chamado resolvido/fechado é **exclusiva de administradores**. O
 
 ## Monitoração
 
-As abas dependem do perfil: **Visão Geral de Clientes**, **Dashboards Personalizados**, **Painel Geral**, **Detalhes da Máquina**, **Dispositivos SNMP**, **Agentes, Chaves e SNMP**, **Relatórios de Monitoração** e **Agentes**, quando há releases publicados. A gestão de agentes exige edição ou admin; o perfil de painéis vê somente as três primeiras.
+Desde a 1.6.11 a Monitoração tem cinco abas principais: **Visão Geral**, **Dashboards**, **Dispositivos**, **Administração** e **Relatórios**.
+
+- **Dispositivos** reúne três subabas: **Painel Geral** (NOC, semáforos e máquinas monitoradas), **Detalhes da Máquina** e **Dispositivos SNMP**.
+- **Administração** reúne **Agentes, chaves e SNMP** (configuração dos agentes e alvos SNMP, SCA, regras de notificação, alertas e segurança) e **Downloads do agente**, quando há releases compiladas. Exige permissão de edição ou admin.
+- **Relatórios** aparece quando o usuário tem acesso a relatórios.
+
+O perfil de painéis vê somente **Visão Geral** e **Dashboards**. Ao atualizar, a aba que estava aberta na versão anterior é levada para a nova posição (por exemplo, *Detalhes da Máquina* abre em *Dispositivos › Detalhes da Máquina*). Só a aba e a subaba abertas são carregadas; os campos mantêm o que foi digitado ao trocar de aba.
 
 Logo abaixo do título existe o **filtro global de cliente** (*Cliente — todas as abas e relatórios*). Ele vale para todas as abas e para os relatórios, continua ativo ao trocar de aba e fica salvo por usuário: no primeiro acesso abre em um cliente e, depois, volta à última escolha. **Todos os clientes** só aparece quando você acessa mais de um cliente monitorado, e só é aplicado quando você escolhe essa opção. Usuários restritos a determinados clientes veem apenas esses no filtro. Só a aba aberta é carregada e os campos mantêm o que foi digitado ao trocar de aba. Detalhes: [MONITORACAO_FILTRO_GLOBAL_E_LAYOUT.md](MONITORACAO_FILTRO_GLOBAL_E_LAYOUT.md).
 
-### Visão Geral de Clientes
+### Visão Geral
 
 Usa o cliente do filtro global. Consulte estado, métricas, inventário, discos, rede, serviços e processos. Os indicadores mostram **OK, Atenção, Crítico / offline, Itens monitorados críticos e Notificações no período**. **Tela cheia** amplia o painel. O formato **16:9, 16:10, 21:9 ou Full** é salvo para a visão escolhida. Full usa a largura/altura disponíveis, sem resolução fixa.
 

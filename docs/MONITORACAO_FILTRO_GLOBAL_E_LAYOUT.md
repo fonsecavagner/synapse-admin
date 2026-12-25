@@ -1,6 +1,6 @@
 # Monitoração: filtro global de cliente, contagem unificada e modo de edição
 
-Este documento descreve as mudanças da versão **1.6.10** na Monitoração (itens "Pacotes A e B" da revisão de usabilidade). O Pacote C (reorganização das abas em Visão geral, Dashboards, Dispositivos, Administração e Relatórios) e o Pacote D continuam para uma próxima entrega.
+Este documento descreve as mudanças da versão **1.6.10** na Monitoração (itens "Pacotes A, B e C" da revisão de usabilidade; Pacote C a partir da 1.6.11). O Pacote D (unificação do detalhe do dispositivo e do resumo SNMP, preferência única de atualização automática, redimensionamento por arrasto como padrão e menu "⋯" nos dashboards) continua para uma próxima entrega.
 
 ## 1. Filtro global de cliente
 
@@ -58,3 +58,24 @@ A tabela `telemetry.monitoring_user_preferences` faz parte do bootstrap do schem
 - `tests/test_monitoring_global_filter_apptest.py` — execução real (Streamlit AppTest) do padrão do filtro: primeiro acesso, escolha explícita de "Todos", gravação no callback, limpeza das seleções dependentes e persistência ao trocar de aba.
 - `tests/test_monitoring_package_a_ui.py` — motivo do estado, modo Editar layout e rótulos.
 - `tests/test_client_dashboard_edit_mode_postgres.py` — integração com PostgreSQL real: preferências por usuário e ciclo Editar layout → Salvar/Descartar na Visão Geral.
+
+## 8. Reorganização das abas (Pacote C, 1.6.11)
+
+As oito abas viraram cinco:
+
+| Antes | Agora |
+|---|---|
+| Visão Geral de Clientes | **Visão Geral** |
+| Dashboards Personalizados | **Dashboards** |
+| Painel Geral · Detalhes da Máquina · Dispositivos SNMP | **Dispositivos** › *Painel Geral* · *Detalhes da Máquina* · *Dispositivos SNMP* |
+| Agentes, Chaves e SNMP · Agentes (downloads) | **Administração** › *Agentes, chaves e SNMP* · *Downloads do agente* |
+| Relatórios de Monitoração | **Relatórios** |
+
+- As subabas também usam `st.tabs(..., key=..., on_change="rerun", default=...)`: só a subaba aberta executa.
+- As abas dependem do perfil; quando falta permissão, a aba não aparece.
+- **Sessões antigas**: antes de criar as abas, `_migrate_monitoring_tab_state` converte o rótulo guardado (por exemplo *Detalhes da Máquina* → *Dispositivos* + subaba *Detalhes da Máquina*). A gravação ocorre antes da instanciação dos widgets, sem erro de chave já instanciada.
+- **Atalhos** (*Abrir painel do dispositivo*, *Máquinas monitoradas → detalhes*) usam `_open_monitoring_detail_tab`, que define a aba e a subaba em callback.
+- **Tela cheia** guarda e restaura os novos rótulos (*Visão Geral* e *Dashboards*); a restauração ocorre antes das abas, como antes.
+- Mensagens que citavam a antiga aba passam a indicar **Monitoração › Administração › 'Agentes, chaves e SNMP'**.
+
+Testes: `tests/test_monitoring_tabs_reorganization.py` (migração de rótulos, permissões, atalho e execução real de subabas lazy com AppTest), `tests/test_dashboard_fullscreen_rendering.py::test_tabs_reorganized_package_c` e `tests/test_no_duplicated_widget_blocks.py` (regressão do erro `StreamlitDuplicateElementKey` causado por bloco duplicado).
