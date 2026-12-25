@@ -29,7 +29,8 @@ from http.cookies import SimpleCookie
 from io import BytesIO
 from pathlib import Path
 from crm import CRM_ACTIVITY_TYPES, CRM_SOURCES, CRM_STAGE_PROBABILITY, CRM_STAGES, crm_user_can_edit, money_to_cents, parse_br_date, render_crm_page, validate_activity, validate_opportunity
-from finance_integrations import parse_ofx, send_configured_email, validate_configured_email, validate_signature_image
+from smtp_settings import normalize_accounts_payload, pick_active_smtp_account
+from finance_integrations import SMTP_AUTH_DEFAULT, SMTP_AUTH_ORDER, parse_ofx, send_configured_email, smtp_auth_preset, smtp_auth_provider_from_config, validate_configured_email, validate_signature_image
 from login_security import next_account_lockout_state
 from security_events import log_security_event, normalize_ip as _security_normalize_ip
 from proposals import proposals_user_can_view, render_proposals_page, render_public_acceptance_page
@@ -1709,19 +1710,20 @@ def load_integration_setting(setting_key: str) -> dict:
 
 
 def load_smtp_accounts() -> list[dict]:
-    """Read named SMTP accounts, mapping the pre-multi-account singleton transparently."""
-    payload = load_integration_setting("smtp_accounts")
-    accounts = payload.get("accounts", []) if isinstance(payload, dict) else []
-    if isinstance(accounts, list) and accounts:
-        return [dict(account) for account in accounts if isinstance(account, dict)]
-    legacy = load_integration_setting("smtp")
-    if not legacy:
-        return []
-    legacy = dict(legacy)
-    legacy.setdefault("id", "legacy-smtp")
-    legacy.setdefault("name", legacy.get("configuration_name") or "Envio principal")
-    legacy.setdefault("assigned_users", [])
-    return [legacy]
+    """Read named SMTP accounts; the legacy singleton is mapped only when none were saved."""
+    return normalize_accounts_payload(load_integration_setting("smtp_accounts"), load_integration_setting("smtp"))
+
+
+def system_smtp_config(account_id=None) -> dict:
+    """Active named account used by system e-mails (notifications, proposals, activities).
+
+    Prefers an account assigned to the current user, then an account for "Todos".
+    """
+    username = str((current_user() or {}).get("username") or "")
+    accounts = load_smtp_accounts()
+    if account_id:
+        return next((item for item in accounts if item.get("enabled") and str(item.get("id")) == str(account_id)), {})
+    return pick_active_smtp_account(accounts, username)
 
 
 def save_smtp_accounts(accounts: list[dict]) -> None:
@@ -1859,7 +1861,7 @@ def refresh_payment_notifications(user_id: int) -> int:
         new_alert_count = conn.execute("SELECT COUNT(*) FROM user_notifications WHERE user_id=%s AND last_reminded_on=%s", (user_id, today.isoformat())).fetchone()[0]
         email_address = (user["email"] or "").strip()
         email_jobs = []
-    smtp_config = load_integration_setting("smtp")
+    smtp_config = system_smtp_config()
     if smtp_config.get("enabled") and email_address:
         with db() as conn:
             email_jobs = [dict(row) for row in conn.execute("SELECT id,title,body FROM user_notifications WHERE user_id=%s AND last_reminded_on=%s AND email_sent_on='' AND email_attempted_on<>%s", (user_id, today.isoformat(), today.isoformat())).fetchall()]
@@ -2108,7 +2110,7 @@ def send_ticket_telegram_notification(ticket_id, event_type, details="", assigne
                 "email_recipients": [],
                 **({"notify_opening": telegram_config.get("notify_opening", True), "notify_movement": telegram_config.get("notify_movement", True), "notify_closure": telegram_config.get("notify_closure", True)} if event_type in legacy_flags else {}),
             }
-        smtp_config = load_integration_setting("smtp")
+        smtp_config = system_smtp_config()
         with db() as conn:
             ticket = conn.execute("SELECT t.id,t.subject,t.status,t.assigned_to,u.email AS assignee_email,u.telegram_chat_id AS assignee_telegram_chat_id FROM tickets t LEFT JOIN users u ON u.id=t.assigned_to AND u.active=1 WHERE t.id=%s", (ticket_id,)).fetchone()
         if not ticket:
@@ -2172,7 +2174,7 @@ def notify_client_ticket_activity(ticket_id, *, email_address="", telegram_chat_
                 allowed_addresses = {str(row[0] or "").strip().casefold() for row in conn.execute("SELECT email FROM clients WHERE id=%s UNION ALL SELECT email FROM client_emails WHERE client_id=%s", (ticket["client_id"], ticket["client_id"]))}
             if str(email_address).strip().casefold() not in allowed_addresses:
                 raise ValueError("O e-mail selecionado não está cadastrado para este cliente.")
-            smtp_config = load_integration_setting("smtp")
+            smtp_config = system_smtp_config()
             if not smtp_config.get("enabled"):
                 raise RuntimeError("SMTP desabilitado")
             send_configured_email(smtp_config, email_address, f"Atualização do chamado #{ticket['id']}", message)
@@ -2200,7 +2202,7 @@ def ticket_reply_smtp_config(account_id=None):
     available = [item for item in accounts if item.get("enabled") and (is_admin() or not item.get("assigned_users") or user_id in {str(x) for x in item.get("assigned_users", [])})]
     smtp_config = next((item for item in available if str(item.get("id")) == str(account_id)), None) if account_id else (available[0] if len(available) == 1 else None)
     if smtp_config is None and not accounts:
-        smtp_config = load_integration_setting("smtp")
+        smtp_config = system_smtp_config()
     imap_identity = str(mailbox.get("username") or "").strip().casefold()
     smtp_sender = str(smtp_config.get("from_email") or smtp_config.get("smtp_username") or "").strip().casefold()
     if not mailbox.get("enabled") or not smtp_config.get("enabled") or not imap_identity or smtp_sender != imap_identity:
@@ -4580,7 +4582,7 @@ def _render_main_page_content():
                     render_crm_page(fragment_st, db, active_user, clients, company_label, audit_event, now, format_brl)
                 else:
                     try:
-                        proposal_smtp_config = load_integration_setting("smtp")
+                        proposal_smtp_config = system_smtp_config()
                     except RuntimeError as exc:
                         proposal_smtp_config = {}
                         st.error(str(exc))
@@ -6161,7 +6163,7 @@ def _render_main_page_content():
                 st.success("Preferências e destinatários internos salvos cifrados.")
                 st.rerun(scope="fragment")
         try:
-            smtp_ready = bool(load_integration_setting("smtp").get("enabled"))
+            smtp_ready = bool(system_smtp_config().get("enabled"))
         except RuntimeError:
             smtp_ready = False
         if "E-mail" in initial_channels and not smtp_ready:
@@ -6173,30 +6175,72 @@ def _render_main_page_content():
             st.error("A configuração de e-mail está disponível somente para administradores.")
             st.stop()
         st.subheader("Envios por e-mail")
-        config = load_integration_setting("smtp")
         smtp_accounts = load_smtp_accounts()
-        with st.expander("Contas SMTP nomeadas e atribuições", expanded=True):
-            st.dataframe([{"Nome": a.get("name"), "E-mail": a.get("from_email") or a.get("smtp_username"), "Ativa": bool(a.get("enabled")), "Usuários": ", ".join(a.get("assigned_users", [])) or "Todos"} for a in smtp_accounts], hide_index=True, width="stretch")
+        st.caption("Notificações do sistema, propostas, atividades de chamados e respostas ao cliente usam as contas ativas abaixo: primeiro a atribuída ao usuário, depois a de “Todos”. Credenciais ficam cifradas no PostgreSQL e não são exibidas após salvar.")
+        with st.expander("Contas SMTP e ativação", expanded=True):
+            if smtp_accounts:
+                smtp_rows = [{
+                    "id": str(a.get("id")), "Ativa": bool(a.get("enabled")), "Nome": a.get("name"),
+                    "E-mail": a.get("from_email") or a.get("smtp_username"), "Nome do remetente": a.get("sender_name") or "",
+                    "Autenticação": smtp_auth_preset(smtp_auth_provider_from_config(a))["label"],
+                    "Usuários": ", ".join(a.get("assigned_users", [])) or "Todos",
+                } for a in smtp_accounts]
+                edited_accounts = st.data_editor(
+                    smtp_rows, hide_index=True, width="stretch", key="smtp_accounts_editor",
+                    disabled=["Nome", "E-mail", "Nome do remetente", "Autenticação", "Usuários"],
+                    column_config={"id": None, "Ativa": st.column_config.CheckboxColumn("Ativa", help="Marque para usar esta conta nos envios do sistema.")},
+                )
+                edited_records = edited_accounts.to_dict("records") if hasattr(edited_accounts, "to_dict") else list(edited_accounts or [])
+                toggled = {str(row["id"]): bool(row["Ativa"]) for row in edited_records if isinstance(row, dict) and "id" in row}
+                changed = [a for a in smtp_accounts if toggled.get(str(a.get("id")), bool(a.get("enabled"))) != bool(a.get("enabled"))]
+                if changed:
+                    save_smtp_accounts([dict(a, enabled=toggled.get(str(a.get("id")), bool(a.get("enabled")))) for a in smtp_accounts])
+                    audit_event("UPDATE_SMTP_ACCOUNTS_ACTIVE", "integration", "smtp_accounts", {"changed": len(changed), "active_total": sum(toggled.values())})
+                    st.rerun(scope="fragment")
+                active_accounts = [a for a in smtp_accounts if a.get("enabled")]
+                st.caption(f"{len(active_accounts)} de {len(smtp_accounts)} conta(s) ativa(s)." + ("" if active_accounts else " Sem conta ativa, os envios por e-mail do sistema ficam desligados."))
             account_choice = st.selectbox("Conta para criar ou editar", ["Nova conta", *[f"{a.get('name')} · {a.get('id')}" for a in smtp_accounts]], key="smtp_named_edit_choice")
             editing_id = account_choice.rsplit(" · ", 1)[-1] if account_choice != "Nova conta" else ""
             editing_account = next((a for a in smtp_accounts if str(a.get("id")) == editing_id), {})
+            named_default_provider = smtp_auth_provider_from_config(editing_account)
+            named_provider = st.selectbox(
+                "Provedor e autenticação", list(SMTP_AUTH_ORDER),
+                index=list(SMTP_AUTH_ORDER).index(named_default_provider),
+                format_func=lambda value: smtp_auth_preset(value)["label"],
+                key=f"smtp_named_provider_{editing_id or 'nova'}",
+                help="Microsoft 365 e Google (OAuth2) preenchem servidor, porta, TLS, URL do token e escopo padrão do provedor.",
+            )
+            named_scope_id = editing_id or "nova"
+            named_preset = smtp_auth_preset(named_provider)
+            named_provider_selected = named_provider not in {"password", "oauth2"}
+            if named_provider_selected:
+                st.caption(named_preset["help"])
+
+            def _named_value(field: str) -> str:
+                """Saved value for the current auth mode, otherwise the provider default."""
+                if not named_provider_selected and editing_account:
+                    return str(editing_account.get(field) or "")
+                return str(named_preset[{"smtp_host": "host"}.get(field, field)] or "")
+
             with st.form("smtp_named_account_form"):
                 account_name = st.text_input("Nome da conta SMTP", value=str(editing_account.get("name") or ""))
                 account_email = st.text_input("Endereço remetente / usuário", value=str(editing_account.get("from_email") or editing_account.get("smtp_username") or ""))
-                account_host = st.text_input("Servidor SMTP", value=str(editing_account.get("smtp_host") or ""), key="named_smtp_host")
+                account_host = st.text_input("Servidor SMTP", value=_named_value("smtp_host") if named_provider_selected else str(editing_account.get("smtp_host") or ""), key=f"named_smtp_host_{named_scope_id}_{named_provider}")
                 pc1, pc2 = st.columns(2)
-                account_port = pc1.number_input("Porta SMTP", 1, 65535, int(editing_account.get("smtp_port") or 587))
-                account_security = pc2.selectbox("Segurança", ["starttls", "ssl"], index=1 if editing_account.get("smtp_security") == "ssl" else 0, format_func=lambda x: "SSL implícito" if x == "ssl" else "STARTTLS")
-                account_auth = st.selectbox("Autenticação", ["password", "oauth2"], index=1 if editing_account.get("smtp_auth_mode") == "oauth2" else 0, format_func=lambda x: "OAuth2" if x == "oauth2" else "Senha/token de aplicativo")
+                named_saved_security = str(editing_account.get("smtp_security") or "starttls")
+                named_security_default = named_preset["security"] if named_provider_selected else named_saved_security
+                account_port = pc1.number_input("Porta SMTP", 1, 65535, int(named_preset["port"]) if named_provider_selected else int(editing_account.get("smtp_port") or 587))
+                account_security = pc2.selectbox("Segurança", ["starttls", "ssl"], index=1 if named_security_default == "ssl" else 0, format_func=lambda x: "SSL implícito" if x == "ssl" else "STARTTLS")
+                account_auth = named_preset["auth_mode"]
                 account_sender_name = st.text_input("Nome do remetente", value=str(editing_account.get("sender_name") or ""))
-                account_password = st.text_input("Senha/token (vazio preserva ao editar)", type="password", key="named_smtp_password") if account_auth == "password" else ""
+                account_password = st.text_input("Senha/token (vazio preserva ao editar)", type="password", key=f"named_smtp_password_{named_scope_id}_{named_provider}") if account_auth == "password" else ""
                 oauth_url = oauth_client = oauth_secret = oauth_refresh = oauth_scope = ""
                 if account_auth == "oauth2":
-                    oauth_url = st.text_input("URL HTTPS do token OAuth2", value=str(editing_account.get("oauth_token_url") or ""))
+                    oauth_url = st.text_input("URL HTTPS do token OAuth2", value=_named_value("token_url") if named_provider_selected else str(editing_account.get("oauth_token_url") or ""))
                     oauth_client = st.text_input("OAuth2 client ID", value=str(editing_account.get("oauth_client_id") or ""))
                     oauth_secret = st.text_input("Client secret (vazio preserva ao editar)", type="password")
                     oauth_refresh = st.text_input("Refresh token (vazio preserva ao editar)", type="password")
-                    oauth_scope = st.text_input("Escopo OAuth2", value=str(editing_account.get("oauth_scope") or ""))
+                    oauth_scope = st.text_input("Escopo OAuth2", value=_named_value("scope") if named_provider_selected else str(editing_account.get("oauth_scope") or ""))
                 with db() as users_conn:
                     active_usernames = [str(r[0]) for r in users_conn.execute("SELECT username FROM users WHERE active=1 ORDER BY username").fetchall()]
                 selected_account_users = st.multiselect("Usuários autorizados (vazio = todos)", active_usernames, default=[v for v in editing_account.get("assigned_users", []) if v in active_usernames])
@@ -6208,7 +6252,7 @@ def _render_main_page_content():
                     if not all((account_name.strip(), account_email.strip(), account_host.strip())):
                         raise ValueError("Preencha nome, endereço e servidor.")
                     candidate = dict(editing_account)
-                    candidate.update({"id": editing_id or secrets.token_hex(12), "name": account_name.strip(), "configuration_name": account_name.strip(), "smtp_host": account_host.strip(), "smtp_port": str(int(account_port)), "smtp_security": account_security, "smtp_username": account_email.strip(), "from_email": account_email.strip(), "sender_name": account_sender_name.strip(), "smtp_auth_mode": account_auth, "enabled": account_enabled, "assigned_users": selected_account_users})
+                    candidate.update({"id": editing_id or secrets.token_hex(12), "name": account_name.strip(), "configuration_name": account_name.strip(), "smtp_host": account_host.strip(), "smtp_port": str(int(account_port)), "smtp_security": account_security, "smtp_username": account_email.strip(), "from_email": account_email.strip(), "sender_name": account_sender_name.strip(), "smtp_auth_mode": account_auth, "smtp_provider": named_provider, "enabled": account_enabled, "assigned_users": selected_account_users})
                     if account_auth == "password":
                         if account_password:
                             candidate["smtp_password"] = account_password
@@ -6234,6 +6278,25 @@ def _render_main_page_content():
                     target_id = delete_account_label.rsplit(" · ", 1)[-1]
                     save_smtp_accounts([a for a in smtp_accounts if str(a.get("id")) != target_id])
                     st.rerun(scope="fragment")
+        if any(a.get("enabled") for a in smtp_accounts):
+            st.divider()
+            st.caption("A validação da conta testa só a conexão e a autenticação. O teste abaixo envia um e-mail real pela conta escolhida.")
+            test_accounts = [a for a in smtp_accounts if a.get("enabled")]
+            tc1, tc2 = st.columns([2, 2])
+            test_account_label = tc1.selectbox("Conta para enviar o teste", [f"{a.get('name')} · {a.get('id')}" for a in test_accounts], key="smtp_test_account")
+            test_recipient = tc2.text_input("Destinatário do teste", value=(current_user() or {}).get("email", ""), key="smtp_test_recipient")
+            if st.button("Enviar e-mail de teste", key="smtp_test_send"):
+                test_account = next(a for a in test_accounts if f"{a.get('name')} · {a.get('id')}" == test_account_label)
+                if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", test_recipient.strip()):
+                    st.error("Informe um e-mail destinatário válido.")
+                else:
+                    try:
+                        send_configured_email(test_account, test_recipient.strip(), "Teste Synapse Admin", "Este é um teste solicitado por um administrador.")
+                        audit_event("SMTP_TEST_SENT", "integration", "smtp", {"recipient": test_recipient.strip(), "account_id": str(test_account.get("id"))})
+                        st.success("Mensagem de teste enviada.")
+                    except Exception as exc:
+                        audit_event("SMTP_TEST_FAILED", "integration", "smtp", {"error_type": type(exc).__name__, "account_id": str(test_account.get("id"))})
+                        st.error(str(exc))
         with st.expander("Assinaturas de e-mail", expanded=False):
             signatures = load_email_signatures()
             with st.form("email_signature_form"):
@@ -6266,172 +6329,6 @@ def _render_main_page_content():
                     target = sig_delete_label.rsplit(" · ", 1)[-1]
                     save_email_signatures([s for s in signatures if str(s.get("id")) != target])
                     st.rerun(scope="fragment")
-        smtp_form_keys = (
-            "smtp_enabled_input", "smtp_configuration_name_input", "smtp_host_input", "smtp_port_input",
-            "smtp_security_input", "smtp_account_input", "smtp_sender_name_input", "smtp_password_input",
-            "smtp_oauth_token_url_input", "smtp_oauth_client_id_input", "smtp_oauth_client_secret_input",
-            "smtp_oauth_refresh_token_input", "smtp_oauth_scope_input", "smtp_auth_mode_selection",
-        )
-        if st.session_state.pop("_smtp_reset_fields_on_rerun", False):
-            for field_key in smtp_form_keys:
-                st.session_state.pop(field_key, None)
-        if st.session_state.pop("_smtp_prefill_saved_on_rerun", False) and config:
-            st.session_state.update({
-                "smtp_enabled_input": bool(config.get("enabled", False)),
-                "smtp_configuration_name_input": config.get("configuration_name") or "Envio principal",
-                "smtp_host_input": config.get("smtp_host", ""),
-                "smtp_port_input": int(config.get("smtp_port", 587)),
-                "smtp_security_input": config.get("smtp_security") or "starttls",
-                "smtp_account_input": config.get("from_email") or config.get("smtp_username", ""),
-                "smtp_sender_name_input": config.get("sender_name", ""),
-                "smtp_password_input": "",
-                "smtp_oauth_token_url_input": config.get("oauth_token_url", ""),
-                "smtp_oauth_client_id_input": config.get("oauth_client_id", ""),
-                "smtp_oauth_client_secret_input": "",
-                "smtp_oauth_refresh_token_input": "",
-                "smtp_oauth_scope_input": config.get("oauth_scope", ""),
-                "smtp_auth_mode_selection": config.get("smtp_auth_mode") or "password",
-            })
-        for field_key, default in {
-            "smtp_enabled_input": False,
-            "smtp_configuration_name_input": "",
-            "smtp_host_input": "",
-            "smtp_port_input": 587,
-            "smtp_security_input": "starttls",
-            "smtp_account_input": "",
-            "smtp_sender_name_input": "",
-            "smtp_password_input": "",
-            "smtp_oauth_token_url_input": "",
-            "smtp_oauth_client_id_input": "",
-            "smtp_oauth_client_secret_input": "",
-            "smtp_oauth_refresh_token_input": "",
-            "smtp_oauth_scope_input": "",
-            "smtp_auth_mode_selection": "password",
-        }.items():
-            st.session_state.setdefault(field_key, default)
-        st.caption("Configuração global usada por notificações do sistema e respostas de chamados. Credenciais ficam cifradas no PostgreSQL e não são exibidas após salvar.")
-        st.markdown("**Contas de e-mail salvas**")
-        if config:
-            saved_sender_email = str(config.get("from_email") or config.get("smtp_username") or "")
-            st.dataframe(
-                [{
-                    "Nome da configuração": config.get("configuration_name") or "Envio principal",
-                    "Conta de envio": saved_sender_email,
-                    "Nome do remetente": config.get("sender_name") or "",
-                    "Status": "Habilitada" if config.get("enabled") else "Desabilitada",
-                }],
-                hide_index=True,
-                width="stretch",
-            )
-            with st.form("delete_smtp_settings_form"):
-                confirm_delete_smtp = st.checkbox("Confirmo remover a configuração salva de e-mail", key="confirm_delete_smtp")
-                delete_smtp = st.form_submit_button("Excluir conta de e-mail")
-            if delete_smtp:
-                if not confirm_delete_smtp:
-                    st.error("Marque a confirmação antes de remover a configuração.")
-                elif delete_integration_setting("smtp"):
-                    audit_event("DELETE_SMTP_SETTINGS", "integration", "smtp", {"enabled": bool(config.get("enabled")), "auth_mode": config.get("smtp_auth_mode", "password")})
-                    st.session_state["_smtp_reset_fields_on_rerun"] = True
-                    st.success("Configuração de e-mail removida.")
-                    st.rerun(scope="fragment")
-                else:
-                    st.info("A configuração já havia sido removida.")
-            if st.button("Editar e-mail salvo", key="edit_saved_smtp_config"):
-                st.session_state["_smtp_prefill_saved_on_rerun"] = True
-                st.rerun(scope="fragment")
-        else:
-            st.info("Nenhuma conta de e-mail foi salva ainda.")
-        st.divider()
-        auth_mode = st.selectbox(
-            "Autenticação SMTP", ["password", "oauth2"],
-            format_func=lambda value: "OAuth2" if value == "oauth2" else "Senha/token de aplicativo",
-            key="smtp_auth_mode_selection",
-        )
-        with st.form("smtp_settings_form"):
-            enabled = st.checkbox("Habilitar envios por e-mail", key="smtp_enabled_input")
-            configuration_name = st.text_input("Nome da configuração", max_chars=100, key="smtp_configuration_name_input")
-            smtp_host = st.text_input("Servidor SMTP", key="smtp_host_input")
-            c1, c2 = st.columns(2)
-            smtp_port = c1.number_input("Porta", min_value=1, max_value=65535, key="smtp_port_input")
-            smtp_security = c2.selectbox("TLS", ["starttls", "ssl"], format_func=lambda x: "SSL implícito" if x == "ssl" else "STARTTLS", key="smtp_security_input")
-            smtp_username = st.text_input("Conta de e-mail / usuário SMTP", help="A mesma conta será usada para autenticar no SMTP e como endereço do remetente.", key="smtp_account_input")
-            sender_name = st.text_input("Nome do remetente", max_chars=160, help="Nome exibido ao destinatário. Não altera o endereço da conta que enviou a mensagem.", key="smtp_sender_name_input")
-            new_password = ""
-            oauth_token_url = oauth_client_id = oauth_scope = ""
-            oauth_client_secret = oauth_refresh_token = ""
-            if auth_mode == "password":
-                new_password = st.text_input("Senha/token de aplicativo (vazio preserva o salvo)", type="password", key="smtp_password_input")
-            else:
-                oauth_token_url = st.text_input("URL HTTPS do token OAuth2", key="smtp_oauth_token_url_input")
-                oauth_client_id = st.text_input("OAuth2 client ID", key="smtp_oauth_client_id_input")
-                oauth_client_secret = st.text_input("OAuth2 client secret (vazio preserva o salvo)", type="password", key="smtp_oauth_client_secret_input")
-                oauth_refresh_token = st.text_input("OAuth2 refresh token (vazio preserva o salvo)", type="password", key="smtp_oauth_refresh_token_input")
-                oauth_scope = st.text_input("Escopo OAuth2 (se exigido)", key="smtp_oauth_scope_input")
-            validate_smtp = st.form_submit_button("Validar configuração")
-            save_smtp = st.form_submit_button("Salvar configuração", type="primary")
-            cancel_smtp = st.form_submit_button("Cancelar")
-        if cancel_smtp:
-            st.session_state["_smtp_reset_fields_on_rerun"] = True
-            st.rerun(scope="fragment")
-        if validate_smtp or save_smtp:
-            merged = dict(config)
-            sender_address = smtp_username.strip()
-            merged.update({"enabled": bool(enabled), "configuration_name": configuration_name.strip(), "sender_name": sender_name.strip(), "smtp_auth_mode": auth_mode, "smtp_host": smtp_host.strip(), "smtp_port": str(int(smtp_port)), "smtp_security": smtp_security, "smtp_username": sender_address, "from_email": sender_address})
-            if new_password:
-                merged["smtp_password"] = new_password
-            if auth_mode == "password":
-                for unused_key in ("oauth_token_url", "oauth_client_id", "oauth_client_secret", "oauth_refresh_token", "oauth_scope"):
-                    merged.pop(unused_key, None)
-            else:
-                merged.update({"oauth_token_url": oauth_token_url.strip(), "oauth_client_id": oauth_client_id.strip(), "oauth_scope": oauth_scope.strip()})
-                merged.pop("smtp_password", None)
-                if oauth_client_secret:
-                    merged["oauth_client_secret"] = oauth_client_secret
-                if oauth_refresh_token:
-                    merged["oauth_refresh_token"] = oauth_refresh_token
-            missing_common = not merged["configuration_name"] or not merged["smtp_host"] or not merged["smtp_username"]
-            missing_auth = (auth_mode == "password" and not merged.get("smtp_password")) or (
-                auth_mode == "oauth2" and not all(merged.get(key) for key in ("oauth_token_url", "oauth_client_id", "oauth_client_secret", "oauth_refresh_token"))
-            )
-            if validate_smtp:
-                if missing_common:
-                    st.error("Preencha nome da configuração, servidor e conta de e-mail antes de validar.")
-                elif missing_auth:
-                    st.error("Preencha as credenciais exigidas pelo modo de autenticação selecionado.")
-                else:
-                    try:
-                        validate_configured_email(merged)
-                    except Exception as exc:
-                        audit_event("SMTP_CONFIG_VALIDATION_FAILED", "integration", "smtp", {"error_type": type(exc).__name__, "auth_mode": auth_mode, "host": smtp_host.strip()})
-                        st.error(str(exc))
-                    else:
-                        audit_event("SMTP_CONFIG_VALIDATED", "integration", "smtp", {"auth_mode": auth_mode, "host": smtp_host.strip()})
-                        st.success("Conexão TLS e autenticação validadas; nenhum e-mail foi enviado. Salve para persistir a configuração.")
-            elif enabled and missing_common:
-                st.error("Preencha nome da configuração, servidor e conta de e-mail antes de habilitar o envio.")
-            elif enabled and missing_auth:
-                st.error("Preencha as credenciais exigidas pelo modo de autenticação selecionado.")
-            else:
-                save_integration_setting("smtp", merged)
-                audit_event("UPDATE_SMTP_SETTINGS", "integration", "smtp", {"enabled": bool(enabled), "auth_mode": auth_mode, "host": smtp_host.strip()})
-                st.session_state["_smtp_reset_fields_on_rerun"] = True
-                st.success("Configuração de envio salva cifrada.")
-                st.rerun(scope="fragment")
-        st.divider()
-        st.caption("A validação acima apenas testa a conexão/autenticação. Se quiser confirmar a entrega, este teste envia um e-mail real para o endereço informado.")
-        test_recipient = st.text_input("Destinatário do teste", value=current_user().get("email", ""))
-        if st.button("Enviar e-mail de teste", disabled=not config.get("enabled")):
-            if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", test_recipient.strip()):
-                st.error("Informe um e-mail destinatário válido.")
-            else:
-                try:
-                    send_configured_email(config, test_recipient.strip(), "Teste Synapse Admin", "Este é um teste solicitado por um administrador.")
-                    audit_event("SMTP_TEST_SENT", "integration", "smtp", {"recipient": test_recipient.strip()})
-                    st.success("Mensagem de teste enviada.")
-                except Exception as exc:
-                    audit_event("SMTP_TEST_FAILED", "integration", "smtp", {"error_type": type(exc).__name__})
-                    st.error(str(exc))
-
     elif page == "Chamados":
         if not can_access_tickets():
             st.error("Você não tem permissão para acessar os chamados.")

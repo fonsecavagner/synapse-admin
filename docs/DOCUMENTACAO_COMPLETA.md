@@ -429,3 +429,22 @@ Regras de funcionamento:
 - Para plugins, o estado é recalculado a partir das métricas após aplicar os limiares; um estado UNKNOWN original só é mantido enquanto as métricas não indicam WARN/CRIT.
 - **Swap em uso** é um item novo, desligado por padrão (Warn 50%, Crit 80%); habilite na tabela para monitorá-la.
 - As regras ficam em `monitoring_rules.item_rules` do host (limites: 2000 itens; valores finitos até 1e15) e são aplicadas no servidor, antes do cálculo de estado, de forma idempotente.
+
+## Versão 1.6.26 · Microsoft 365 e Google com OAuth2 no Email do sistema
+
+Em **Configurações → Email do sistema**, a autenticação SMTP passa a ter quatro modos: **Senha/token de aplicativo**, **OAuth2 genérico**, **Microsoft 365 (OAuth2)** e **Google (OAuth2)**. Vale tanto para a configuração global de envio quanto para cada **Conta SMTP nomeada**.
+
+- **Microsoft 365 (OAuth2)** preenche `smtp.office365.com`, porta 587, STARTTLS, `https://login.microsoftonline.com/common/oauth2/v2.0/token` e escopo `https://outlook.office.com/SMTP.Send offline_access`.
+- **Google (OAuth2)** preenche `smtp.gmail.com`, porta 587, STARTTLS, `https://oauth2.googleapis.com/token` e escopo `https://mail.google.com/ offline_access`.
+- O administrador informa apenas client ID, client secret e refresh token. A tela mostra os passos para obter o refresh token em cada provedor e, na configuração global, o botão **Aplicar padrões do provedor** restaura os valores padrão.
+- O modo escolhido fica gravado como `smtp_provider` no PostgreSQL (o secret e o refresh token continuam cifrados); contas antigas sem esse campo são reconhecidas como Senha ou OAuth2 genérico.
+- Os presets ficam em `finance_integrations.SMTP_AUTH_PRESETS`; o envio e a validação continuam usando XOAUTH2 sobre TLS.
+
+## Versão 1.6.27 · Tela única de e-mail com várias contas ativáveis
+
+Em **Configurações → Email do sistema** havia duas seções de configuração (a global e a de contas nomeadas). A global foi removida: fica só **Contas SMTP e ativação**, com a tabela editável (`st.data_editor`, coluna **Ativa**) onde o administrador liga ou desliga cada conta. A alteração é salva na hora e auditada (`UPDATE_SMTP_ACCOUNTS_ACTIVE`, com quantidade alterada e total ativo); a tela mostra *X de Y conta(s) ativa(s)* e avisa quando nenhuma conta está ativa.
+
+- `smtp_settings.py` centraliza `normalize_accounts_payload` (lê `smtp_accounts`; o setting legado `smtp` só é usado quando `smtp_accounts` nunca foi salvo, de modo que uma lista vazia salva não ressuscita a conta antiga) e `pick_active_smtp_account` (primeira conta ativa atribuída ao usuário, depois a de “Todos”).
+- Todas as leituras para envio usam essas funções: `system_smtp_config`, `smtp_ready`, `ticket_reply_smtp_config`, notificações financeiras, `dispatch_internal_ticket_event`, aviso de atividade do cliente, propostas, `monitoring_notifications.load_smtp_config` e `ticket_worker` (que passou a carregar `smtp_accounts` no SELECT).
+- O teste de envio escolhe a conta (**Conta para enviar o teste**) e o **Destinatário do teste**; **Validar configuração** testa conexão e autenticação sem enviar.
+- Testes: `tests/test_smtp_accounts_selection.py` cobre normalização, escolha por usuário, contas desativadas e ausência de contas ativas.

@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 from database import connect, default_database_target
+from smtp_settings import normalize_accounts_payload, pick_active_smtp_account
 import sys
 import time
 from contextlib import contextmanager
@@ -443,7 +444,7 @@ def _dispatch_ticket_notification(ticket_id, event_type: str, details: str, conf
                         ticket["assignee_email"] = row["email"] if "email" in select_cols else ""
                         ticket["assignee_telegram_chat_id"] = row["telegram_chat_id"] if "telegram_chat_id" in select_cols else ""
             stored_rows = conn.execute(
-                "SELECT setting_key,value_encrypted FROM integration_settings WHERE setting_key IN ('ticket_telegram','ticket_notifications','smtp') OR setting_key LIKE 'ticket_telegram:%' ORDER BY setting_key"
+                "SELECT setting_key,value_encrypted FROM integration_settings WHERE setting_key IN ('ticket_telegram','ticket_notifications','smtp','smtp_accounts') OR setting_key LIKE 'ticket_telegram:%' ORDER BY setting_key"
             ).fetchall()
             stored = {row["setting_key"]: row["value_encrypted"] for row in stored_rows}
         finally:
@@ -461,7 +462,7 @@ def _dispatch_ticket_notification(ticket_id, event_type: str, details: str, conf
                     loaded[name] = decoded
             telegram = next((item for item in telegram_configs if item.get("enabled")), loaded.get("ticket_telegram", {}))
             notification = loaded.get("ticket_notifications", {})
-            smtp = loaded.get("smtp", {})
+            smtp = pick_active_smtp_account(normalize_accounts_payload(loaded.get("smtp_accounts"), loaded.get("smtp")))
             if not notification:
                 notification = {
                     "channels": ["telegram"] if telegram.get("enabled") else [],
