@@ -665,31 +665,48 @@ func checkSecurityLogs(ctx context.Context) *PluginResult {
 	}
 
 	if runtime.GOOS == "windows" {
-		cctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+		cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
+		// Get-WinEvent com -FilterHashtable lança erro terminante "No events were found"
+		// quando não há eventos no período (o caso normal de uma máquina sem logons
+		// falhos), e erro de canal inexistente quando o log do Defender não existe.
+		// Sem tratar os dois casos, o check virava UNKNOWN "indisponível" toda hora.
 		psScript := strings.Join([]string{
 			`$since = (Get-Date).AddHours(-1)`,
 			psUtf8Setup,
+			`function Count-Events([hashtable]$t) { try { return (@(Get-WinEvent -FilterHashtable $t -ErrorAction Stop)).Count } catch { $x = "$($_.FullyQualifiedErrorId) $($_.Exception.Message)"; if ($x -match 'NoMatchingEventsFound|No events were found') { return 0 } if ($x -match 'ObjectNotFound|not be found|does not exist') { return -1 } throw } }`,
 			`try {`,
-			`  $auth = @(Get-WinEvent -FilterHashtable @{LogName='Security'; Id=4625,4771; StartTime=$since} -ErrorAction Stop).Count`,
-			`  $lock = @(Get-WinEvent -FilterHashtable @{LogName='Security'; Id=4740; StartTime=$since} -ErrorAction Stop).Count`,
-			`  $auditClr = @(Get-WinEvent -FilterHashtable @{LogName='Security'; Id=1102; StartTime=$since} -ErrorAction Stop).Count`,
-			`  $def = @(Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-Windows Defender/Operational'; Id=1116,1117; StartTime=$since} -ErrorAction Stop).Count`,
+			`  $auth = Count-Events @{LogName='Security'; Id=4625,4771; StartTime=$since}`,
+			`  $lock = Count-Events @{LogName='Security'; Id=4740; StartTime=$since}`,
+			`  $auditClr = Count-Events @{LogName='Security'; Id=1102; StartTime=$since}`,
+			`  $def = Count-Events @{LogName='Microsoft-Windows-Windows Defender/Operational'; Id=1116,1117; StartTime=$since}`,
+			`  $defNote = 'ok'`,
+			`  if ($def -lt 0) { $def = 0; $defNote = 'log ausente' }`,
 			`  $secErr = $auditClr + $def`,
-			`  "OK|$auth|$lock|$secErr"`,
-			`} catch { "ERR|0|0|0" }`,
+			`  "OK|$auth|$lock|$secErr|$defNote"`,
+			`} catch {`,
+			`  $m = "$($_.Exception.Message)"`,
+			`  if ($m -match 'denied|unauthorized|negado|não autorizada|PrivilegeNotHeld') { $m = 'sem permissão para ler o Event Log Security (execute o agente como serviço, conta SYSTEM, ou em terminal elevado)' }`,
+			`  $m = ($m -replace '\s+', ' ')`,
+			`  if ($m.Length -gt 160) { $m = $m.Substring(0, 160) }`,
+			`  "ERR|$m"`,
+			`}`,
 		}, "; ")
 		out, err := exec.CommandContext(cctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", psScript).Output()
 		if err != nil {
-			return securityLogsUnavailable(wAuth, cAuth, wSudo, cSudo, wErr, cErr)
+			return securityLogsUnavailableWithReason("PowerShell indisponível, tempo esgotado ou saída inválida", wAuth, cAuth, wSudo, cSudo, wErr, cErr)
 		}
 		parts := strings.Split(strings.TrimSpace(string(out)), "|")
-		if len(parts) != 4 || strings.TrimSpace(parts[0]) != "OK" {
-			return securityLogsUnavailable(wAuth, cAuth, wSudo, cSudo, wErr, cErr)
+		if len(parts) == 2 && strings.TrimSpace(parts[0]) == "ERR" {
+			return securityLogsUnavailableWithReason(strings.TrimSpace(parts[1]), wAuth, cAuth, wSudo, cSudo, wErr, cErr)
+		}
+		if len(parts) != 5 || strings.TrimSpace(parts[0]) != "OK" {
+			return securityLogsUnavailableWithReason("resposta inesperada do PowerShell", wAuth, cAuth, wSudo, cSudo, wErr, cErr)
 		}
 		authFail, _ := strconv.Atoi(strings.TrimSpace(parts[1]))
 		lockouts, _ := strconv.Atoi(strings.TrimSpace(parts[2]))
 		secErr, _ := strconv.Atoi(strings.TrimSpace(parts[3]))
+		defNote := strings.TrimSpace(parts[4])
 		st := "OK"
 		if authFail >= int(cAuth) || lockouts >= int(cSudo) || secErr >= 1 {
 			st = "CRIT"
@@ -698,6 +715,9 @@ func checkSecurityLogs(ctx context.Context) *PluginResult {
 		}
 		summary := fmt.Sprintf("Event Log Security (1h): Logons falhos %d · Contas bloqueadas %d · Alertas Defender/Auditoria %d",
 			authFail, lockouts, secErr)
+		if defNote != "" && defNote != "ok" {
+			summary += " (Defender: " + defNote + ")"
+		}
 		return &PluginResult{
 			Name:    "Synapse: Security Logs",
 			Status:  st,
@@ -745,9 +765,21 @@ func checkSecurityLogs(ctx context.Context) *PluginResult {
 }
 
 func securityLogsUnavailable(wAuth, cAuth, wSudo, cSudo, wErr, cErr float64) *PluginResult {
+	return securityLogsUnavailableWithReason("", wAuth, cAuth, wSudo, cSudo, wErr, cErr)
+}
+
+func securityLogsUnavailableWithReason(reason string, wAuth, cAuth, wSudo, cSudo, wErr, cErr float64) *PluginResult {
+	summary := "Logs de segurança indisponíveis: falha de leitura ou permissão"
+	reason = strings.Join(strings.Fields(strings.ReplaceAll(reason, "|", " ")), " ")
+	if reason != "" {
+		if len([]rune(reason)) > 200 {
+			reason = string([]rune(reason)[:200])
+		}
+		summary += " — " + reason
+	}
 	return &PluginResult{
 		Name: "Synapse: Security Logs", Status: "UNKNOWN",
-		Summary: "Logs de segurança indisponíveis: falha de leitura ou permissão",
+		Summary: summary,
 		Source:  "builtin_synapse",
 		Metrics: []PluginMetric{
 			{Name: "auth_failures_1h", Value: 0, Unit: "", Warn: &wAuth, Crit: &cAuth},
