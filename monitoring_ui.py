@@ -3637,6 +3637,204 @@ _GLOBAL_FILTER_DEPENDENT_KEYS = (
 )
 
 
+# ---------------------------------------------------------------------------
+# Regras por item do agente: habilitar/desabilitar e limiares WARN/CRIT
+# ---------------------------------------------------------------------------
+AGENT_ITEM_EDITOR_COLUMNS = ("Habilitado", "Item monitorado", "Valor atual", "Atenção (Warn)", "Crítico (Crit)")
+AGENT_SYSTEM_ITEM_DEFAULTS = {
+    "system:cpu": ("cpu_warn", "cpu_crit"),
+    "system:ram": ("ram_warn", "ram_crit"),
+    "system:tcp": ("tcp_warn", "tcp_crit"),
+}
+DEFAULT_SWAP_ITEM_WARN = 50.0
+DEFAULT_SWAP_ITEM_CRIT = 80.0
+# Itens desligados por padrão: a regra só passa a existir quando o administrador os habilita.
+AGENT_ITEM_DEFAULT_DISABLED = ("system:swap",)
+
+
+def _item_limit_or_none(value: Any) -> float | None:
+    """Converte para número finito ou ``None`` (vazio/NaN/inválido)."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        if value != value:  # NaN
+            return None
+        num = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if num != num or num in (float("inf"), float("-inf")) or abs(num) > 1e15:
+        return None
+    return num
+
+
+def _item_value_text(value: Any, unit: str = "") -> str:
+    try:
+        num = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return "sem valor reportado"
+    if num != num or num in (float("inf"), float("-inf")):
+        return "sem valor reportado"
+    if unit == "B":
+        text = format_bytes_human(int(max(0, num)))
+    elif unit == "%":
+        text = f"{num:.1f}%"
+    elif abs(num - round(num)) < 1e-9 and abs(num) >= 1000:
+        text = f"{int(round(num)):,}".replace(",", ".")
+    else:
+        text = f"{num:.2f}".rstrip("0").rstrip(".")
+    return (text + (f" {unit}" if unit and unit not in ("%", "B") else "")).strip()
+
+
+def build_agent_item_rule_rows(
+    latest_payload: dict[str, Any],
+    plugin_options: dict[str, dict[str, Any]],
+    item_rules: dict[str, dict[str, Any]],
+    thresholds: dict[str, Any],
+) -> tuple[list[dict[str, Any]], list[str], list[tuple[float | None, float | None]]]:
+    """Monta as linhas do editor por item.
+
+    Retorna (linhas, chaves na mesma ordem, (warn, crit) padrão de cada linha). Os padrões
+    servem para gravar apenas o que o administrador realmente alterou.
+    """
+    payload = latest_payload if isinstance(latest_payload, dict) else {}
+    cpu = payload.get("cpu") if isinstance(payload.get("cpu"), dict) else {}
+    memory = payload.get("memory") if isinstance(payload.get("memory"), dict) else {}
+    tcp = payload.get("tcp_connections") if isinstance(payload.get("tcp_connections"), dict) else {}
+    tcp_total = tcp.get("total")
+    if tcp_total is None:
+        try:
+            tcp_total = sum(int(tcp.get(k, 0) or 0) for k in ("established", "listen", "time_wait", "close_wait"))
+        except (TypeError, ValueError, OverflowError):
+            tcp_total = None
+    system_rows = (
+        ("system:cpu", "CPU (uso total)", cpu.get("percent"), "%", float(thresholds.get("cpu_warn", 80) or 80), float(thresholds.get("cpu_crit", 95) or 95)),
+        ("system:ram", "Memória RAM", memory.get("percent"), "%", float(thresholds.get("ram_warn", 80) or 80), float(thresholds.get("ram_crit", 95) or 95)),
+        ("system:tcp", "Conexões TCP (total)", tcp_total, "", float(thresholds.get("tcp_warn", 1000) or 1000), float(thresholds.get("tcp_crit", 5000) or 5000)),
+        ("system:swap", "Swap em uso", memory.get("swap_percent"), "%", DEFAULT_SWAP_ITEM_WARN, DEFAULT_SWAP_ITEM_CRIT),
+    )
+    observed_metrics: dict[str, list[dict[str, Any]]] = {}
+    for plugin in payload.get("local_plugins") or []:
+        if not isinstance(plugin, dict):
+            continue
+        name_key = " ".join(str(plugin.get("name") or "").split())[:120].casefold()
+        metrics = [m for m in (plugin.get("metrics") or []) if isinstance(m, dict) and str(m.get("name") or "").strip()]
+        if name_key and metrics:
+            observed_metrics[name_key] = metrics
+    rows: list[dict[str, Any]] = []
+    keys: list[str] = []
+    defaults: list[tuple[float | None, float | None]] = []
+    for key, label, value, unit, d_warn, d_crit in system_rows:
+        rule = item_rules.get(key, {})
+        default_enabled = key not in AGENT_ITEM_DEFAULT_DISABLED
+        warn = rule.get("warn", d_warn)
+        crit = rule.get("crit", d_crit)
+        rows.append({
+            "Habilitado": bool(rule.get("enabled", default_enabled)),
+            "Item monitorado": f"Sistema · {label}",
+            "Valor atual": _item_value_text(value, unit),
+            "Atenção (Warn)": float(warn),
+            "Crítico (Crit)": float(crit),
+        })
+        keys.append(key)
+        is_default_disabled = key in AGENT_ITEM_DEFAULT_DISABLED
+        defaults.append((None if is_default_disabled else d_warn, None if is_default_disabled else d_crit))
+    for plugin_key, plugin in sorted(plugin_options.items(), key=lambda pair: str(pair[1].get("name") or "").casefold()):
+        plugin_name = str(plugin.get("name") or "").strip()[:120]
+        for metric in sorted(observed_metrics.get(plugin_key, []), key=lambda m: str(m.get("name")).casefold()):
+            metric_name = " ".join(str(metric.get("name") or "").split())[:120]
+            key = f"plugin_metric:{plugin_name}::{metric_name}"
+            rule = item_rules.get(key, {})
+            m_warn = _item_limit_or_none(metric.get("warn"))
+            m_crit = _item_limit_or_none(metric.get("crit"))
+            unit = str(metric.get("unit") or "").strip()[:16]
+            r_warn = rule.get("warn")
+            r_warn = m_warn if r_warn is None else r_warn
+            r_crit = rule.get("crit")
+            r_crit = m_crit if r_crit is None else r_crit
+            rows.append({
+                "Habilitado": bool(rule.get("enabled", True)),
+                "Item monitorado": f"{plugin_name} · {metric_name}",
+                "Valor atual": _item_value_text(metric.get("value"), unit),
+                "Atenção (Warn)": float(r_warn if r_warn is not None else 0.0),
+                "Crítico (Crit)": float(r_crit if r_crit is not None else 0.0),
+            })
+            keys.append(key)
+            defaults.append((m_warn, m_crit))
+    return rows, keys, defaults
+
+
+def parse_agent_item_rule_rows(
+    edited_rows: Any,
+    keys: list[str],
+    defaults: list[tuple[float | None, float | None]],
+    previous: dict[str, dict[str, Any]],
+    default_disabled: Sequence[str] = AGENT_ITEM_DEFAULT_DISABLED,
+) -> dict[str, dict[str, Any]]:
+    """Converte as linhas editadas em regras; mantém regras de itens fora da lista atual."""
+    key_set = set(keys)
+    result: dict[str, dict[str, Any]] = {
+        str(k): dict(v) for k, v in (previous or {}).items()
+        if isinstance(v, dict) and str(k) not in key_set
+    }
+    try:
+        records = list(edited_rows.to_dict("records")) if hasattr(edited_rows, "to_dict") else list(edited_rows)
+    except Exception:  # noqa: BLE001
+        return {str(k): dict(v) for k, v in (previous or {}).items() if isinstance(v, dict)}
+    for idx, key in enumerate(keys):
+        if idx >= len(records):
+            break
+        record = records[idx] if isinstance(records[idx], dict) else {}
+        d_warn, d_crit = defaults[idx] if idx < len(defaults) else (None, None)
+        enabled = bool(record.get("Habilitado", True))
+        warn = _item_limit_or_none(record.get("Atenção (Warn)"))
+        crit = _item_limit_or_none(record.get("Crítico (Crit)"))
+        rule: dict[str, Any] = {}
+        if key in default_disabled:
+            if not enabled:
+                continue
+            rule["enabled"] = True
+            if warn is not None and abs(warn - DEFAULT_SWAP_ITEM_WARN) > 1e-9:
+                rule["warn"] = warn
+            if crit is not None and abs(crit - DEFAULT_SWAP_ITEM_CRIT) > 1e-9:
+                rule["crit"] = crit
+            result[key] = rule
+            continue
+        if not enabled:
+            rule["enabled"] = False
+        if warn is not None and (d_warn is None or abs(warn - d_warn) > 1e-9):
+            rule["warn"] = warn
+        if crit is not None and (d_crit is None or abs(crit - d_crit) > 1e-9):
+            rule["crit"] = crit
+        if rule:
+            result[key] = rule
+    return result
+
+
+def render_agent_item_rule_editor(st, machine_id: int, rows: list[dict[str, Any]]) -> Any:
+    """Tabela editável (Habilitado / Item / Valor atual / Warn / Crit). Retorna as linhas editadas."""
+    import pandas as pd
+
+    frame = pd.DataFrame(rows, columns=list(AGENT_ITEM_EDITOR_COLUMNS))
+    for column in ("Atenção (Warn)", "Crítico (Crit)"):
+        frame[column] = pd.to_numeric(frame[column], errors="coerce").astype("float64")
+    return st.data_editor(
+        frame,
+        key=f"agent_item_rules_{machine_id}",
+        hide_index=True,
+        num_rows="fixed",
+        width="stretch",
+        height=min(520, 62 + 36 * max(1, len(rows))),
+        disabled=["Item monitorado", "Valor atual"],
+        column_config={
+            "Habilitado": st.column_config.CheckboxColumn("Habilitado", help="Desmarcar remove o item da monitoração deste host (alertas, estatísticas e inventário).", default=True),
+            "Item monitorado": st.column_config.TextColumn("Item monitorado", width="large"),
+            "Valor atual": st.column_config.TextColumn("Valor atual", help="Último valor reportado pelo agente.", width="small"),
+            "Atenção (Warn)": st.column_config.NumberColumn("Atenção (Warn)", help="Limiar WARN. Use Crit menor que Warn para alertar quando o valor ficar ABAIXO do limite.", format="%g", min_value=-1e15, max_value=1e15),
+            "Crítico (Crit)": st.column_config.NumberColumn("Crítico (Crit)", help="Limiar CRIT. Use Crit menor que Warn para alertar quando o valor ficar ABAIXO do limite.", format="%g", min_value=-1e15, max_value=1e15),
+        },
+    )
+
+
 def render_monitoring_page(
     st,
     db_ctx,
@@ -7054,6 +7252,43 @@ def render_monitoring_page(
                                 if not discovered_svcs:
                                     st.caption("Nenhum serviço foi reportado por este host neste ciclo.")
 
+                            item_rule_rows: list[dict[str, Any]] = []
+                            item_rule_keys: list[str] = []
+                            item_rule_defaults: list[tuple[float | None, float | None]] = []
+                            item_rule_edit: Any = None
+                            disabled_plugin_names = {
+                                str(name).strip().casefold()
+                                for name in rules_curr.get("disabled_plugin_names", [])
+                                if str(name).strip()
+                            }
+                            plugin_options: dict[str, dict[str, Any]] = {}
+                            for plugin in observed_plugins:
+                                name = " ".join(str(plugin.get("name") or "").split())[:120]
+                                plugin_options.setdefault(name.casefold(), {
+                                    "name": name,
+                                    "status": str(plugin.get("status") or "UNKNOWN").upper(),
+                                    "summary": " ".join(str(plugin.get("summary") or "").split())[:180],
+                                    "assigned": False,
+                                })
+                            for plugin in assigned_plugins:
+                                name = " ".join(str(plugin.get("name") or "").split())[:120]
+                                if name:
+                                    plugin_options.setdefault(name.casefold(), {
+                                        "name": name,
+                                        "status": "Sem resultado recente",
+                                        "summary": "Plugin atribuído a esta máquina; a próxima política do agente confirma a alteração.",
+                                        "assigned": True,
+                                    })
+                                    plugin_options[name.casefold()]["assigned"] = True
+                            for disabled_name in rules_curr.get("disabled_plugin_names", []):
+                                name = " ".join(str(disabled_name or "").split())[:120]
+                                if name:
+                                    plugin_options.setdefault(name.casefold(), {
+                                        "name": name,
+                                        "status": "Desabilitado",
+                                        "summary": "Item desabilitado anteriormente; marque para reabilitá-lo.",
+                                        "assigned": False,
+                                    })
                             with st.expander("Habilitar ou desabilitar itens", expanded=False):
                                 st.caption("As opções abaixo controlam os alertas e os itens incluídos na política desta máquina.")
                                 sca_excl_ed = st.checkbox(
@@ -7083,39 +7318,6 @@ def render_monitoring_page(
                                             value=bool(check.get("enabled", True)),
                                             key=f"item_rest_{mid}_{check_idx}", persist_state="page",
                                         )
-                                disabled_plugin_names = {
-                                    str(name).strip().casefold()
-                                    for name in rules_curr.get("disabled_plugin_names", [])
-                                    if str(name).strip()
-                                }
-                                plugin_options: dict[str, dict[str, Any]] = {}
-                                for plugin in observed_plugins:
-                                    name = " ".join(str(plugin.get("name") or "").split())[:120]
-                                    plugin_options.setdefault(name.casefold(), {
-                                        "name": name,
-                                        "status": str(plugin.get("status") or "UNKNOWN").upper(),
-                                        "summary": " ".join(str(plugin.get("summary") or "").split())[:180],
-                                        "assigned": False,
-                                    })
-                                for plugin in assigned_plugins:
-                                    name = " ".join(str(plugin.get("name") or "").split())[:120]
-                                    if name:
-                                        plugin_options.setdefault(name.casefold(), {
-                                            "name": name,
-                                            "status": "Sem resultado recente",
-                                            "summary": "Plugin atribuído a esta máquina; a próxima política do agente confirma a alteração.",
-                                            "assigned": True,
-                                        })
-                                        plugin_options[name.casefold()]["assigned"] = True
-                                for disabled_name in rules_curr.get("disabled_plugin_names", []):
-                                    name = " ".join(str(disabled_name or "").split())[:120]
-                                    if name:
-                                        plugin_options.setdefault(name.casefold(), {
-                                            "name": name,
-                                            "status": "Desabilitado",
-                                            "summary": "Item desabilitado anteriormente; marque para reabilitá-lo.",
-                                            "assigned": False,
-                                        })
                                 new_enabled_plugins: set[str] = set()
                                 if plugin_options:
                                     st.markdown("**Checks/plugins locais reportados ou atribuídos**")
@@ -7135,6 +7337,28 @@ def render_monitoring_page(
                                     plugin["name"] for plugin_key, plugin in plugin_options.items()
                                     if plugin_key not in new_enabled_plugins
                                 ]
+                                st.markdown("**Regras por item monitorado (habilitar/desabilitar e limiares WARN/CRIT)**")
+                                st.caption(
+                                    "Cada linha é um item monitorado por este agente. Desmarcar **Habilitado** remove o item dos alertas, "
+                                    "das estatísticas e do inventário (o agente continua coletando, mas o item não conta no estado do host). "
+                                    "Warn/Crit vazios usam o limiar do próprio check. Se **Crit for menor que Warn**, o alerta dispara quando "
+                                    "o valor ficar **abaixo** do limite (ex.: espaço livre)."
+                                )
+                                item_rule_rows, item_rule_keys, item_rule_defaults = build_agent_item_rule_rows(
+                                    latest_payload,
+                                    plugin_options,
+                                    rules_curr.get("item_rules", {}),
+                                    {
+                                        **thresholds,
+                                        "cpu_warn": cpu_w, "cpu_crit": cpu_c,
+                                        "ram_warn": ram_w, "ram_crit": ram_c,
+                                        "tcp_warn": tcp_w, "tcp_crit": tcp_c,
+                                    },
+                                )
+                                if item_rule_rows:
+                                    item_rule_edit = render_agent_item_rule_editor(st, mid, item_rule_rows)
+                                else:
+                                    st.caption("Nenhum item numérico reportado por este host neste ciclo.")
                                 new_disk_rules = list(rules_curr["disk_rules"])
                                 if discovered_disks:
                                     existing_dmap = {r["mountpoint"]: r for r in rules_curr["disk_rules"]}
@@ -7222,6 +7446,11 @@ def render_monitoring_page(
                                     "traffic_light_item": rules_curr.get("traffic_light_item"),
                                     "rest_api_checks": new_rest_checks,
                                     "disabled_plugin_names": new_disabled_plugin_names,
+                                    "item_rules": (
+                                        parse_agent_item_rule_rows(item_rule_edit, item_rule_keys, item_rule_defaults, rules_curr.get("item_rules", {}))
+                                        if item_rule_edit is not None
+                                        else {str(k): dict(v) for k, v in (rules_curr.get("item_rules") or {}).items() if isinstance(v, dict)}
+                                    ),
                                     "smart_devices": list(dict.fromkeys(
                                         chosen_smart + [
                                             str(x) for x in (smart_extra_txt or "").split(",")
