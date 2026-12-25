@@ -6,6 +6,7 @@
 These tests intentionally do not connect to a PostgreSQL server.
 """
 from pathlib import Path
+import inspect
 import re
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -70,7 +71,18 @@ def test_fresh_install_bootstrap_declares_current_telemetry_structures():
 
 
 def test_bootstrap_is_not_an_incremental_alter_table_migration():
+    """Sem scripts de migração. Única exceção: reconciliação idempotente do
+    esquema de telemetria (colunas ausentes e contadores INTEGER→BIGINT), que
+    evita HTTP 500 em bancos criados por versões antigas."""
+    import telemetry
+
     app_source = (ROOT / "app.py").read_text(encoding="utf-8")
+    assert not re.search(r"\bALTER\s+TABLE\b", app_source, flags=re.IGNORECASE)
     telemetry_source = (ROOT / "telemetry.py").read_text(encoding="utf-8")
-    for source in (app_source, telemetry_source):
-        assert not re.search(r"\bALTER\s+TABLE\b", source, flags=re.IGNORECASE)
+    assert "ALTER TABLE" in inspect.getsource(telemetry._ensure_telemetry_columns)
+    # Fora da reconciliação, nenhum ALTER TABLE.
+    assert telemetry_source.upper().count("ALTER TABLE") == inspect.getsource(telemetry._ensure_telemetry_columns).upper().count("ALTER TABLE")
+    reconcile = inspect.getsource(telemetry._ensure_telemetry_columns)
+    telemetry_source = (ROOT / "telemetry.py").read_text(encoding="utf-8")
+    without_reconcile = re.sub(r"f?ALTER\s+TABLE\s+\{table\}.*", "", telemetry_source)
+    assert not re.search(r"\bALTER\s+TABLE\s+[a-z_\"]", without_reconcile, flags=re.IGNORECASE)

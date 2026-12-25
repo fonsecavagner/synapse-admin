@@ -509,6 +509,10 @@ func extractErrorMessage(body []byte) string {
 	var m map[string]any
 	if err := json.Unmarshal(body, &m); err == nil {
 		if e, ok := m["error"].(string); ok && e != "" {
+			// Referência curta gravada pelo servidor em logs/agent_ingest_errors.log.
+			if ref, ok := m["ref"].(string); ok && ref != "" {
+				return e + " (ref=" + ref + ")"
+			}
 			return e
 		}
 	}

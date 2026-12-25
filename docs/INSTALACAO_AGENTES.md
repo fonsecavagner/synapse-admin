@@ -2,6 +2,7 @@
 
 O **Synapse Agent** é o agente oficial multiplataforma do Synapse Admin, escrito em **Go** e compilado como um **binário estático único (`CGO_ENABLED=0`)**. Ele opera em modo **push**: o agente sempre inicia a conexão de saída para a API do servidor Synapse Admin (porta padrão `8766`), usando criptografia assimétrica individual por máquina (`X25519 + Ed25519 + HKDF-SHA256 + AES-256-GCM`) e autenticação mútua.
 
+> **Versão 1.6.3 (agente) e servidor 1.6.16.** Corrige o `HTTP 500 internal_error` da telemetria (visto no primeiro pareamento do agente Windows): caracteres de controle (NUL) vindos do sistema são removidos antes da gravação, blocos opcionais (SCA, VULN, inventário de hardware, logs de segurança, SNMP, poda) rodam em savepoints e não derrubam mais a telemetria, e o esquema de telemetria é reconciliado no início do servidor (colunas ausentes e contadores INTEGER→BIGINT). Falhas restantes são gravadas em `logs/agent_ingest_errors.log` com uma `ref` que aparece na mensagem do agente. Também força UTF-8 nas coletas PowerShell do Windows.
 > **Versão 1.6.2 (agente).** Log local do serviço: quando o agente roda como serviço (sem console), ele grava `agent.log` ao lado do `config.json` (`C:\ProgramData\SynapseAgent\agent.log` no Windows, `/etc/synapse-agent/agent.log` no Linux, `/Library/Application Support/SynapseAgent/agent.log` no macOS), com 5 MiB por arquivo e 3 backups. `synapse-agent status` mostra o caminho e as 12 últimas linhas do log. Atualize os agentes com **Solicitar atualização segura** ou **Atualizar todos os agentes**.
 >
 > **Versão 1.6.1 (agente).** `install-service` agora é idempotente: em máquina já pareada, quando o serviço **SynapseAgent** já existe (Windows/SCM ou systemd), o comando informa que o serviço foi mantido em vez de falhar. Isso permite refazer o pareamento (revogar e refazer negociação) com `stop-service` › `enroll` › `install-service` › `start-service`. Atualize os agentes com **Solicitar atualização segura** ou **Atualizar todos os agentes**.
@@ -575,6 +576,22 @@ No macOS o binário fica em `/usr/local/bin/synapse-agent` e a configuração em
 | Checks Python não aparecem | `python3` não está instalado no host | Comportamento esperado; instale `python3` se desejar os 12 checks multiplataforma. |
 | Pareou, mas o painel só mostra o contato do `enroll` | Serviço não está rodando (o `enroll` não inicia o serviço) ou falha em cada ciclo | Windows: `Get-Service SynapseAgent` e `synapse-agent.exe status --config C:\ProgramData\SynapseAgent\config.json` (mostra "Último erro de envio" e as últimas linhas de `agent.log`). Linux: `systemctl status SynapseAgent` e `journalctl -u SynapseAgent -n 30`. Teste um envio manual: `synapse-agent once`. |
 | Agente aparece `OFFLINE` após revogação | Chave antiga foi revogada pelo administrador | Gere novo token em **Agentes, Chaves e SNMP** e rode novo `enroll` no cliente. |
+| `erro no servidor de telemetria (HTTP 500): internal_error (ref=…)` | O servidor recusou gravar algum dado deste host (dado inválido enviado pelo agente ou estrutura de banco desatualizada) | Desde o servidor 1.6.16, a falha é registrada em `logs/agent_ingest_errors.log` (no diretório do servidor; `SYNAPSE_LOG_DIR` altera o local) com a `ref` exibida pelo agente, a tabela/coluna e o erro do PostgreSQL. SCA, VULN, inventário de hardware, logs de segurança e SNMP já não derrubam a telemetria principal. Peça o trecho do log com aquela `ref` ao suporte. |
+
+#### Diagnóstico de `HTTP 500 internal_error`
+
+1. No cliente, rode `synapse-agent once` (Windows: `& $exe once --config $cfg`). A mensagem mostra `internal_error (ref=xxxxxxxx)` a partir do agente 1.6.3.
+2. No servidor, procure a referência: `grep <ref> /opt/Synapse/logs/agent_ingest_errors.log` (ou `journalctl -u synapse | grep agent_ingest_failed`).
+3. A linha JSON traz `sqlstate`, `table_name`, `column_name` e `error`; abaixo vem o traceback completo. As causas mais comuns são:
+   - `22003 integer out of range`: contador maior que o tipo da coluna (corrigido automaticamente para BIGINT na 1.6.16);
+   - `42703 column ... does not exist`: banco criado por versão antiga sem alguma coluna (corrigido automaticamente na 1.6.16);
+   - `22021 ... NUL (0x00) bytes`: texto com caracteres de controle vindo do sistema (agora removidos pelo servidor).
+4. Se a falha persistir depois da 1.6.16, envie ao suporte o bloco do log (JSON + traceback) correspondente à `ref`.
+
+#### Novidades do agente 1.6.3
+
+- Mensagem de erro do servidor mostra a referência curta (`ref`) gravada em `logs/agent_ingest_errors.log` no servidor.
+- Coletas no Windows via PowerShell forçam saída UTF-8 (`[Console]::OutputEncoding`), evitando nomes de serviços, discos e fabricantes com acentos corrompidos.
 
 ### Listar no cliente os itens monitorados pelo agente
 

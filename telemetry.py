@@ -20,7 +20,7 @@ import subprocess
 import threading
 import time
 import uuid
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from collections.abc import Callable, Iterable
@@ -247,6 +247,67 @@ def execute_ddl_script(conn: Any, script: str) -> None:
         statement = statement.strip()
         if statement:
             conn.execute(statement)
+
+
+_CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+
+def sanitize_json_text(value: Any, _depth: int = 0) -> Any:
+    """Remove caracteres de controle (NUL etc.) que o PostgreSQL recusa em TEXT.
+
+    Strings vindas do agente (WMI/PowerShell/smartctl/systemctl) podem trazer bytes
+    de controle indecodificados. Sem isso, um único byte 0x00 aborta a transação
+    inteira e a telemetria inteira responde HTTP 500.
+    """
+    if _depth > 40:
+        return value
+    if isinstance(value, str):
+        return _CONTROL_CHARS_RE.sub("", value) if _CONTROL_CHARS_RE.search(value) else value
+    if isinstance(value, dict):
+        cleaned = {}
+        for key, item in value.items():
+            new_key = sanitize_json_text(key, _depth + 1) if isinstance(key, str) else key
+            cleaned[new_key] = sanitize_json_text(item, _depth + 1)
+        return cleaned
+    if isinstance(value, list):
+        return [sanitize_json_text(item, _depth + 1) for item in value]
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    return value
+
+
+def _coerce_int(value: Any, default: int = 0, maximum: int = 2**63 - 1) -> int:
+    """Converte para inteiro com limites; nunca levanta por dado do agente."""
+    try:
+        if value is None or value == "":
+            return int(default)
+        num = int(float(value))
+    except (TypeError, ValueError, OverflowError):
+        return int(default)
+    return max(0, min(num, int(maximum)))
+
+
+class _OptionalStepFailed(Exception):
+    """Falha em processamento opcional (SCA, VULN, inventário...). Já registrada no log."""
+
+
+def _optional_db_step(conns: Iterable[Any], label: str, func: Callable[[], Any]) -> Any:
+    """Executa um bloco opcional em savepoints: se falhar, desfaz só ele.
+
+    Sem savepoint, qualquer erro em um bloco opcional deixava a transação
+    'abortada' e o INSERT principal (telemetria) respondia HTTP 500 mesmo que a
+    falha não tivesse relação com a coleta.
+    """
+    conns = [c for c in dict.fromkeys(conns) if c is not None]
+    with ExitStack() as stack:
+        for conn in conns:
+            stack.enter_context(conn.transaction())
+        try:
+            return func()
+        except Exception:
+            logging.getLogger("synapse_telemetry").exception("optional_step_failed: %s", label)
+            raise _OptionalStepFailed(label) from None
+
 
 
 def _load_monitoring_service_statuses(conn: Any, machine_id: int) -> dict[str, str]:
@@ -934,6 +995,62 @@ def ensure_telemetry_schema(tconn: Any) -> None:
     """)
     # Colunas que crescem sem limite (bytes de RAM, uptime, contadores) são
     # BIGINT desde a criação: INTEGER estourava com 32 GB de RAM (HTTP 500).
+    _ensure_telemetry_columns(tconn)
+
+
+# Colunas criadas depois da primeira versão de cada tabela. Bancos criados por
+# versões antigas recebem as colunas aqui (CREATE TABLE IF NOT EXISTS não altera
+# tabelas existentes); sem isso, a telemetria respondia HTTP 500 (internal_error).
+_TELEMETRY_REQUIRED_COLUMNS: tuple[tuple[str, str, str], ...] = (
+    ("telemetry_samples", "agent_uuid", "TEXT NOT NULL DEFAULT ''"),
+    ("telemetry_samples", "cpu_percent", "DOUBLE PRECISION NOT NULL DEFAULT 0"),
+    ("telemetry_samples", "cpu_load_1m", "DOUBLE PRECISION NOT NULL DEFAULT 0"),
+    ("telemetry_samples", "ram_percent", "DOUBLE PRECISION NOT NULL DEFAULT 0"),
+    ("telemetry_samples", "swap_percent", "DOUBLE PRECISION NOT NULL DEFAULT 0"),
+    ("telemetry_samples", "disk_max_percent", "DOUBLE PRECISION NOT NULL DEFAULT 0"),
+    ("telemetry_samples", "net_rx_bps", "DOUBLE PRECISION NOT NULL DEFAULT 0"),
+    ("telemetry_samples", "net_tx_bps", "DOUBLE PRECISION NOT NULL DEFAULT 0"),
+    ("telemetry_samples", "network_interfaces_json", "TEXT NOT NULL DEFAULT '[]'"),
+    ("telemetry_latest", "agent_uuid", "TEXT NOT NULL DEFAULT ''"),
+    ("telemetry_latest", "cpu_percent", "DOUBLE PRECISION NOT NULL DEFAULT 0"),
+    ("telemetry_latest", "cpu_load_1m", "DOUBLE PRECISION NOT NULL DEFAULT 0"),
+    ("telemetry_latest", "ram_percent", "DOUBLE PRECISION NOT NULL DEFAULT 0"),
+    ("telemetry_latest", "swap_percent", "DOUBLE PRECISION NOT NULL DEFAULT 0"),
+    ("telemetry_latest", "disk_max_percent", "DOUBLE PRECISION NOT NULL DEFAULT 0"),
+    ("telemetry_latest", "net_rx_bps", "DOUBLE PRECISION NOT NULL DEFAULT 0"),
+    ("telemetry_latest", "net_tx_bps", "DOUBLE PRECISION NOT NULL DEFAULT 0"),
+    ("telemetry_latest", "payload_json", "TEXT NOT NULL DEFAULT '{}'"),
+    ("telemetry_events", "changes_json", "TEXT NOT NULL DEFAULT '[]'"),
+    ("snmp_latest", "target_machine_id", "INTEGER"),
+    ("snmp_latest", "extra_oids_json", "TEXT NOT NULL DEFAULT '{}'"),
+    ("hardware_inventory", "nics_json", "TEXT NOT NULL DEFAULT '[]'"),
+    ("hardware_inventory", "disks_json", "TEXT NOT NULL DEFAULT '[]'"),
+)
+
+# Contadores que crescem sem limite: versões antigas os criaram como INTEGER
+# (máquinas com mais de 2 GiB de RAM ou disco respondiam HTTP 500).
+_TELEMETRY_BIGINT_COLUMNS: tuple[tuple[str, str], ...] = tuple(
+    (table, column)
+    for table in ("telemetry_samples", "telemetry_latest")
+    for column in ("ram_used_bytes", "ram_total_bytes", "tcp_established", "tcp_listen", "tcp_time_wait",
+                   "tcp_close_wait", "tcp_total", "process_count", "uptime_seconds")
+) + (("hardware_inventory", "ram_total_bytes"), ("snmp_latest", "sys_uptime_seconds"), ("snmp_samples", "sys_uptime_seconds"))
+
+
+def _ensure_telemetry_columns(tconn: Any) -> None:
+    """Idempotente: adiciona colunas ausentes e corrige contadores INTEGER→BIGINT."""
+    for table, column, ddl in _TELEMETRY_REQUIRED_COLUMNS:
+        tconn.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {column} {ddl}")
+    wanted = set(_TELEMETRY_BIGINT_COLUMNS)
+    rows = tconn.execute(
+        "SELECT table_name, column_name FROM information_schema.columns "
+        "WHERE table_schema=current_schema() AND data_type IN ('integer','smallint') "
+        "AND table_name IN ('telemetry_samples','telemetry_latest','hardware_inventory','snmp_latest','snmp_samples')"
+    ).fetchall()
+    for row in rows:
+        table, column = str(row[0]), str(row[1])
+        if (table, column) in wanted:
+            tconn.execute(f"ALTER TABLE {table} ALTER COLUMN {column} TYPE BIGINT")
 
 
 def telemetry_retention_days(value: int | str | None, *, default: int) -> int:
@@ -3811,6 +3928,9 @@ def ingest_encrypted_telemetry(
         raise ValueError("Payload JSON inválido.") from exc
     if not isinstance(payload, dict):
         raise ValueError("Payload deve ser um objeto JSON.")
+    # NUL e outros caracteres de controle (comum em saídas WMI/PowerShell do
+    # Windows) são recusados pelo PostgreSQL em colunas TEXT.
+    payload = sanitize_json_text(payload)
 
     # A diagnostic uses the existing authenticated envelope, but is not a
     # telemetry sample: it must not touch latest/sample tables, alerts or discovery.
@@ -3964,66 +4084,91 @@ def ingest_encrypted_telemetry(
     )
     sca_payload = payload.get("sca") if isinstance(payload.get("sca"), dict) else None
     sca_result: dict[str, Any] = {"states": {}, "alerts": [], "security_events": [], "overall": "OK"}
+    vuln_result: dict[str, Any] = {"states": {}, "alerts": [], "security_events": [], "overall": "OK"}
     sca_settings: dict[str, Any] = {}
     sca_counts_for_host = True  # flag por host (app.sca_host_settings); lida junto das configurações SCA
-    try:
+
+    def _sca_block() -> tuple[dict[str, Any], bool, dict[str, Any], dict[str, str], list[dict[str, Any]], str]:
         import security_sca as _sca
-        sca_settings = _sca.load_sca_settings(main_conn, fernet)
+        settings = _sca.load_sca_settings(main_conn, fernet)
         # Por host: o administrador pode manter o SCA monitorado sem ele contar na saúde do host.
-        sca_counts_for_host = not _sca.host_excludes_sca_overall(main_conn, machine_id)
+        counts_for_host = not _sca.host_excludes_sca_overall(main_conn, machine_id)
+        result = {"states": {}, "alerts": [], "security_events": [], "overall": "OK"}
+        states: dict[str, str] = {}
+        new_alerts: list[dict[str, Any]] = []
+        status = overall_status
         if sca_payload is not None:
-            sca_result = _sca.process_sca_run(
+            result = _sca.process_sca_run(
                 telemetry_conn, machine_id, client_id, sca_payload, received_at,
-                settings=sca_settings, current_is_newer=current_is_newer,
+                settings=settings, current_is_newer=current_is_newer,
             )
-            if sca_result.get("states"):
-                service_states.update(sca_result["states"])
-                alerts.extend(sca_result["alerts"])
-                if sca_settings.get("elevate_overall") and sca_counts_for_host:
-                    overall_status = _sca.worst_status(overall_status, str(sca_result.get("overall") or "OK"))
-        elif current_is_newer and sca_settings.get("enabled"):
+            if result.get("states"):
+                states = dict(result["states"])
+                new_alerts = list(result["alerts"])
+                if settings.get("elevate_overall") and counts_for_host:
+                    status = _sca.worst_status(status, str(result.get("overall") or "OK"))
+        elif current_is_newer and settings.get("enabled"):
             # Sem resultado SCA nesta telemetria: mantém os itens SCA já avaliados.
             restored, stale_warning = _sca.sca_previous_states(
-                telemetry_conn, machine_id, received_at, stale_hours=int(sca_settings["stale_hours"])
+                telemetry_conn, machine_id, received_at, stale_hours=int(settings["stale_hours"])
             )
             if restored:
-                service_states.update(restored)
-            if stale_warning and sca_settings.get("enabled") and sca_settings.get("notify"):
-                alerts.append(build_health_alert("WARN", "sca_stale", stale_warning, category="SCA",
-                                                 item="Varredura SCA sem coleta recente", detail=stale_warning,
-                                                 suggestion="Verificar o agendamento e a janela de horas da varredura SCA na configuração do agente."))
-                if sca_settings.get("elevate_overall") and sca_counts_for_host:
-                    overall_status = _sca.worst_status(overall_status, "WARN")
+                states = dict(restored)
+            if stale_warning and settings.get("enabled") and settings.get("notify"):
+                new_alerts.append(build_health_alert("WARN", "sca_stale", stale_warning, category="SCA",
+                                                     item="Varredura SCA sem coleta recente", detail=stale_warning,
+                                                     suggestion="Verificar o agendamento e a janela de horas da varredura SCA na configuração do agente."))
+                if settings.get("elevate_overall") and counts_for_host:
+                    status = _sca.worst_status(status, "WARN")
         elif current_is_newer:
             # SCA desligado: remove os itens SCA desta máquina também sem payload.
             _sca._prune_sca_states(telemetry_conn, machine_id, [])
             telemetry_conn.execute("DELETE FROM sca_rule_results WHERE machine_id=%s", (int(machine_id),))
-    except Exception:  # noqa: BLE001 - SCA nunca deve impedir a ingestão de telemetria
-        logging.getLogger("synapse_sca").exception("sca_processing_failed")
-    vuln_result: dict[str, Any] = {"states": {}, "alerts": [], "security_events": [], "overall": "OK"}
+        return settings, counts_for_host, result, states, new_alerts, status
+
     try:
+        sca_settings, sca_counts_for_host, sca_result, _sca_states, _sca_alerts, overall_status = _optional_db_step(
+            (main_conn, telemetry_conn), "sca", _sca_block
+        )
+        service_states.update(_sca_states)
+        alerts.extend(_sca_alerts)
+    except _OptionalStepFailed:
+        sca_settings = {}
+        sca_result = {"states": {}, "alerts": [], "security_events": [], "overall": "OK"}
+
+    def _vuln_block() -> tuple[dict[str, Any], dict[str, str], list[dict[str, Any]], str, dict[str, Any]]:
         import sca_vuln as _vuln
-        if not sca_settings:
-            import security_sca as _sca_mod
-            sca_settings = _sca_mod.load_sca_settings(main_conn, fernet)
+        import security_sca as _sca_mod
+        settings = sca_settings or _sca_mod.load_sca_settings(main_conn, fernet)
+        result = {"states": {}, "alerts": [], "security_events": [], "overall": "OK"}
+        states: dict[str, str] = {}
+        new_alerts: list[dict[str, Any]] = []
+        status = overall_status
         vuln_payload = payload.get("vuln") if isinstance(payload.get("vuln"), dict) else None
         if vuln_payload is not None:
-            vuln_result = _process_vuln_payload(
+            result = _process_vuln_payload(
                 telemetry_conn, main_conn, machine_id, client_id, vuln_payload, received_at,
-                sca_settings, current_is_newer=current_is_newer,
+                settings, current_is_newer=current_is_newer,
             )
-            if vuln_result.get("states"):
-                service_states.update(vuln_result["states"])
-                alerts.extend(vuln_result["alerts"])
-                if sca_settings.get("elevate_overall") and sca_counts_for_host:
-                    overall_status = _sca_mod.worst_status(overall_status, str(vuln_result.get("overall") or "OK"))
-        elif current_is_newer and sca_settings.get("vuln_enabled"):
-            restored = _vuln.vuln_previous_states(telemetry_conn, machine_id, now=received_at)
-            service_states.update(restored)
+            if result.get("states"):
+                states = dict(result["states"])
+                new_alerts = list(result["alerts"])
+                if settings.get("elevate_overall") and sca_counts_for_host:
+                    status = _sca_mod.worst_status(status, str(result.get("overall") or "OK"))
+        elif current_is_newer and settings.get("vuln_enabled"):
+            states = dict(_vuln.vuln_previous_states(telemetry_conn, machine_id, now=received_at))
         elif current_is_newer:
             _vuln.prune_machine(telemetry_conn, machine_id)
-    except Exception:  # noqa: BLE001 - inventário de vulnerabilidades nunca impede a ingestão
-        logging.getLogger("synapse_sca_vuln").exception("vuln_processing_failed")
+        return result, states, new_alerts, status, settings
+
+    try:
+        vuln_result, _vuln_states, _vuln_alerts, overall_status, sca_settings = _optional_db_step(
+            (main_conn, telemetry_conn), "vuln", _vuln_block
+        )
+        service_states.update(_vuln_states)
+        alerts.extend(_vuln_alerts)
+    except _OptionalStepFailed:
+        vuln_result = {"states": {}, "alerts": [], "security_events": [], "overall": "OK"}
     previous_service_statuses = (
         _load_monitoring_service_statuses(telemetry_conn, machine_id)
         if service_states and current_is_newer else {}
@@ -4102,51 +4247,60 @@ def ingest_encrypted_telemetry(
         new_security_events.extend(vuln_result["security_events"])
     if sca_result.get("security_events"):
         new_security_events.extend(sca_result["security_events"])
-    if current_security and current_is_newer:
-        sec_status = str(current_security.get("status") or "OK").upper()
-        sec_summary = str(current_security.get("summary") or "").strip()[:500]
-        sec_metrics = [m for m in (current_security.get("metrics") or []) if isinstance(m, dict)]
-        if sec_status in ("WARN", "CRIT"):
-            previous_sec_status = str((previous_security or {}).get("status") or "OK").upper()
-            latest_resolved = telemetry_conn.execute(
-                "SELECT id FROM security_alert_events WHERE machine_id=%s AND acknowledgement='resolved' ORDER BY id DESC LIMIT 1",
-                (machine_id,),
-            ).fetchone()
-            resolved_unchanged = _apply_resolved_security_status(
-                current_security, previous_security, has_resolved_event=bool(latest_resolved)
-            )
-            if resolved_unchanged:
-                sec_status = "OK"
-                sec_summary = str(current_security.get("summary") or "")[:500]
-                telemetry_conn.execute(
-                    "INSERT INTO monitoring_service_latest(machine_id,service_name,status,updated_at) VALUES(%s,%s,'OK',%s) "
-                    "ON CONFLICT(machine_id,service_name) DO UPDATE SET status='OK',updated_at=excluded.updated_at",
-                    (machine_id, "Synapse: Security Logs", received_at),
+    def _security_logs_block() -> list[dict[str, Any]]:
+        events: list[dict[str, Any]] = []
+        if current_security and current_is_newer:
+            sec_status = str(current_security.get("status") or "OK").upper()
+            sec_summary = str(current_security.get("summary") or "").strip()[:500]
+            sec_metrics = [m for m in (current_security.get("metrics") or []) if isinstance(m, dict)]
+            if sec_status in ("WARN", "CRIT"):
+                previous_sec_status = str((previous_security or {}).get("status") or "OK").upper()
+                latest_resolved = telemetry_conn.execute(
+                    "SELECT id FROM security_alert_events WHERE machine_id=%s AND acknowledgement='resolved' ORDER BY id DESC LIMIT 1",
+                    (machine_id,),
+                ).fetchone()
+                resolved_unchanged = _apply_resolved_security_status(
+                    current_security, previous_security, has_resolved_event=bool(latest_resolved)
                 )
-            else:
-                old_metrics = {
-                    str(m.get("name") or "").casefold(): m.get("value")
-                    for m in ((previous_security or {}).get("metrics") or []) if isinstance(m, dict)
-                }
-                increased = False
-                for metric in sec_metrics:
-                    try:
-                        if float(metric.get("value") or 0) > float(old_metrics.get(str(metric.get("name") or "").casefold()) or 0):
-                            increased = True
-                            break
-                    except (TypeError, ValueError):
-                        continue
-            if not resolved_unchanged and (previous_security is None or previous_sec_status not in ("WARN", "CRIT") or increased):
-                fingerprint = security_alert_fingerprint(sec_status, sec_summary, sec_metrics)
-                cur_security = telemetry_conn.execute(
-                    "INSERT INTO security_alert_events(machine_id,client_id,event_fingerprint,status,summary,metrics_json,created_at) VALUES(%s,%s,%s,%s,%s,%s,%s) RETURNING id",
-                    (machine_id, client_id, fingerprint, sec_status, sec_summary,
-                     json.dumps(sec_metrics, ensure_ascii=False, separators=(",", ":")), received_at),
-                )
-                new_security_events.append({
-                    "id": int(cur_security.fetchone()["id"]), "status": sec_status,
-                    "summary": sec_summary, "fingerprint": fingerprint,
-                })
+                if resolved_unchanged:
+                    sec_status = "OK"
+                    sec_summary = str(current_security.get("summary") or "")[:500]
+                    telemetry_conn.execute(
+                        "INSERT INTO monitoring_service_latest(machine_id,service_name,status,updated_at) VALUES(%s,%s,'OK',%s) "
+                        "ON CONFLICT(machine_id,service_name) DO UPDATE SET status='OK',updated_at=excluded.updated_at",
+                        (machine_id, "Synapse: Security Logs", received_at),
+                    )
+                else:
+                    old_metrics = {
+                        str(m.get("name") or "").casefold(): m.get("value")
+                        for m in ((previous_security or {}).get("metrics") or []) if isinstance(m, dict)
+                    }
+                    increased = False
+                    for metric in sec_metrics:
+                        try:
+                            if float(metric.get("value") or 0) > float(old_metrics.get(str(metric.get("name") or "").casefold()) or 0):
+                                increased = True
+                                break
+                        except (TypeError, ValueError):
+                            continue
+                if not resolved_unchanged and (previous_security is None or previous_sec_status not in ("WARN", "CRIT") or increased):
+                    fingerprint = security_alert_fingerprint(sec_status, sec_summary, sec_metrics)
+                    cur_security = telemetry_conn.execute(
+                        "INSERT INTO security_alert_events(machine_id,client_id,event_fingerprint,status,summary,metrics_json,created_at) VALUES(%s,%s,%s,%s,%s,%s,%s) RETURNING id",
+                        (machine_id, client_id, fingerprint, sec_status, sec_summary,
+                         json.dumps(sec_metrics, ensure_ascii=False, separators=(",", ":")), received_at),
+                    )
+                    events.append({
+                        "id": int(cur_security.fetchone()["id"]), "status": sec_status,
+                        "summary": sec_summary, "fingerprint": fingerprint,
+                    })
+
+        return events
+
+    try:
+        new_security_events.extend(_optional_db_step((telemetry_conn,), "security_logs", _security_logs_block))
+    except _OptionalStepFailed:
+        pass
     if current_is_newer and previous_status != overall_status:
         try:
             previous_alerts = json.loads((prev_row or {}).get("alerts_json") or "[]")
@@ -4239,8 +4393,10 @@ def ingest_encrypted_telemetry(
         ),
     )
 
-    hw = payload.get("hardware")
-    if isinstance(hw, dict) and hw and current_is_newer:
+    def _hardware_block() -> None:
+        hw = payload.get("hardware")
+        if not (isinstance(hw, dict) and hw and current_is_newer):
+            return
         telemetry_conn.execute(
             """
             INSERT INTO hardware_inventory (
@@ -4279,10 +4435,10 @@ def ingest_encrypted_telemetry(
                 str(hw.get("serial_number", "") or "")[:200],
                 str(hw.get("bios_version", "") or "")[:200],
                 str(hw.get("cpu_model", "") or "")[:200],
-                int(hw.get("cpu_cores", 0) or 0),
-                int(hw.get("cpu_threads", 0) or 0),
+                _coerce_int(hw.get("cpu_cores", 0), 0, 4096),
+                _coerce_int(hw.get("cpu_threads", 0), 0, 65536),
                 str(hw.get("architecture", "") or "")[:60],
-                int(hw.get("ram_total_bytes", summary["ram_total_bytes"]) or 0),
+                _coerce_int(hw.get("ram_total_bytes", summary["ram_total_bytes"]), summary["ram_total_bytes"]),
                 str(hw.get("os_name", "") or "")[:120],
                 str(hw.get("os_version", "") or "")[:120],
                 str(hw.get("kernel_version", "") or "")[:120],
@@ -4294,120 +4450,140 @@ def ingest_encrypted_telemetry(
             ),
         )
 
-    # The server-side policy is authoritative: remove stale live rows even when
-    # the collector is offline or an older agent omits snmp_results when empty.
-    active_targets = resolve_effective_collector_snmp_targets(main_conn, fernet, machine_id)
-    active_by_name = {str(t.get("name", "")).strip().casefold(): t for t in active_targets if str(t.get("name", "")).strip()}
-    active_names = [str(t.get("name", "")).strip() for t in active_targets if str(t.get("name", "")).strip()]
-    if active_names:
-        placeholders = ",".join("%s" for _ in active_names)
-        telemetry_conn.execute(
-            f"DELETE FROM snmp_latest WHERE collector_machine_id=%s AND target_name NOT IN ({placeholders})",
-            [machine_id, *active_names],
-        )
-    else:
-        telemetry_conn.execute("DELETE FROM snmp_latest WHERE collector_machine_id=%s", (machine_id,))
+
+
+    try:
+        _optional_db_step((telemetry_conn,), "hardware_inventory", _hardware_block)
+    except _OptionalStepFailed:
+        pass
+
+    def _snmp_results_block() -> list[dict[str, Any]]:
+        transitions: list[dict[str, Any]] = []
+        # The server-side policy is authoritative: remove stale live rows even when
+        # the collector is offline or an older agent omits snmp_results when empty.
+        active_targets = resolve_effective_collector_snmp_targets(main_conn, fernet, machine_id)
+        active_by_name = {str(t.get("name", "")).strip().casefold(): t for t in active_targets if str(t.get("name", "")).strip()}
+        active_names = [str(t.get("name", "")).strip() for t in active_targets if str(t.get("name", "")).strip()]
+        if active_names:
+            placeholders = ",".join("%s" for _ in active_names)
+            telemetry_conn.execute(
+                f"DELETE FROM snmp_latest WHERE collector_machine_id=%s AND target_name NOT IN ({placeholders})",
+                [machine_id, *active_names],
+            )
+        else:
+            telemetry_conn.execute("DELETE FROM snmp_latest WHERE collector_machine_id=%s", (machine_id,))
+
+        snmp_transitions: list[dict[str, Any]] = []
+        for snmp in payload.get("snmp_results") or []:
+            if not isinstance(snmp, dict):
+                continue
+            t_name = str(snmp.get("name", "") or "").strip()[:100]
+            t_host = str(snmp.get("host", "") or "").strip()[:255]
+            if not t_name or not t_host:
+                continue
+            configured = active_by_name.get(t_name.casefold())
+            # Reject forged/stale results for removed targets and mismatched hosts.
+            if not configured or str(configured.get("host", "")).strip().casefold() != t_host.casefold():
+                continue
+            expected_mid = configured.get("target_machine_id")
+            if expected_mid not in (None, "", 0) and str(expected_mid) != str(snmp.get("target_machine_id") or ""):
+                continue
+            t_status = str(snmp.get("status", "OK") or "OK").upper()
+            if t_status not in ("OK", "WARN", "CRIT"):
+                t_status = "WARN"
+            # The configured target record, not the agent payload, owns machine identity.
+            try:
+                target_mid_int = int(expected_mid) if expected_mid not in (None, "", 0) else None
+            except (TypeError, ValueError):
+                target_mid_int = None
+            prev_snmp = telemetry_conn.execute(
+                "SELECT status FROM snmp_latest WHERE collector_machine_id=%s AND target_name=%s",
+                (machine_id, t_name),
+            ).fetchone()
+            prev_snmp_status = str(prev_snmp["status"]) if prev_snmp else ""
+            if current_is_newer and prev_snmp_status != t_status:
+                transitions.append({
+                    "target_name": t_name,
+                    "target_host": t_host,
+                    "target_machine_id": target_mid_int,
+                    "previous_status": prev_snmp_status,
+                    "new_status": t_status,
+                    "error": str(snmp.get("error", "") or "")[:300],
+                })
+            ifaces = snmp.get("interfaces") if isinstance(snmp.get("interfaces"), list) else []
+            if_up = sum(1 for i in ifaces if isinstance(i, dict) and str(i.get("oper_status", "")).lower() == "up")
+            if_down = sum(1 for i in ifaces if isinstance(i, dict) and str(i.get("oper_status", "")).lower() != "up")
+            cpu_s = snmp.get("cpu_percent")
+            ram_s = snmp.get("ram_percent")
+            telemetry_conn.execute(
+                """
+                INSERT INTO snmp_latest (
+                    collector_machine_id, client_id, target_machine_id, target_name, target_host, status, error_message,
+                    sys_name, sys_descr, sys_uptime_seconds, cpu_percent, ram_percent,
+                    interfaces_up, interfaces_down, interfaces_json, extra_oids_json, collected_at
+                ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                ON CONFLICT(collector_machine_id, target_name) DO UPDATE SET
+                    client_id=excluded.client_id,
+                    target_machine_id=COALESCE(excluded.target_machine_id, snmp_latest.target_machine_id),
+                    target_host=excluded.target_host,
+                    status=excluded.status,
+                    error_message=excluded.error_message,
+                    sys_name=excluded.sys_name,
+                    sys_descr=excluded.sys_descr,
+                    sys_uptime_seconds=excluded.sys_uptime_seconds,
+                    cpu_percent=excluded.cpu_percent,
+                    ram_percent=excluded.ram_percent,
+                    interfaces_up=excluded.interfaces_up,
+                    interfaces_down=excluded.interfaces_down,
+                    interfaces_json=excluded.interfaces_json,
+                    extra_oids_json=excluded.extra_oids_json,
+                    collected_at=excluded.collected_at
+                WHERE excluded.collected_at >= snmp_latest.collected_at
+                """,
+                (
+                    machine_id, client_id, target_mid_int, t_name, t_host, t_status,
+                    str(snmp.get("error", "") or "")[:400],
+                    str(snmp.get("sys_name", "") or "")[:200],
+                    str(snmp.get("sys_descr", "") or "")[:500],
+                    _coerce_int(snmp.get("sys_uptime_seconds", 0)),
+                    float(cpu_s) if cpu_s is not None else None,
+                    float(ram_s) if ram_s is not None else None,
+                    if_up, if_down,
+                    json.dumps(ifaces, separators=(",", ":")),
+                    json.dumps(snmp.get("extra_oids") if isinstance(snmp.get("extra_oids"), dict) else {}, separators=(",", ":")),
+                    collected_at,
+                ),
+            )
+            telemetry_conn.execute(
+                """
+                INSERT INTO snmp_samples (
+                    collector_machine_id, client_id, target_machine_id, target_name, status,
+                    sys_uptime_seconds, cpu_percent, ram_percent,
+                    interfaces_up, interfaces_down, interfaces_json, collected_at
+                ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                """,
+                (
+                    machine_id, client_id, target_mid_int, t_name, t_status,
+                    _coerce_int(snmp.get("sys_uptime_seconds", 0)),
+                    float(cpu_s) if cpu_s is not None else None,
+                    float(ram_s) if ram_s is not None else None,
+                    if_up, if_down, json.dumps(ifaces[:256], separators=(",", ":")), collected_at,
+                ),
+            )
+        return transitions
 
     snmp_transitions: list[dict[str, Any]] = []
-    for snmp in payload.get("snmp_results") or []:
-        if not isinstance(snmp, dict):
-            continue
-        t_name = str(snmp.get("name", "") or "").strip()[:100]
-        t_host = str(snmp.get("host", "") or "").strip()[:255]
-        if not t_name or not t_host:
-            continue
-        configured = active_by_name.get(t_name.casefold())
-        # Reject forged/stale results for removed targets and mismatched hosts.
-        if not configured or str(configured.get("host", "")).strip().casefold() != t_host.casefold():
-            continue
-        expected_mid = configured.get("target_machine_id")
-        if expected_mid not in (None, "", 0) and str(expected_mid) != str(snmp.get("target_machine_id") or ""):
-            continue
-        t_status = str(snmp.get("status", "OK") or "OK").upper()
-        if t_status not in ("OK", "WARN", "CRIT"):
-            t_status = "WARN"
-        # The configured target record, not the agent payload, owns machine identity.
-        try:
-            target_mid_int = int(expected_mid) if expected_mid not in (None, "", 0) else None
-        except (TypeError, ValueError):
-            target_mid_int = None
-        prev_snmp = telemetry_conn.execute(
-            "SELECT status FROM snmp_latest WHERE collector_machine_id=%s AND target_name=%s",
-            (machine_id, t_name),
-        ).fetchone()
-        prev_snmp_status = str(prev_snmp["status"]) if prev_snmp else ""
-        if current_is_newer and prev_snmp_status != t_status:
-            snmp_transitions.append({
-                "target_name": t_name,
-                "target_host": t_host,
-                "target_machine_id": target_mid_int,
-                "previous_status": prev_snmp_status,
-                "new_status": t_status,
-                "error": str(snmp.get("error", "") or "")[:300],
-            })
-        ifaces = snmp.get("interfaces") if isinstance(snmp.get("interfaces"), list) else []
-        if_up = sum(1 for i in ifaces if isinstance(i, dict) and str(i.get("oper_status", "")).lower() == "up")
-        if_down = sum(1 for i in ifaces if isinstance(i, dict) and str(i.get("oper_status", "")).lower() != "up")
-        cpu_s = snmp.get("cpu_percent")
-        ram_s = snmp.get("ram_percent")
-        telemetry_conn.execute(
-            """
-            INSERT INTO snmp_latest (
-                collector_machine_id, client_id, target_machine_id, target_name, target_host, status, error_message,
-                sys_name, sys_descr, sys_uptime_seconds, cpu_percent, ram_percent,
-                interfaces_up, interfaces_down, interfaces_json, extra_oids_json, collected_at
-            ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
-            ON CONFLICT(collector_machine_id, target_name) DO UPDATE SET
-                client_id=excluded.client_id,
-                target_machine_id=COALESCE(excluded.target_machine_id, snmp_latest.target_machine_id),
-                target_host=excluded.target_host,
-                status=excluded.status,
-                error_message=excluded.error_message,
-                sys_name=excluded.sys_name,
-                sys_descr=excluded.sys_descr,
-                sys_uptime_seconds=excluded.sys_uptime_seconds,
-                cpu_percent=excluded.cpu_percent,
-                ram_percent=excluded.ram_percent,
-                interfaces_up=excluded.interfaces_up,
-                interfaces_down=excluded.interfaces_down,
-                interfaces_json=excluded.interfaces_json,
-                extra_oids_json=excluded.extra_oids_json,
-                collected_at=excluded.collected_at
-            WHERE excluded.collected_at >= snmp_latest.collected_at
-            """,
-            (
-                machine_id, client_id, target_mid_int, t_name, t_host, t_status,
-                str(snmp.get("error", "") or "")[:400],
-                str(snmp.get("sys_name", "") or "")[:200],
-                str(snmp.get("sys_descr", "") or "")[:500],
-                int(snmp.get("sys_uptime_seconds", 0) or 0),
-                float(cpu_s) if cpu_s is not None else None,
-                float(ram_s) if ram_s is not None else None,
-                if_up, if_down,
-                json.dumps(ifaces, separators=(",", ":")),
-                json.dumps(snmp.get("extra_oids") if isinstance(snmp.get("extra_oids"), dict) else {}, separators=(",", ":")),
-                collected_at,
-            ),
-        )
-        telemetry_conn.execute(
-            """
-            INSERT INTO snmp_samples (
-                collector_machine_id, client_id, target_machine_id, target_name, status,
-                sys_uptime_seconds, cpu_percent, ram_percent,
-                interfaces_up, interfaces_down, interfaces_json, collected_at
-            ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
-            """,
-            (
-                machine_id, client_id, target_mid_int, t_name, t_status,
-                int(snmp.get("sys_uptime_seconds", 0) or 0),
-                float(cpu_s) if cpu_s is not None else None,
-                float(ram_s) if ram_s is not None else None,
-                if_up, if_down, json.dumps(ifaces[:256], separators=(",", ":")), collected_at,
-            ),
-        )
+    try:
+        snmp_transitions = _optional_db_step((main_conn, telemetry_conn), "snmp_results", _snmp_results_block)
+    except _OptionalStepFailed:
+        pass
 
     if seq % 20 == 0 and retention_days > 0:
-        prune_old_telemetry(telemetry_conn, retention_days=retention_days)
+        try:
+            _optional_db_step((telemetry_conn,), "retention_prune",
+                              lambda: prune_old_telemetry(telemetry_conn, retention_days=retention_days))
+        except _OptionalStepFailed:
+            pass
 
     reported_agent_version = str(payload.get("agent_version", "") or "")[:40]
     requested_update_version = str(reg["update_requested_version"] or "")

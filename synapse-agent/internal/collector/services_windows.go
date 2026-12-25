@@ -26,7 +26,7 @@ func CollectServices(ctx context.Context, monitored []string) []ServiceMetric {
 	defer cancel()
 
 	script := `Get-Service | Select-Object Name,DisplayName,@{n='Status';e={$_.Status.ToString()}},@{n='StartType';e={$_.StartType.ToString()}} | ConvertTo-Json -Compress`
-	cmd := exec.CommandContext(cctx, "powershell", "-NoProfile", "-NonInteractive", "-Command", script)
+	cmd := exec.CommandContext(cctx, "powershell", "-NoProfile", "-NonInteractive", "-Command", psUtf8Prefix+script)
 	out, err := cmd.Output()
 	if err != nil || len(out) == 0 {
 		return nil

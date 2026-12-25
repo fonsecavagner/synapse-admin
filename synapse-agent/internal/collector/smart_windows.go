@@ -42,7 +42,7 @@ ConvertTo-Json -InputObject $out -Compress -Depth 3`
 func runPowerShell(ctx context.Context, script string) (string, error) {
 	cctx, cancel := context.WithTimeout(ctx, smartCommandTimeout+10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(cctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script)
+	cmd := exec.CommandContext(cctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", psUtf8Prefix+script)
 	cmd.WaitDelay = 2 * time.Second
 	configurePluginProcess(cmd)
 	var out bytes.Buffer

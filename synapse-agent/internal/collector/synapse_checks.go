@@ -459,6 +459,7 @@ func checkOSUpdatesAndReboot(ctx context.Context) *PluginResult {
 		psScript := strings.Join([]string{
 			`$rb = (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired') -or (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending')`,
 			`$rbVal = if ($rb) { 1 } else { 0 }`,
+			psUtf8Setup,
 			`$pending = 0`,
 			`$sec = 0`,
 			`try {`,
@@ -667,6 +668,7 @@ func checkSecurityLogs(ctx context.Context) *PluginResult {
 		defer cancel()
 		psScript := strings.Join([]string{
 			`$since = (Get-Date).AddHours(-1)`,
+			psUtf8Setup,
 			`try {`,
 			`  $auth = @(Get-WinEvent -FilterHashtable @{LogName='Security'; Id=4625,4771; StartTime=$since} -ErrorAction Stop).Count`,
 			`  $lock = @(Get-WinEvent -FilterHashtable @{LogName='Security'; Id=4740; StartTime=$since} -ErrorAction Stop).Count`,
