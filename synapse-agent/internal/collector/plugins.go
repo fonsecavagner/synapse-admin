@@ -596,11 +596,12 @@ func parsePluginPerfdata(perfField string) []PluginMetric {
 			continue
 		}
 		pm := PluginMetric{Name: mName, Value: val, Unit: unit}
+		warnLower, critLower := false, false
 		if len(fields) > 1 {
-			pm.Warn = parseOptionalThreshold(fields[1])
+			pm.Warn, warnLower = parseOptionalThreshold(fields[1])
 		}
 		if len(fields) > 2 {
-			pm.Crit = parseOptionalThreshold(fields[2])
+			pm.Crit, critLower = parseOptionalThreshold(fields[2])
 		}
 		if len(fields) > 3 {
 			pm.Min = parseOptionalFloat(fields[3])
@@ -608,6 +609,7 @@ func parsePluginPerfdata(perfField string) []PluginMetric {
 		if len(fields) > 4 {
 			pm.Max = parseOptionalFloat(fields[4])
 		}
+		pm.Dir = metricDirection(pm.Warn, pm.Crit, warnLower, critLower)
 		out = append(out, pm)
 	}
 	return out
@@ -650,29 +652,78 @@ func parseOptionalFloat(s string) *float64 {
 	return &v
 }
 
-// parseOptionalThreshold handles upper thresholds "80" or "lower:upper" ("10:80") by extracting upper bound.
-func parseOptionalThreshold(s string) *float64 {
+// parseOptionalThreshold handles upper thresholds "80", ranges "lower:upper" ("10:80", upper bound
+// extracted) and explicit LOWER thresholds written with a leading "~" ("~5" = alert when the value
+// falls to 5 or below). The second return value reports whether the threshold is a lower bound.
+func parseOptionalThreshold(s string) (*float64, bool) {
 	s = strings.TrimSpace(s)
 	if s == "" {
-		return nil
+		return nil, false
+	}
+	lower := false
+	if strings.HasPrefix(s, "~") {
+		lower = true
+		s = strings.TrimSpace(s[1:])
+		if s == "" {
+			return nil, false
+		}
 	}
 	if colon := strings.LastIndexByte(s, ':'); colon >= 0 {
 		upper := strings.TrimSpace(s[colon+1:])
-		if upper != "" {
-			return parseOptionalFloat(upper)
+		if upper == "" {
+			return nil, false
 		}
-		return nil
+		return parseOptionalFloat(upper), lower
 	}
-	return parseOptionalFloat(s)
+	v := parseOptionalFloat(s)
+	return v, lower && v != nil
+}
+
+// metricDirection resolves the direction of a metric's thresholds:
+//   - an explicit "~" (lower bound) on warn or crit marks the metric as "min";
+//   - otherwise, when both thresholds exist and crit < warn, it is a "min" metric
+//     (classic performance-data convention, e.g. free space "20;10");
+//   - in every other case it is a "max" metric (alert when the value is at/above).
+func metricDirection(warn, crit *float64, warnLower, critLower bool) string {
+	if warnLower || critLower {
+		return MetricDirMin
+	}
+	if warn != nil && crit != nil && *crit < *warn {
+		return MetricDirMin
+	}
+	return MetricDirMax
+}
+
+// metricEffectiveDirection returns the explicit direction of a metric or infers it.
+func metricEffectiveDirection(m PluginMetric) string {
+	switch strings.ToLower(strings.TrimSpace(m.Dir)) {
+	case MetricDirMin, "lower", "<":
+		return MetricDirMin
+	case MetricDirMax, "upper", ">":
+		return MetricDirMax
+	}
+	return metricDirection(m.Warn, m.Crit, false, false)
+}
+
+// thresholdBreached reports whether value violates limit in the given direction.
+func thresholdBreached(value float64, limit *float64, dir string) bool {
+	if limit == nil {
+		return false
+	}
+	if dir == MetricDirMin {
+		return value <= *limit
+	}
+	return value >= *limit
 }
 
 func evaluateDynamicPluginStatus(metrics []PluginMetric) string {
 	status := "OK"
 	for _, m := range metrics {
-		if m.Crit != nil && m.Value >= *m.Crit {
+		dir := metricEffectiveDirection(m)
+		if thresholdBreached(m.Value, m.Crit, dir) {
 			return "CRIT"
 		}
-		if m.Warn != nil && m.Value >= *m.Warn {
+		if thresholdBreached(m.Value, m.Warn, dir) {
 			status = "WARN"
 		}
 	}
