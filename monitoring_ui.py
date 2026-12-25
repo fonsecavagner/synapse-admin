@@ -1619,17 +1619,35 @@ def _render_enrollment_token_block(st: Any, fresh_token: dict, api_base_hint: st
         f"Válido até `{fresh_token['enrollment_expires_at']}`. Copie agora — ele não será exibido novamente."
     )
     st.code(fresh_token["enrollment_token"], language="text")
-    st.markdown("**Comandos de primeira conexão (intervalo escolhe entre 60, 120, 180 ou 300 segundos):**")
+    win_cfg = r'"$env:ProgramData\SynapseAgent\config.json"'
+    win_exe = r'"$env:ProgramFiles\SynapseAgent\synapse-agent.exe"'
+    st.markdown(
+        "**Comandos de pareamento (renegociação) — intervalo escolhe entre 60, 120, 180 ou 300 segundos:**"
+    )
+    st.caption(
+        "Primeiro pareamento: rode só `enroll` + `install-service`. Máquina já pareada (chave revogada ou refeita): "
+        "**pare o serviço antes do `enroll`** — o serviço mantém a configuração antiga em memória até reiniciar."
+    )
     install_instructions = (
-        "# Linux / macOS\n"
-        f"sudo {binary_hint} enroll --server {api_base_hint} --token {fresh_token['enrollment_token']} --interval {int_hint}\n"
-        f"sudo {binary_hint} install-service\n"
+        "# Linux / macOS (usuário com sudo)\n"
+        f"sudo synapse-agent stop-service\n"
+        f"sudo synapse-agent enroll --server {api_base_hint} --token {fresh_token['enrollment_token']} --interval {int_hint}\n"
+        f"sudo synapse-agent install-service\n"
+        f"sudo synapse-agent start-service\n"
+        f"sudo synapse-agent status\n"
         + "\n"
         + f"# Windows (PowerShell como Administrador)\n"
-        + f"{binary_hint}.exe enroll --server {api_base_hint} --token {fresh_token['enrollment_token']} --interval {int_hint}\n"
-        + f"{binary_hint}.exe install-service"
+        + f"{win_exe} stop-service   --config {win_cfg}\n"
+        + f"{win_exe} enroll --server {api_base_hint} --token {fresh_token['enrollment_token']} --interval {int_hint} --config {win_cfg}\n"
+        + f"{win_exe} install-service --config {win_cfg}\n"
+        + f"{win_exe} start-service   --config {win_cfg}\n"
+        + f"{win_exe} status          --config {win_cfg}"
     )
     st.code(install_instructions, language="bash")
+    st.caption(
+        "No Windows, se o serviço SynapseAgent ainda não existir, o comando `stop-service` pode ser ignorado. "
+        "O script `install_windows.ps1` em máquina já pareada só atualiza o binário e nunca faz um novo pareamento."
+    )
     st.info(
         "Se o servidor usa certificado autoassinado ou uma CA privada, copie o certificado público confiável para a máquina do agente e acrescente `--ca-cert /caminho/synapse-server-ca.crt` ao comando `enroll` (no Windows, informe o caminho do arquivo PEM). Não use opções para ignorar a verificação TLS."
     )

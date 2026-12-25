@@ -2,6 +2,8 @@
 
 O **Synapse Agent** é o agente oficial multiplataforma do Synapse Admin, escrito em **Go** e compilado como um **binário estático único (`CGO_ENABLED=0`)**. Ele opera em modo **push**: o agente sempre inicia a conexão de saída para a API do servidor Synapse Admin (porta padrão `8766`), usando criptografia assimétrica individual por máquina (`X25519 + Ed25519 + HKDF-SHA256 + AES-256-GCM`) e autenticação mútua.
 
+> **Versão 1.6.1 (agente).** `install-service` agora é idempotente: em máquina já pareada, quando o serviço **SynapseAgent** já existe (Windows/SCM ou systemd), o comando informa que o serviço foi mantido em vez de falhar. Isso permite refazer o pareamento (revogar e refazer negociação) com `stop-service` › `enroll` › `install-service` › `start-service`. Atualize os agentes com **Solicitar atualização segura** ou **Atualizar todos os agentes**.
+>
 > **Versão 1.6.0.** Verificações de SSH com valor efetivo: o SCA (`LNX-5.1.9`, `LNX-5.1.7` etc.) e o plugin **Synapse: SSHD Config** passam a resolver `Include` (expansão em ordem, caminhos relativos a `/etc/ssh`) e blocos `Match` (ignorados para o valor global; vale o primeiro valor encontrado). Máquinas que exibiam `Include/Match não resolvido` voltam a PASS/FAIL conforme o valor global após atualizar o agente para 1.6.0 (**Solicitar atualização segura** ou **Atualizar todos os agentes**). > **Versão 1.5.0.** Discos monitorados via SMART escolhidos pelo administrador: no painel do agente (**Monitoração › Agentes, Chaves e SNMP** › **Agentes configurados** › escolher cliente e agente) há o menu **Discos monitorados via SMART (saúde, temperatura e setores)**. O servidor envia a seleção (`smart_devices`) na política e o agente 1.5.0 coleta **somente os discos marcados**. Cada disco marcado vira o item `SMART [disco]` na monitoração (saúde, temperatura, setores pendentes/realocados/não corrigíveis e desgaste); desmarcar remove o item. Ver a seção **6.3 Discos monitorados via SMART** abaixo. > **Versão 1.4.2.** A partir desta versão o serviço do agente é instalado blindado: no **Linux**, a unidade systemd `SynapseAgent.service` roda com capacidades mínimas, `ProtectSystem=strict`, `NoNewPrivileges` e escrita só nos diretórios do agente; no **Windows**, o serviço recebe DACL restrita (somente SYSTEM/Administradores), início automático atrasado, recuperação por falha e pastas com permissões protegidas. Veja a seção **Blindagem do serviço do agente** abaixo. > **Versão 1.4.1.** Esta versão traz o SCA com múltiplos perfis (CIS, SSG, STIG e HardeningKitty selecionados pelo servidor conforme o sistema operacional e a categoria da máquina), política SCA com hash (`unchanged` evita reenvio de regras), inventário somente leitura de pacotes (`dpkg`, `rpm`, `apk`) para detecção de vulnerabilidades conhecidas (CVE) os comandos `synapse-agent sca results|rules|run` e a **janela horária** da coleta (ex.: só entre 01:00 e 05:00, no horário local do host). As máquinas devem ser atualizadas por **Solicitar atualização segura** ou **Atualizar todos os agentes** para receber as novas verificações.
 
 ---
@@ -491,10 +493,74 @@ sudo /usr/local/bin/synapse-agent once --config /etc/synapse-agent/config.json
 
 ### Reinstalar ou trocar chaves após formatação de uma máquina
 
-1. No Synapse Admin, abra **Monitoramento → Agentes, Chaves e SNMP**.
-2. Localize a máquina e clique em **Revogar e refazer negociação**.
-3. O servidor invalida imediatamente as chaves antigas (incrementando `key_generation`), preserva todo o histórico de telemetria da máquina e gera um novo token único.
-4. Execute `synapse-agent enroll` na máquina reinstalada com o novo token e reinicie o serviço.
+1. No Synapse Admin, abra **Monitoração › Administração › Agentes, chaves e SNMP**.
+2. Localize a máquina e clique em **Revogar e refazer negociação (reinstalação)**.
+3. O servidor invalida imediatamente as chaves antigas (incrementando `key_generation`), preserva todo o histórico de telemetria da máquina e gera um novo token único. As instruções aparecem logo abaixo do botão e ficam na tela até clicar em **Ocultar instruções do token**.
+4. Na máquina, pare o serviço, rode o `enroll` com o novo token, instale (se preciso) e inicie o serviço.
+
+### Forçar novo pareamento em máquina já pareada (Windows)
+
+O binário fica em `C:\Program Files\SynapseAgent\synapse-agent.exe` e a configuração em
+`C:\ProgramData\SynapseAgent\config.json`. O serviço do Windows chama-se **`SynapseAgent`**.
+
+Abra **PowerShell como Administrador** e execute (troque `TOKEN`, `https://SERVIDOR:8766` e o intervalo):
+
+```powershell
+$exe = "$env:ProgramFiles\SynapseAgent\synapse-agent.exe"
+$cfg = "$env:ProgramData\SynapseAgent\config.json"
+
+# 1) Pare o serviço: sem isso ele continua usando a configuração antiga em memória.
+& $exe stop-service --config $cfg
+
+# 2) (Opcional) Guarde a configuração antiga antes de substituí-la.
+Copy-Item $cfg "$cfg.bak-$(Get-Date -Format yyyyMMdd-HHmmss)"
+
+# 3) Pareamento com o token gerado em "Revogar e refazer negociação".
+& $exe enroll --server "https://SERVIDOR:8766" --token "TOKEN" --interval 60 --config $cfg
+# Se o servidor usa CA privada ou certificado autoassinado, acrescente:
+#   --ca-cert "C:\ProgramData\SynapseAgent\server.crt"
+
+# 4) Reinstale (mantém o serviço já existente) e inicie.
+& $exe install-service --config $cfg
+& $exe start-service   --config $cfg
+
+# 5) Confira: a "Geração de chave" e o "Fingerprint" devem ser novos.
+& $exe status --config $cfg
+Get-Service SynapseAgent
+```
+
+Observações importantes no Windows:
+
+- **`install_windows.ps1` não faz novo pareamento** em máquina que já tem `config.json`: ele apenas atualiza o binário e preserva a identidade. Para forçar um novo pareamento é preciso rodar o `enroll` (passo 3) com o token novo.
+- O `enroll` substitui o `config.json` por inteiro, mas **preserva os alvos SNMP locais** (`LocalSNMPTargets`), a opção de SNMP local, o diretório de plugins e a autorização de plugins remotos.
+- Se o `stop-service` acusar serviço inexistente, pode ignorar: é um primeiro pareamento.
+- Se a máquina estiver atrás de proxy reverso ou com CA privada, o caminho do certificado (`--ca-cert`) precisa ser informado de novo, porque o novo `config.json` não herda o anterior.
+- Permissões: rode o PowerShell como Administrador. As pastas são restritas a SYSTEM/Administradores (`icacls`).
+
+**Limpeza total (opcional)** — quando o `config.json` estiver corrompido ou quiser começar do zero:
+
+```powershell
+$exe = "$env:ProgramFiles\SynapseAgent\synapse-agent.exe"
+$cfg = "$env:ProgramData\SynapseAgent\config.json"
+& $exe stop-service --config $cfg
+& $exe uninstall-service --config $cfg
+Remove-Item $cfg -Force -ErrorAction SilentlyContinue
+# Gere um novo token no Synapse Admin e rode novamente:
+#   install_windows.ps1 -Token "TOKEN" -ServerUrl "https://SERVIDOR:8766" [-CaCert "C:\ProgramData\SynapseAgent\server.crt"]
+```
+
+### Forçar novo pareamento em máquina já pareada (Linux/macOS/FreeBSD)
+
+```bash
+sudo synapse-agent stop-service
+sudo synapse-agent enroll --server https://SERVIDOR:8766 --token TOKEN --interval 60   # + --ca-cert se usar CA privada
+sudo synapse-agent install-service
+sudo synapse-agent start-service
+sudo synapse-agent status
+```
+
+No macOS o binário fica em `/usr/local/bin/synapse-agent` e a configuração em
+`/Library/Application Support/SynapseAgent/config.json` (use `--config` para apontá-la explicitamente).
 
 ### Problemas comuns
 

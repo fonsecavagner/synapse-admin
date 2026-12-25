@@ -107,6 +107,11 @@ def test_reissue_token_instructions_show_next_to_button():
     helper = src[src.index("def _render_enrollment_token_block("):src.index("def _migrate_monitoring_tab_state(")]
     for expected in ("install_instructions", "install-service", "--ca-cert", "Windows (PowerShell como Administrador)"):
         assert expected in helper
+    # Renegociação de máquina já pareada: parar o serviço antes do enroll e iniciar depois.
+    win = helper[helper.index("Windows (PowerShell como Administrador)"):]
+    assert win.index("stop-service") < win.index("enroll --server") < win.index("start-service") < win.index("status")
+    assert 'win_cfg' in win and 'ProgramData' in helper
+    assert "install_windows.ps1" in helper
 
 
 def test_enrollment_token_block_runtime(tmp_path):
@@ -127,5 +132,7 @@ def test_enrollment_token_block_runtime(tmp_path):
     assert not at.exception, [e.value for e in at.exception]
     assert [c.value for c in at.code][0] == "TOKEN-ABC"
     assert "--token TOKEN-ABC --interval 120" in at.code[1].value
-    assert "synapse-agent.exe enroll" in at.code[1].value
+    assert "synapse-agent.exe\" enroll --server https://srv:8766" in at.code[1].value
+    assert at.code[1].value.count("stop-service") == 2
+    assert "sudo synapse-agent start-service" in at.code[1].value
     assert at.success[0].value.startswith("Token único de pareamento gerado para **ACME · Desk01**")
