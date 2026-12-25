@@ -630,11 +630,11 @@ No macOS o binário fica em `/usr/local/bin/synapse-agent` e a configuração em
    - `22021 ... NUL (0x00) bytes`: texto com caracteres de controle vindo do sistema (agora removidos pelo servidor).
 4. Se a falha persistir depois da 1.6.16, envie ao suporte o bloco do log (JSON + traceback) correspondente à `ref`.
 
-#### Novidades do agente 1.6.4
-
 #### Novidades do agente 1.6.5
 
 - Check **Synapse: Security Logs** no Windows: contagem tolerante a "nenhum evento no período" (4625/4771, 4740, 1102 e Defender 1116/1117), log do Defender ausente informado no resumo e motivo real quando não houver permissão; timeout de 15 s.
+
+#### Novidades do agente 1.6.4
 
 - Check **Synapse: Windows Antivirus** cobre Defender, Sophos, Bitdefender, Kaspersky, ESET, CrowdStrike e SentinelOne (Security Center, registro, serviços e processos).
 - Direção de limiares no performance data (`~` = mínimo); métricas `av_active_products`, `av_enabled` e `sig_age_days`; `reboot_required` com `Warn 1` no check **Synapse: OS Updates & Reboot**.
