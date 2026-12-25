@@ -13,6 +13,8 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from smtp_settings import normalize_accounts_payload, pick_active_smtp_account
+
 from cryptography.fernet import Fernet
 
 from finance_integrations import send_configured_email
@@ -358,7 +360,9 @@ def list_available_telegram_configs(conn: Any, fernet: Fernet) -> list[dict[str,
 
 
 def load_smtp_config(conn: Any, fernet: Fernet) -> dict[str, Any]:
-    return _read_setting(conn, fernet, "smtp")
+    """First active named SMTP account (Email do sistema); legacy singleton as fallback."""
+    accounts = normalize_accounts_payload(_read_setting(conn, fernet, "smtp_accounts"), _read_setting(conn, fernet, "smtp"))
+    return pick_active_smtp_account(accounts)
 
 
 def format_monitoring_alert_message(

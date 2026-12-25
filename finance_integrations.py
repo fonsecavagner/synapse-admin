@@ -22,6 +22,69 @@ MAX_OFX_BYTES = 10 * 1024 * 1024
 MAX_OFX_TRANSACTIONS = 50_000
 MAX_SIGNATURE_IMAGE_BYTES = 4 * 1024 * 1024
 
+# Modos de autenticação SMTP oferecidos em "Envios por e-mail" (Email do sistema).
+# Os modos OAuth2 de provedor trazem servidor, porta, TLS, endpoint de token e
+# escopo padrão; o administrador informa apenas client ID/secret e refresh token.
+SMTP_AUTH_PRESETS: dict[str, dict[str, Any]] = {
+    "password": {
+        "label": "Senha/token de aplicativo",
+        "auth_mode": "password",
+        "host": "", "port": 587, "security": "starttls",
+        "token_url": "", "scope": "", "configuration_name": "",
+        "help": "Use a senha SMTP do provedor ou uma senha de aplicativo gerada por ele.",
+    },
+    "oauth2": {
+        "label": "OAuth2 genérico",
+        "auth_mode": "oauth2",
+        "host": "", "port": 587, "security": "starttls",
+        "token_url": "", "scope": "", "configuration_name": "",
+        "help": "Informe endpoint HTTPS compatível com grant_type=refresh_token (XOAUTH2) e o escopo exigido.",
+    },
+    "microsoft365": {
+        "label": "Microsoft 365 (OAuth2)",
+        "auth_mode": "oauth2",
+        "host": "smtp.office365.com", "port": 587, "security": "starttls",
+        "token_url": "https://login.microsoftonline.com/common/oauth2/v2.0/token",
+        "scope": "https://outlook.office.com/SMTP.Send offline_access",
+        "configuration_name": "Microsoft 365",
+        "help": (
+            "Microsoft Entra ID: registre um aplicativo, crie um segredo de cliente e adicione a permissão "
+            "delegada SMTP.Send (Microsoft Graph). Autorize a conta com o escopo "
+            "https://outlook.office.com/SMTP.Send offline_access para obter o refresh token. "
+            "A caixa precisa ter SMTP AUTH habilitado (Microsoft 365 admin > Configurações > Aplicativos de e-mail)."
+        ),
+    },
+    "google": {
+        "label": "Google (OAuth2)",
+        "auth_mode": "oauth2",
+        "host": "smtp.gmail.com", "port": 587, "security": "starttls",
+        "token_url": "https://oauth2.googleapis.com/token",
+        "scope": "https://mail.google.com/ offline_access",
+        "configuration_name": "Google Workspace",
+        "help": (
+            "Google Cloud Console: crie um cliente OAuth (aplicativo da Web ou de computador) e autorize a conta "
+            "com o escopo https://mail.google.com/ offline_access para obter o refresh token. "
+            "Para Workspace, publique o app ou inclua a conta como usuário de teste."
+        ),
+    },
+}
+SMTP_AUTH_DEFAULT = "password"
+SMTP_AUTH_ORDER = ("password", "oauth2", "microsoft365", "google")
+
+
+def smtp_auth_preset(provider: str | None) -> dict[str, Any]:
+    """Return a copy of the preset for a provider key, falling back to the default mode."""
+    return dict(SMTP_AUTH_PRESETS.get(str(provider or ""), SMTP_AUTH_PRESETS[SMTP_AUTH_DEFAULT]))
+
+
+def smtp_auth_provider_from_config(config: dict[str, Any] | None) -> str:
+    """Resolve the selector value for a saved configuration."""
+    config = config or {}
+    saved = str(config.get("smtp_provider") or "").strip()
+    if saved in SMTP_AUTH_PRESETS:
+        return saved
+    return "oauth2" if str(config.get("smtp_auth_mode") or "").lower() == "oauth2" else SMTP_AUTH_DEFAULT
+
 
 def validate_signature_image(data: bytes, declared_mime: str = "") -> tuple[str, str]:
     """Accept real raster image payloads only; never trust the uploaded MIME type."""
