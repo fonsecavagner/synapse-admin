@@ -1,68 +1,68 @@
 {
-  "version": "1.6.1",
+  "version": "1.6.2",
   "assets": [
     {
       "os": "linux",
       "arch": "amd64",
       "name": "synapse-agent-linux-amd64",
-      "size": 8515744,
-      "sha256": "c4ef648798159150b6ff48ceb8900b45dbcd277c0d0070cac0f0a68f8d89a8d2"
+      "size": 8528032,
+      "sha256": "cfa0cdd1a82fde097d755899100d11c1d42c9d7e248f388fef9f17f582b31771"
     },
     {
       "os": "linux",
       "arch": "arm64",
       "name": "synapse-agent-linux-arm64",
       "size": 7864480,
-      "sha256": "6173f22779fcac486c3598ece1d8e1953eb92e5dc06511b95fc52328b2f09671"
+      "sha256": "cae5eccca767663c334e8aa10323f79ce37013d9d123044f4b29fc105f8efa6e"
     },
     {
       "os": "freebsd",
       "arch": "amd64",
       "name": "synapse-agent-freebsd-amd64",
-      "size": 8159402,
-      "sha256": "3464f8ee8ac9661ae0df55a24ae94df2169f96b5bef704e1cb4cc7a91fa4ae34"
+      "size": 8171690,
+      "sha256": "4c88fd3408d780a77bf37de058df215c809c4d132f3e75c3a7d562003fd33252"
     },
     {
       "os": "freebsd",
       "arch": "arm64",
       "name": "synapse-agent-freebsd-arm64",
       "size": 7602346,
-      "sha256": "15fbbe2ca4a941fadd3082cf9a745dd428161ef2ec83a047481d46b560ff057b"
+      "sha256": "a021444e2b7aef6139bd5aa1602b3566dc2959df1dcc65b414aedc0185fce715"
     },
     {
       "os": "openbsd",
       "arch": "amd64",
       "name": "synapse-agent-openbsd-amd64",
-      "size": 8184091,
-      "sha256": "dbb94cafaf2c3b6c5ff717d4317aef7879af9e179b33735e816148f079a0f77f"
+      "size": 8200475,
+      "sha256": "94012bda40d3bf6a060cef5139654ef299686691f6ebaeabcf49cb86664b2b56"
     },
     {
       "os": "windows",
       "arch": "amd64",
       "name": "synapse-agent-windows-amd64.exe",
-      "size": 8675328,
-      "sha256": "ea0c2c0c1917a6e622cdfd61792c881513926a5a3224ee16bab543e9bd951a7c"
+      "size": 8690688,
+      "sha256": "04f15c1fb61fcb19ce440ec3765ea99f3b98a55b394e1f43dfb3fe88d2804a95"
     },
     {
       "os": "windows",
       "arch": "arm64",
       "name": "synapse-agent-windows-arm64.exe",
-      "size": 7862784,
-      "sha256": "68fffffd9d47a71cf40c8063e286ec34d2be40004b4598b530df31b2a854646e"
+      "size": 7876608,
+      "sha256": "84494cc46ab8ab1a400fd504f001490fc844f3abc775519f8a0546bb05520d01"
     },
     {
       "os": "darwin",
       "arch": "amd64",
       "name": "synapse-agent-darwin-amd64",
-      "size": 8562976,
-      "sha256": "6682b230a4ee1677bbb82db79c0513e95f37063b36b5b84df9e93d4b86db58be"
+      "size": 8575456,
+      "sha256": "343f4164fb8509ae2cdcc71cb8cb7ac760e01427f8c3db160426a6e9d67b260b"
     },
     {
       "os": "darwin",
       "arch": "arm64",
       "name": "synapse-agent-darwin-arm64",
-      "size": 8050898,
-      "sha256": "7aecd33f2755b9b85b35a06db46c7b8edeb285fed2201ad2c6f683d7849c7e0b"
+      "size": 8051106,
+      "sha256": "b5829499199ac59ad706452bbe83d5749c8879442a4e4449abaead8db99c4f97"
     }
   ]
 }
