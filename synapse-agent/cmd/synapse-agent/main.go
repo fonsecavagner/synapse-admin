@@ -10,6 +10,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"os/signal"
@@ -254,7 +255,21 @@ func cmdRun(args []string) error {
 	cfgPath := fs.String("config", config.DefaultConfigPath(), "Caminho do arquivo config.json")
 	_ = fs.Parse(args)
 
-	logger := log.New(os.Stdout, "[synapse-agent] ", log.LstdFlags)
+	// Sem console (serviço do Windows/SCM, systemd, launchd) o stdout é descartado:
+	// o log vai para agent.log ao lado do config.json, com rotação.
+	logPath := daemon.LogPathFor(*cfgPath)
+	var logWriter io.Writer = os.Stdout
+	if !service.Interactive() {
+		rot, rotErr := daemon.OpenRotatingFile(logPath, daemon.DefaultLogMaxBytes, daemon.DefaultLogBackups)
+		if rotErr != nil {
+			fmt.Fprintf(os.Stderr, "AVISO: não foi possível abrir o log %s: %v\n", logPath, rotErr)
+		} else {
+			defer rot.Close()
+			logWriter = io.MultiWriter(os.Stdout, rot)
+		}
+	}
+	logger := log.New(logWriter, "[synapse-agent] ", log.LstdFlags)
+	logger.Printf("Serviço iniciado (versão %s, config=%s, log=%s).", config.AgentVersion, *cfgPath, logPath)
 	prg := &daemon.Program{
 		ConfigPath: *cfgPath,
 		Logger:     logger,
@@ -307,7 +322,13 @@ func cmdStatus(args []string) error {
 	fmt.Printf("Último envio aceito  : %s\n", lastOK)
 	if strings.TrimSpace(cfg.LastError) != "" {
 		fmt.Printf("Último erro de envio : %s (%s)\n", cfg.LastError, cfg.LastErrorAt)
-		fmt.Println("                       'Estado: ATIVO' indica apenas o pareamento local; veja 'journalctl -u SynapseAgent -n 20'.")
+		fmt.Println("                       'Estado: ATIVO' indica apenas o pareamento local; veja o log do serviço abaixo.")
+	}
+	logPath := daemon.LogPathFor(*cfgPath)
+	fmt.Printf("Log do serviço       : %s\n", logPath)
+	if tail, err := daemon.TailFile(logPath, 12); err == nil && tail != "" {
+		fmt.Println("Últimas linhas do log:")
+		fmt.Print(tail)
 	}
 	fmt.Println("Checks locais        : synapse-agent checks results [--json]")
 	snmpMode := "Centralizado pela interface web do servidor (recomendado)"
