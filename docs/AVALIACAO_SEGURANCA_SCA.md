@@ -225,7 +225,7 @@ Para máquinas com muitos desvios, crie uma regra por item monitorado (ex.: esco
 | › **Vulnerabilidades (CVE)** | Ativar, frequência, limite de CVEs por máquina, resumo por máquina e detalhe. |
 | › **Exceções e ajustes** | Exceções aprendidas e manuais (reativar, desativar, obsoleta, remover) e ajustes de regras por máquina (ativar/desativar, trocar CRIT/WARN) para todos os perfis ativos. |
 | Monitoração › Detalhes da Máquina › *Resultados da coleta SCA desta máquina* | Resumo na legenda; alertas; pontuação, geral, OK/falhas e duração; falhas com valores observados e **Recomendação da solução** (comando/correção do benchmark + referência CIS); Reconhecer e Criar exceção manual; itens não avaliados (com recomendação) e em conformidade; comportamento observado; **Vulnerabilidades conhecidas (CVE)** com a coluna **Recomendação da solução** (versão corrigida ou mitigação do fornecedor). |
-| Visão Geral de Clientes e Dashboards Personalizados | Os itens SCA e VULN entram nas estatísticas de itens por estado. |
+| Visão Geral e Dashboards | Os itens SCA e VULN entram nas estatísticas de itens por estado. |
 | CLI no agente | `synapse-agent sca results`, `synapse-agent sca rules`, `synapse-agent sca run [--save]` e `synapse-agent checks results`. |
 
 ## Visão no agente (sem servidor)

@@ -51,7 +51,7 @@ def test_machine_state_reasons_counts_sca_separately_and_handles_other_states():
 
 
 def test_machine_state_reasons_is_rendered_at_top_of_machine_details():
-    tab = UI_SOURCE.index("    # TAB 3: DETALHES DA MÁQUINA")
+    tab = UI_SOURCE.index("    # SUBABA \"Detalhes da Máquina\"")
     header = UI_SOURCE.index("Painel atualizado às", tab)
     reasons = UI_SOURCE.index("state_reasons = machine_state_reasons(item[\"effective_status\"], latest)", header)
     dashboard = UI_SOURCE.index("Painel personalizável da máquina", reasons)

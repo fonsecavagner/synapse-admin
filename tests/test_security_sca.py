@@ -256,7 +256,7 @@ def test_sca_summary_caption_for_machine_details():
 
 def test_machine_details_order_client_machine_sca_rest():
     source = (ROOT / "monitoring_ui.py").read_text(encoding="utf-8")
-    tab = source.index("    # TAB 3: DETALHES DA MÁQUINA")
+    tab = source.index("    # SUBABA \"Detalhes da Máquina\"")
     # O cliente agora vem do filtro global (uma única escolha para toda a Monitoração).
     client = source.index("key=GLOBAL_FILTER_KEY")
     assert client < tab
@@ -265,7 +265,7 @@ def test_machine_details_order_client_machine_sca_rest():
     fragment = source.index("@st.fragment(run_every=det_refresh_delta)", tab)
     cleanup = source.index('"Remover mensagens SNMP de dispositivos inativos"', tab)
     assert client < selector < sca < fragment < cleanup
-    tab3 = source[tab:source.index("# TAB 4: DISPOSITIVOS SNMP", tab)]
+    tab3 = source[tab:source.index('# SUBABA "Dispositivos SNMP"', tab)]
     assert "Detalhes de equipamentos SNMP" not in tab3
     assert 'st.session_state["mon_detail_open_collector"] = int(collector_id)' in source
     assert "mon_detail_snmp_target" not in source.replace('st.session_state.pop("mon_detail_snmp_identity", None)', '')

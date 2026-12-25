@@ -611,7 +611,7 @@ def render_client_dashboard(
             st.session_state["dash_fullscreen_active"] = True
             st.session_state["dash_fullscreen_kind"] = "client_overview"
             st.session_state["dash_fullscreen_return_page"] = st.session_state.get("current_page", "Monitoração")
-            st.session_state["dash_fullscreen_return_tab"] = st.session_state.get("monitoring_main_tabs", "Visão Geral de Clientes")
+            st.session_state["dash_fullscreen_return_tab"] = st.session_state.get("monitoring_main_tabs", "Visão Geral")
             st.session_state["dash_fullscreen_client_id"] = int(client_id)
             st.session_state["dash_fullscreen_trigger_js"] = "enter"
             st.rerun(scope="app")

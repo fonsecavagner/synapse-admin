@@ -14,7 +14,7 @@ import uuid
 import secrets
 from datetime import datetime, timedelta, timezone
 from collections.abc import Callable
-from typing import Any
+from typing import Any, Sequence
 
 import plotly.graph_objects as go
 
@@ -1577,6 +1577,67 @@ def _machines_in_allowed_scope(db_ctx, machine_ids: list[int] | set[int], allowe
     return allowed_client_ids is None or all(int(row[1]) in {int(cid) for cid in allowed_client_ids} for row in rows)
 
 
+# Pacote C: abas principais da Monitoração. As abas antigas foram reunidas em
+# "Dispositivos" (Painel Geral, Detalhes da Máquina e Dispositivos SNMP) e
+# "Administração" (Agentes, chaves e SNMP + Downloads do agente).
+MON_MAIN_TAB_OVERVIEW = "Visão Geral"
+MON_MAIN_TAB_DASHBOARDS = "Dashboards"
+MON_MAIN_TAB_DEVICES = "Dispositivos"
+MON_MAIN_TAB_ADMIN = "Administração"
+MON_MAIN_TAB_REPORTS = "Relatórios"
+MON_DEVICES_TABS_KEY = "mon_devices_tabs"
+MON_DEVICES_TAB_PANEL = "Painel Geral"
+MON_DEVICES_TAB_DETAIL = "Detalhes da Máquina"
+MON_DEVICES_TAB_SNMP = "Dispositivos SNMP"
+MON_DEVICES_TAB_NAMES = (MON_DEVICES_TAB_PANEL, MON_DEVICES_TAB_DETAIL, MON_DEVICES_TAB_SNMP)
+MON_ADMIN_TABS_KEY = "mon_admin_tabs"
+MON_ADMIN_TAB_AGENTS = "Agentes, chaves e SNMP"
+MON_ADMIN_TAB_DOWNLOADS = "Downloads do agente"
+MON_MAIN_TABS_KEY = "monitoring_main_tabs"
+# Rótulos da organização anterior (1.6.10 e versões anteriores).
+_LEGACY_MAIN_TAB_MAP = {
+    "Visão Geral de Clientes": MON_MAIN_TAB_OVERVIEW,
+    "Dashboards Personalizados": MON_MAIN_TAB_DASHBOARDS,
+    "Painel Geral": MON_MAIN_TAB_DEVICES,
+    "Detalhes da Máquina": MON_MAIN_TAB_DEVICES,
+    "Dispositivos SNMP": MON_MAIN_TAB_DEVICES,
+    "Agentes, Chaves e SNMP": MON_MAIN_TAB_ADMIN,
+    "Agentes": MON_MAIN_TAB_ADMIN,
+    "Relatórios de Monitoração": MON_MAIN_TAB_REPORTS,
+}
+
+
+def _migrate_monitoring_tab_state(st: Any, available_tabs: Sequence[str], admin_tabs: Sequence[str]) -> None:
+    """Converte a aba selecionada em sessões antigas para a nova organização.
+
+    Precisa rodar antes de ``st.tabs`` ser criado: o estado só pode ser gravado
+    antes da instanciação do widget. Abas que dependem de permissão (relatórios,
+    administração) caem para a primeira aba disponível.
+    """
+    current = st.session_state.get(MON_MAIN_TABS_KEY)
+    if not current or current in available_tabs:
+        return
+    mapped = _LEGACY_MAIN_TAB_MAP.get(current)
+    if current in MON_DEVICES_TAB_NAMES and MON_MAIN_TAB_DEVICES in available_tabs:
+        st.session_state[MON_DEVICES_TABS_KEY] = current
+    elif current == "Agentes, Chaves e SNMP" and MON_ADMIN_TAB_AGENTS in admin_tabs:
+        st.session_state[MON_ADMIN_TABS_KEY] = MON_ADMIN_TAB_AGENTS
+    elif current == "Agentes" and MON_ADMIN_TAB_DOWNLOADS in admin_tabs:
+        st.session_state[MON_ADMIN_TABS_KEY] = MON_ADMIN_TAB_DOWNLOADS
+    if mapped and mapped in available_tabs:
+        st.session_state[MON_MAIN_TABS_KEY] = mapped
+    else:
+        st.session_state.pop(MON_MAIN_TABS_KEY, None)
+
+
+def _open_monitoring_detail_tab(st: Any, machine_label: str | None = None) -> None:
+    """Atalho para 'Dispositivos › Detalhes da Máquina' (usado em callbacks)."""
+    st.session_state[MON_MAIN_TABS_KEY] = MON_MAIN_TAB_DEVICES
+    st.session_state[MON_DEVICES_TABS_KEY] = MON_DEVICES_TAB_DETAIL
+    if machine_label is not None:
+        st.session_state["mon_detail_machine"] = machine_label
+
+
 def _tab_is_open(tab: Any) -> bool:
     """Indica se o conteúdo da aba deve ser renderizado.
 
@@ -2754,7 +2815,7 @@ def _render_custom_dashboards_tab(
             st.session_state["dash_fullscreen_active"] = True
             st.session_state["dash_fullscreen_kind"] = "custom_dashboard"
             st.session_state["dash_fullscreen_return_page"] = st.session_state.get("current_page", "Monitoração")
-            st.session_state["dash_fullscreen_return_tab"] = st.session_state.get("monitoring_main_tabs", "Dashboards Personalizados")
+            st.session_state["dash_fullscreen_return_tab"] = st.session_state.get("monitoring_main_tabs", MON_MAIN_TAB_DASHBOARDS)
             st.session_state["dash_fullscreen_client_id"] = client_id
             st.session_state["dash_fullscreen_rotation"] = bool(rotation_active)
             st.session_state["dash_fullscreen_rot_sec"] = int(rotation_interval)
@@ -2947,7 +3008,7 @@ def _render_custom_dashboards_tab(
         if fs_col.button("Painel em tela cheia", key=f"dash_enter_fs_single_{did}", width="stretch"):
             st.session_state["dash_fullscreen_active"] = True
             st.session_state["dash_fullscreen_return_page"] = st.session_state.get("current_page", "Monitoração")
-            st.session_state["dash_fullscreen_return_tab"] = st.session_state.get("monitoring_main_tabs", "Dashboards Personalizados")
+            st.session_state["dash_fullscreen_return_tab"] = st.session_state.get("monitoring_main_tabs", MON_MAIN_TAB_DASHBOARDS)
             st.session_state["dash_fullscreen_client_id"] = client_id
             st.session_state["dash_fullscreen_rotation"] = False
             st.session_state["dash_fullscreen_rot_sec"] = int(rotation_interval)
@@ -3581,12 +3642,12 @@ def render_monitoring_page(
             st.session_state["current_page"] = return_page
         return_tab = st.session_state.pop("dash_fullscreen_return_tab", None)
         if return_tab:
-            st.session_state["monitoring_main_tabs"] = return_tab
+            st.session_state[MON_MAIN_TABS_KEY] = return_tab
         else:
-            st.session_state["monitoring_main_tabs"] = (
-                "Visão Geral de Clientes"
+            st.session_state[MON_MAIN_TABS_KEY] = (
+                MON_MAIN_TAB_OVERVIEW
                 if st.session_state.get("dash_fullscreen_kind") == "client_overview"
-                else "Dashboards Personalizados"
+                else MON_MAIN_TAB_DASHBOARDS
             )
         st.session_state["dash_fullscreen_kind"] = ""
     if fs_trigger in ("enter", "exit"):
@@ -3921,27 +3982,34 @@ def render_monitoring_page(
         if global_client_label is None or client_selector_label(c) == global_client_label
     ]
 
-    tab_names = ["Visão Geral de Clientes", "Dashboards Personalizados", "Painel Geral"]
+    tab_names = [MON_MAIN_TAB_OVERVIEW, MON_MAIN_TAB_DASHBOARDS]
+    admin_tab_names: list[str] = []
+    if not dashboard_viewer:
+        tab_names.append(MON_MAIN_TAB_DEVICES)
+        if can_edit_monitoring or is_admin_user:
+            admin_tab_names.append(MON_ADMIN_TAB_AGENTS)
     show_reports_tab = False
     show_agents_tab = False
     if not dashboard_viewer:
-        tab_names.extend(["Detalhes da Máquina", "Dispositivos SNMP"])
-        if can_edit_monitoring or is_admin_user:
-            tab_names.append("Agentes, Chaves e SNMP")
         show_reports_tab = bool(can_access_reports and build_report_pdf_fn is not None)
-        if show_reports_tab:
-            tab_names.append("Relatórios de Monitoração")
         show_agents_tab = bool(available_agent_assets().get("available"))
         if show_agents_tab:
-            tab_names.append("Agentes")
+            admin_tab_names.append(MON_ADMIN_TAB_DOWNLOADS)
+    if admin_tab_names:
+        tab_names.append(MON_MAIN_TAB_ADMIN)
+    if show_reports_tab:
+        tab_names.append(MON_MAIN_TAB_REPORTS)
+    # Sessões da organização anterior guardam rótulos antigos: converter antes de criar as abas.
+    _migrate_monitoring_tab_state(st, tab_names, admin_tab_names)
     # A keyed, change-aware tab control retains the selected section on reruns
     # caused by widgets and refreshes; plain st.tabs always reopens tab zero.
-    tabs = st.tabs(tab_names, key="monitoring_main_tabs", on_change="rerun")
+    tabs = st.tabs(tab_names, key=MON_MAIN_TABS_KEY, on_change="rerun")
+    main_tabs = dict(zip(tab_names, tabs))
     # Carregamento por demanda: só a aba selecionada é executada. Os widgets das
     # abas ocultas usam persist_state="page", então voltam com o valor escolhido.
 
-    # TAB 0: DASHBOARD PRINCIPAL PADRÃO, ISOLADO POR CLIENTE
-    if _tab_is_open(tabs[0]):
+    # ABA "Visão Geral": DASHBOARD PRINCIPAL PADRÃO, ISOLADO POR CLIENTE
+    if _tab_is_open(main_tabs[MON_MAIN_TAB_OVERVIEW]):
         monitored_client_ids = {int(m.get("client_id") or 0) for m in scoped_enriched}
         monitored_client_ids.update(int(item.get("client_id") or 0) for item in scoped_snmp)
         dashboard_clients = [c for c in scoped_clients if int(c.get("id") or 0) in monitored_client_ids]
@@ -3968,8 +4036,8 @@ def render_monitoring_page(
                 fullscreen_mode=False,
             )
 
-    # TAB 1: DASHBOARDS CONFIGURÁVEIS (GRADE / MAPA / ROTAÇÃO)
-    if _tab_is_open(tabs[1]):
+    # ABA "Dashboards": DASHBOARDS CONFIGURÁVEIS (GRADE / MAPA / ROTAÇÃO)
+    if _tab_is_open(main_tabs[MON_MAIN_TAB_DASHBOARDS]):
         # Com o filtro global, só há um cliente nas opções; o callback do filtro global
         # limpa "dash_selected_client" e o seletor do fragmento abre no cliente filtrado.
         _render_custom_dashboards_fragment(
@@ -3978,8 +4046,17 @@ def render_monitoring_page(
             allowed_client_ids=allowed_client_ids,
         )
 
-    # TAB 2: PAINEL GERAL / NOC / SEMÁFOROS
-    if _tab_is_open(tabs[2]):
+    # ABA "Dispositivos": subabas Painel Geral / Detalhes da Máquina / Dispositivos SNMP.
+    # As subabas também são lazy (keyed + on_change="rerun"): só a aberta executa.
+    device_tabs: dict[str, Any] = {}
+    if MON_MAIN_TAB_DEVICES in main_tabs and _tab_is_open(main_tabs[MON_MAIN_TAB_DEVICES]):
+        device_tab_names = list(MON_DEVICES_TAB_NAMES)
+        device_tabs = dict(zip(
+            device_tab_names,
+            st.tabs(device_tab_names, key=MON_DEVICES_TABS_KEY, on_change="rerun", default=MON_DEVICES_TAB_PANEL),
+        ))
+    # SUBABA "Painel Geral": NOC / SEMÁFOROS
+    if MON_DEVICES_TAB_PANEL in device_tabs and _tab_is_open(device_tabs[MON_DEVICES_TAB_PANEL]):
         refresh_col, auto_ref_col, filter_client_col, filter_status_col = st.columns([1.1, 1.5, 1.8, 1.4], vertical_alignment="bottom")
         refresh_col.markdown("<div aria-hidden='true' style='height:27px'></div>", unsafe_allow_html=True)
         if refresh_col.button("Atualizar painel", key="mon_refresh_now", width="stretch"):
@@ -4113,7 +4190,7 @@ def render_monitoring_page(
             st.caption(f"Agentes: {len(live_agents)} · SNMP: {len(live_snmp)}")
 
             def _open_snmp_device_details(collector_id: int, target_name: str, target_host: str) -> None:
-                st.session_state["monitoring_main_tabs"] = "Detalhes da Máquina"
+                _open_monitoring_detail_tab(st)
                 # The target is rendered in 'Painéis SNMP coletados por esta máquina' of its collector.
                 # O filtro global é ajustado para o cliente do coletor antes de ser renderizado.
                 st.session_state["mon_detail_open_collector"] = int(collector_id)
@@ -4195,8 +4272,7 @@ def render_monitoring_page(
             def _open_machine_details(machine_select_label: str) -> None:
                 # This callback runs before widgets are instantiated on rerun,
                 # so setting the keyed tab and selectbox values is safe.
-                st.session_state["monitoring_main_tabs"] = "Detalhes da Máquina"
-                st.session_state["mon_detail_machine"] = machine_select_label
+                _open_monitoring_detail_tab(st, machine_select_label)
                 st.rerun(scope="app")
 
             cols_per_row = 3
@@ -4264,8 +4340,8 @@ def render_monitoring_page(
     if dashboard_viewer:
         return
 
-    # TAB 3: DETALHES DA MÁQUINA
-    if _tab_is_open(tabs[3]):
+    # SUBABA "Detalhes da Máquina"
+    if MON_DEVICES_TAB_DETAIL in device_tabs and _tab_is_open(device_tabs[MON_DEVICES_TAB_DETAIL]):
         # SNMP targets are shown in 'Painéis SNMP coletados por esta máquina'; o atalho do coletor
         # é tratado no filtro global (ajusta o cliente antes do seletor global ser criado).
         st.session_state.pop("mon_detail_snmp_identity", None)
@@ -4274,7 +4350,7 @@ def render_monitoring_page(
         detail_machines = list(scoped_enriched)
         if not detail_machines:
             if global_client_label is None:
-                st.info("Habilite ao menos uma máquina para monitoramento na aba 'Agentes, Chaves e SNMP'.")
+                st.info("Habilite ao menos uma máquina para monitoramento em Monitoração › Administração › 'Agentes, chaves e SNMP'.")
             else:
                 st.info(f"Nenhuma máquina com agente monitorada para {global_client_label}. Ajuste o filtro global de cliente.")
         else:
@@ -4870,8 +4946,8 @@ def render_monitoring_page(
 
             _live_machine_detail_panel()
 
-    # TAB 4: DISPOSITIVOS SNMP
-    if _tab_is_open(tabs[4]):
+    # SUBABA "Dispositivos SNMP"
+    if MON_DEVICES_TAB_SNMP in device_tabs and _tab_is_open(device_tabs[MON_DEVICES_TAB_SNMP]):
         snmp_bar1, snmp_bar2, _ = st.columns([1.2, 1.8, 3.0], vertical_alignment="bottom")
         snmp_bar1.markdown("<div aria-hidden='true' style='height:27px'></div>", unsafe_allow_html=True)
         if snmp_bar1.button("Atualizar SNMP", key="mon_snmp_refresh_now", width="stretch"):
@@ -4887,7 +4963,7 @@ def render_monitoring_page(
                 f"Intervalo: {snmp_refresh_label}"
             )
             if not live_snmp:
-                st.info("Nenhum dispositivo SNMP reportado ainda. Configure os alvos SNMP (v1, v2c ou v3) na aba 'Agentes, Chaves e SNMP' ou diretamente no agente instalado.")
+                st.info("Nenhum dispositivo SNMP reportado ainda. Configure os alvos SNMP (v1, v2c ou v3) em Monitoração › Administração › 'Agentes, chaves e SNMP' ou diretamente no agente instalado.")
                 return
             reg_by_mid = {int(r["machine_id"]): r for r in management_enriched}
             snmp_codes = [normalize_host_status(s.get("status")) for s in live_snmp]
@@ -4920,10 +4996,17 @@ def render_monitoring_page(
 
         _live_snmp_panel()
 
-    # TAB 5: GESTÃO DE AGENTES, CHAVES ASSIMÉTRICAS E CONFIGURAÇÃO ESTRUTURADA DE SNMP
+    # ABA "Administração": subabas "Agentes, chaves e SNMP" (configuração, SCA, regras,
+    # alertas e segurança) e "Downloads do agente".
+    admin_tabs: dict[str, Any] = {}
+    if admin_tab_names and MON_MAIN_TAB_ADMIN in main_tabs and _tab_is_open(main_tabs[MON_MAIN_TAB_ADMIN]):
+        admin_tabs = dict(zip(
+            admin_tab_names,
+            st.tabs(admin_tab_names, key=MON_ADMIN_TABS_KEY, on_change="rerun", default=admin_tab_names[0]),
+        ))
     has_agents_tab = bool(can_edit_monitoring or is_admin_user)
     if has_agents_tab:
-        if _tab_is_open(tabs[5]):
+        if MON_ADMIN_TAB_AGENTS in admin_tabs and _tab_is_open(admin_tabs[MON_ADMIN_TAB_AGENTS]):
             api_base_hint = (public_app_url.rstrip("/") if public_app_url else "https://SEU_SERVIDOR_SYNAPSE:8766")
             agent_release = load_agent_release()
 
@@ -7305,15 +7388,9 @@ def render_monitoring_page(
                                 audit_event("REISSUE_AGENT_ENROLLMENT", "machine", mid, {"agent_uuid": reissued["agent_uuid"], "key_generation": reissued["key_generation"], "reason": k_reason[:200]})
                                 st.session_state["mon_fresh_enrollment_token"] = {**reissued, "machine_label": f"{item['client_label']} · {item['machine_name']}", "interval_seconds": curr_int}
                                 st.rerun()
-                        if kc2.button("Revogar e refazer negociação (reinstalação)", key=f"btn_reissue_{mid}", type="primary", width="stretch"):
-                            with db_ctx() as conn:
-                                reissued = reissue_agent_enrollment(conn, mid, actor_username=user["username"], reason=k_reason)
-                            audit_event("REISSUE_AGENT_ENROLLMENT", "machine", mid, {"agent_uuid": reissued["agent_uuid"], "key_generation": reissued["key_generation"], "reason": k_reason[:200]})
-                            st.session_state["mon_fresh_enrollment_token"] = {**reissued, "machine_label": f"{item['client_label']} · {item['machine_name']}", "interval_seconds": curr_int}
-                            st.rerun()
 
-    if show_reports_tab:
-        if _tab_is_open(tabs[tab_names.index("Relatórios de Monitoração")]):
+    if show_reports_tab and MON_MAIN_TAB_REPORTS in main_tabs:
+        if _tab_is_open(main_tabs[MON_MAIN_TAB_REPORTS]):
             render_monitoring_reports_ui(
                 st,
                 enriched=scoped_enriched,
@@ -7330,6 +7407,6 @@ def render_monitoring_page(
                 db_ctx=db_ctx,
             )
 
-    if show_agents_tab:
-        if _tab_is_open(tabs[tab_names.index("Agentes")]):
+    if show_agents_tab and MON_ADMIN_TAB_DOWNLOADS in admin_tabs:
+        if _tab_is_open(admin_tabs[MON_ADMIN_TAB_DOWNLOADS]):
             render_agent_downloads_ui(st)
