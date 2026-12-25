@@ -129,7 +129,11 @@ def test_bulk_button_sits_between_client_filter_and_machine_selector_for_admin_o
     start = MONITORING_UI.index('st.markdown("#### Agentes configurados, SNMP e chaves assimétricas")')
     end = MONITORING_UI.index('editor_columns = st.columns(editor_cols', start)
     section = MONITORING_UI[start:end]
-    filter_pos = section.index('key="monitoring_agent_editor_client"')
+    # O cliente do editor vem do filtro global, renderizado antes das abas.
+    assert "selected_editor_client = global_client_label" in section
+    assert "key=GLOBAL_FILTER_KEY" in MONITORING_UI
+    assert "key=\"monitoring_agent_editor_client\"" not in MONITORING_UI
+    filter_pos = section.index("selected_editor_client = global_client_label")
     call_pos = section.index("_render_bulk_agent_update_controls(")
     assert filter_pos < call_pos < section.index("editor_cols = ", call_pos)
     assert "if is_admin_user and management_enriched:" in section

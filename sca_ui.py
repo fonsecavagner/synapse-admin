@@ -220,13 +220,13 @@ def _render_general_tab(st, *, db_ctx, db_path, get_fernet, settings, audit_even
             "Início da janela", hour_options,
             index=hour_options.index(int(settings.get("window_start", 1))),
             format_func=lambda h: f"{h:02d}:00", key="sca_cfg_window_start",
-            disabled=not window_enabled,
+            disabled=not window_enabled, persist_state="page",
         )
         window_end = w3.selectbox(
             "Fim da janela", hour_options,
             index=hour_options.index(int(settings.get("window_end", 5))),
             format_func=lambda h: f"{h:02d}:00", key="sca_cfg_window_end",
-            disabled=not window_enabled,
+            disabled=not window_enabled, persist_state="page",
         )
         if window_enabled and int(window_start) == int(window_end):
             st.warning("Início e fim iguais desligam a janela: a coleta vale para qualquer horário.")
@@ -244,26 +244,26 @@ def _render_general_tab(st, *, db_ctx, db_path, get_fernet, settings, audit_even
             runs = c2.selectbox(
                 "Execuções por dia", [1, 2, 3, 4],
                 index=max(0, min(3, int(settings["runs_per_day"]) - 1)),
-                format_func=lambda n: FREQUENCY_LABELS[int(n)], key="sca_cfg_runs",
+                format_func=lambda n: FREQUENCY_LABELS[int(n)], key="sca_cfg_runs", persist_state="page",
             )
             cpu_day, cpu_month = FREQUENCY_COST[int(runs)]
             st.caption(f"Custo estimado por máquina: **{cpu_day}** ({cpu_month}) com o CIS Nível 1; "
                        f"{FREQUENCY_NOTES[int(runs)]} Com mais perfis: {ui_catalog.cost_label(chosen, int(runs))}.")
             c3, c4, c5 = st.columns(3)
             learning = c3.toggle("Aprender comportamento (reduzir falsos positivos)", value=bool(settings["learning_enabled"]), key="sca_cfg_learning")
-            min_runs = c4.number_input("Execuções consecutivas para aprender", min_value=2, max_value=10, value=int(settings["learning_min_runs"]), step=1, key="sca_cfg_min_runs")
-            max_days = c5.number_input("Manter observação por (dias)", min_value=1, max_value=60, value=int(settings["learning_max_days"]), step=1, key="sca_cfg_max_days")
+            min_runs = c4.number_input("Execuções consecutivas para aprender", min_value=2, max_value=10, value=int(settings["learning_min_runs"]), step=1, key="sca_cfg_min_runs", persist_state="page")
+            max_days = c5.number_input("Manter observação por (dias)", min_value=1, max_value=60, value=int(settings["learning_max_days"]), step=1, key="sca_cfg_max_days", persist_state="page")
             c6, c7, c8, c9 = st.columns(4)
-            os_linux = c6.checkbox("Avaliar máquinas Linux", value=bool(settings["os_enabled"]["linux"]), key="sca_cfg_linux")
-            os_windows = c7.checkbox("Avaliar máquinas Windows", value=bool(settings["os_enabled"]["windows"]), key="sca_cfg_windows")
+            os_linux = c6.checkbox("Avaliar máquinas Linux", value=bool(settings["os_enabled"]["linux"]), key="sca_cfg_linux", persist_state="page")
+            os_windows = c7.checkbox("Avaliar máquinas Windows", value=bool(settings["os_enabled"]["windows"]), key="sca_cfg_windows", persist_state="page")
             elevate = c8.checkbox(
                 "Falhas elevam o estado da máquina", value=bool(settings["elevate_overall"]), key="sca_cfg_elevate",
                 help="Vale para todas as máquinas. Cada host pode ser excluído individualmente no painel do agente "
-                     "('Não considerar resultados SCA na saúde do host').",
+                     "('Não considerar resultados SCA na saúde do host').", persist_state="page",
             )
-            notify = c9.checkbox("Notificar e abrir chamados", value=bool(settings["notify"]), key="sca_cfg_notify")
+            notify = c9.checkbox("Notificar e abrir chamados", value=bool(settings["notify"]), key="sca_cfg_notify", persist_state="page")
             c10, _c11 = st.columns([1, 3])
-            stale = c10.number_input("Resultado desatualizado após (horas)", min_value=6, max_value=168, value=int(settings["stale_hours"]), step=6, key="sca_cfg_stale")
+            stale = c10.number_input("Resultado desatualizado após (horas)", min_value=6, max_value=168, value=int(settings["stale_hours"]), step=6, key="sca_cfg_stale", persist_state="page")
             saved = st.form_submit_button("Salvar configuração SCA", type="primary", width="content")
         if saved:
             try:
@@ -341,10 +341,10 @@ def _render_exceptions_admin(st, db_ctx, allowed_client_ids, audit_event, user) 
         )
         options = {int(row["id"]): f"#{row['id']} · {row['Máquina']} · {row['rule_id']} · {row['Valor aceito']}" for row in exc_rows}
         col_sel, col_act, _col_btn = st.columns([3, 1.4, 1], vertical_alignment="bottom")
-        exc_id = col_sel.selectbox("Exceção", list(options), format_func=lambda i: options[int(i)], key="sca_exc_select")
+        exc_id = col_sel.selectbox("Exceção", list(options), format_func=lambda i: options[int(i)], key="sca_exc_select", persist_state="page")
         new_status = col_act.selectbox("Nova situação", ["active", "disabled", "obsolete"], index=1,
                                        format_func=lambda s: {"active": "Reativar", "disabled": "Desativar", "obsolete": "Marcar obsoleta"}[s],
-                                       key="sca_exc_status")
+                                       key="sca_exc_status", persist_state="page")
         col_del, _col_gap, col_apply = st.columns([3, 1.4, 1], vertical_alignment="bottom")
         if col_apply.button("Aplicar", key="sca_exc_apply", type="primary", width="stretch"):
             set_sca_exception_status(db_ctx, int(exc_id), new_status, actor=_actor(user))
@@ -393,7 +393,7 @@ def _render_overrides_admin(st, db_ctx, allowed_client_ids, audit_event, user, g
         if not names:
             st.info("Nenhuma máquina monitorada com agente.")
             return
-        mid = st.selectbox("Máquina", list(names), format_func=lambda m: names[int(m)], key="sca_ov_machine")
+        mid = st.selectbox("Máquina", list(names), format_func=lambda m: names[int(m)], key="sca_ov_machine", persist_state="page")
         with db_ctx() as conn:
             machine = _load_machine_os(conn, int(mid))
             if not machine:
@@ -644,7 +644,7 @@ def render_sca_machine_body(
         if can_edit:
             options = {str(row.get("rule_id")): f"{row.get('status')} · {row.get('item_name')}" for row in failures}
             col_sel, col_btn, col_exc = st.columns([3, 1.4, 1.4], vertical_alignment="bottom")
-            rid = col_sel.selectbox("Reconhecer falha avaliada (mantém OK até o detalhe mudar)", list(options), format_func=lambda r: options[r], key=f"sca_ack_select_{int(machine_id)}")
+            rid = col_sel.selectbox("Reconhecer falha avaliada (mantém OK até o detalhe mudar)", list(options), format_func=lambda r: options[r], key=f"sca_ack_select_{int(machine_id)}", persist_state="page")
             if col_btn.button("Reconhecer", key=f"sca_ack_btn_{int(machine_id)}", type="primary", width="stretch"):
                 try:
                     with open_telemetry_db(db_path) as tconn:
@@ -660,8 +660,8 @@ def render_sca_machine_body(
                     obs = json.loads(row.get("observed_json") or "[]")
                 except Exception:  # noqa: BLE001
                     obs = []
-                label = st.selectbox("Valor aceito", obs or [row.get("summary") or "regra inteira"], key=f"sca_exc_val_{rid}") if obs else (row.get("summary") or "regra inteira")
-                reason = st.text_input("Justificativa", key=f"sca_exc_reason_{rid}", max_chars=300)
+                label = st.selectbox("Valor aceito", obs or [row.get("summary") or "regra inteira"], key=f"sca_exc_val_{rid}", persist_state="page") if obs else (row.get("summary") or "regra inteira")
+                reason = st.text_input("Justificativa", key=f"sca_exc_reason_{rid}", max_chars=300, persist_state="page")
                 if st.button("Aceitar como exceção", key=f"sca_exc_create_{rid}", type="primary"):
                     try:
                         create_manual_exception(db_ctx, machine_id=int(machine_id), rule_id=rid, label=str(label), reason=reason, actor=_actor(user))

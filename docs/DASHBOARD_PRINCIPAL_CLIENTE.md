@@ -1,10 +1,10 @@
 # Dashboard principal por cliente
 
-O menu **Monitoração → Dashboard do Cliente** apresenta um painel padrão para cada cliente com máquinas ou alvos SNMP monitorados. A seleção de cliente usa somente os clientes já autorizados para a sessão. Preferências, filtros de hostname e consultas históricas são limitados ao cliente selecionado.
+A aba **Monitoração → Visão Geral de Clientes** apresenta um painel padrão para cada cliente com máquinas ou alvos SNMP monitorados. O cliente vem do **filtro global de cliente** e a lista usa somente os clientes já autorizados para a sessão. Preferências, filtros de hostname e consultas históricas são limitados ao cliente selecionado.
 
-O painel contém os 11 elementos da referência: indicadores de estado/alertas (1), janela temporal e atualização (2), estados de hosts (3), histórico de problemas dos hosts (4), estados dos serviços/itens (5), histórico de problemas dos serviços (6), histórico de notificações enfileiradas (7), histórico total de serviços monitorados (8), visão geral de hosts por estado (9), principais alertas com contagem/host/item/estado (10) e filtro de hostname com inclusão ou exclusão por curingas `*` e `?` (11).
+O painel contém, sem numeração interna: **indicadores** (OK, Atenção, Crítico / offline, Itens monitorados críticos e Notificações no período), **janela temporal** e **atualização**, **estados de hosts**, **histórico de problemas dos hosts**, **estados dos itens monitorados**, **histórico de problemas dos itens**, **histórico de notificações enfileiradas**, **histórico total de itens monitorados**, **visão geral de hosts por estado**, **principais alertas** com contagem/host/item/estado e **filtros de hosts** com inclusão ou exclusão por curingas `*` e `?`. Contagem de hosts soma agentes e alvos SNMP.
 
-Os oito cartões de dados (3–10) são obrigatórios e não podem ser removidos. Usuários com permissão de edição podem mover/redimensionar os cartões na grade, definir largura/altura pelos controles e escolher tipos de visualização compatíveis com cada conjunto de dados. Layout, tipo de gráfico, janela e frequência de atualização são gravados por cliente; eles não sobrescrevem preferências dos demais clientes.
+Os oito cartões de dados são obrigatórios e não podem ser removidos. A grade fica **fixa por padrão**: com permissão de edição, **Editar layout** libera arrastar e redimensionar, **Salvar layout** grava e **Descartar alterações** volta ao layout salvo. Durante a edição o layout é rascunho na sessão (`clientdash_layout_draft_<cliente>`) e o banco só muda em Salvar. O modo avançado *Personalizar os oito painéis (tipo de gráfico, largura e altura)* tem o botão **Salvar personalização dos painéis**; **Salvar janela e atualização** grava janela e intervalo. Layout, tipo de gráfico, janela e frequência de atualização são gravados por cliente; eles não sobrescrevem preferências dos demais clientes.
 
 ## Como os históricos são interpretados
 
@@ -17,4 +17,4 @@ Os períodos disponíveis incluem 1, 6 e 24 horas, 7, 30, 60, 120 e 365 dias. A 
 
 ## Persistência
 
-As tabelas `monitoring_client_dashboard_preferences` e `monitoring_service_count_samples`, além dos índices de consulta por cliente/horário, fazem parte do bootstrap normal do schema de telemetria. Não há script manual de migração. O conteúdo de séries é podado pela rotina existente de retenção de telemetria.
+As tabelas `monitoring_client_dashboard_preferences`, `monitoring_service_count_samples`, `monitoring_user_preferences` (filtro global por usuário) e as de itens monitorados (`monitoring_service_latest` e `monitoring_service_events`), além dos índices de consulta por cliente/horário, fazem parte do bootstrap normal do schema de telemetria. Não há script manual de migração. O conteúdo de séries é podado pela rotina existente de retenção de telemetria.

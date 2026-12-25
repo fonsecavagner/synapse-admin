@@ -144,7 +144,7 @@ def render_profiles_tab(st, *, db_ctx, get_fernet, settings, user, audit_event, 
                     "Aplicar às categorias de máquina", [key for key, _ in CATEGORY_CHOICES], default=default_cats,
                     format_func=lambda c: catalog.CATEGORY_LABELS[c], key=f"sca_prof_cat_{profile['profile']}",
                     disabled=not enabled,
-                    help="Vazio = categorias do catálogo. Use para, por exemplo, aplicar o perfil de servidor só a Servidor e NAS.",
+                    help="Vazio = categorias do catálogo. Use para, por exemplo, aplicar o perfil de servidor só a Servidor e NAS.", persist_state="page",
                 )
                 if enabled:
                     new_selection[profile["profile"]] = {"enabled": True, "categories": cats}
@@ -243,12 +243,12 @@ def render_catalog_tab(st, *, db_ctx, get_fernet, settings, user, audit_event, i
         if names:
             col_sel, col_ver, col_btn = st.columns([2, 1.4, 1.2], vertical_alignment="bottom")
             chosen = col_sel.selectbox("Histórico de versões do perfil", list(names), format_func=lambda n: names[n],
-                                       key="sca_cat_hist_profile")
+                                       key="sca_cat_hist_profile", persist_state="page")
             with db_ctx() as conn:
                 versions = store.profile_versions(conn, chosen, 30)
             options = {int(v["version"]): f"v{v['version']} · {v['status']} · {len(v['rules'])} regras · {_fmt(v['created_at'])}"
                        for v in versions}
-            version = col_ver.selectbox("Versão", list(options), format_func=lambda n: options[n], key=f"sca_cat_hist_v_{chosen}")
+            version = col_ver.selectbox("Versão", list(options), format_func=lambda n: options[n], key=f"sca_cat_hist_v_{chosen}", persist_state="page")
             target = next(v for v in versions if int(v["version"]) == int(version))
             if target["status"] == "active":
                 col_btn.button("Versão ativa", key=f"sca_cat_rollback_{chosen}", disabled=True, width="stretch")
@@ -269,7 +269,7 @@ def render_catalog_tab(st, *, db_ctx, get_fernet, settings, user, audit_event, i
         )
         upload = st.file_uploader("Arquivo do bundle (.json)", type=["json"], key="sca_cat_upload")
         auto_activate = st.checkbox("Ativar os perfis importados imediatamente (sem revisar o changelog)",
-                                    key="sca_cat_upload_auto")
+                                    key="sca_cat_upload_auto", persist_state="page")
         if upload is not None and st.button("Importar bundle", type="primary", key="sca_cat_import", width="content"):
             try:
                 bundle = store.parse_bundle(upload.getvalue())
@@ -308,16 +308,16 @@ def render_catalog_tab(st, *, db_ctx, get_fernet, settings, user, audit_event, i
             "ficam pendentes de aprovação do administrador. Nada muda nos agentes sem aprovação."
         )
         urls_text = st.text_area("URLs dos bundles (uma por linha, até 5)", value="\n".join(settings.get("feed_urls") or []),
-                                 height=110, key="sca_feed_urls")
+                                 height=110, key="sca_feed_urls", persist_state="page")
         c1, c2, c3 = st.columns(3)
         intervals = {"Mensal (recomendado)": 720, "Quinzenal": 360, "Semanal": 168, "Diária": 24}
         options = list(intervals)
         current = min(intervals, key=lambda name: abs(intervals[name] - int(settings["feed_check_hours"])))
         freq_label = c1.selectbox("Frequência da consulta de atualizações", options, index=options.index(current), key="sca_feed_freq",
-                                  help="Padrão mensal. Vale para o feed de bundles e para a consulta às fontes oficiais (GitHub).")
+                                  help="Padrão mensal. Vale para o feed de bundles e para a consulta às fontes oficiais (GitHub).", persist_state="page")
         hours = intervals[freq_label]
-        auto_feed = c2.checkbox("Ativar automaticamente bundles assinados", value=bool(settings["auto_approve_feed"]), key="sca_feed_auto")
-        auto_builtin = c3.checkbox("Ativar novas versões dos catálogos do pacote sem aprovação", value=bool(settings["auto_approve_builtin"]), key="sca_feed_builtin")
+        auto_feed = c2.checkbox("Ativar automaticamente bundles assinados", value=bool(settings["auto_approve_feed"]), key="sca_feed_auto", persist_state="page")
+        auto_builtin = c3.checkbox("Ativar novas versões dos catálogos do pacote sem aprovação", value=bool(settings["auto_approve_builtin"]), key="sca_feed_builtin", persist_state="page")
         c4, c5, _gap = st.columns([1.2, 1.4, 3], vertical_alignment="bottom")
         save_feed = c4.button("Salvar feed", type="primary", key="sca_feed_save", width="content")
         check_now = c5.button("Verificar agora", key="sca_feed_now", width="content")
@@ -406,7 +406,7 @@ def render_compliance_tab(st, *, db_ctx, db_path, allowed_client_ids=None, is_ad
     for mid, label in names.items():
         clients.setdefault(label.split(" · ")[0] if " · " in label else "—", []).append(mid)
     col1, col2 = st.columns([2, 2], vertical_alignment="bottom")
-    client = col1.selectbox("Cliente", [None, *sorted(clients)], format_func=lambda c: c or "Todos os clientes", key="sca_comp_client")
+    client = col1.selectbox("Cliente", [None, *sorted(clients)], format_func=lambda c: c or "Todos os clientes", key="sca_comp_client", persist_state="page")
     machine_ids = sorted(clients.get(client, [])) if client else sorted(names)
     try:
         with open_telemetry_db(db_path) as tconn, db_ctx() as conn:
@@ -465,9 +465,9 @@ def render_vuln_tab(st, *, db_ctx, db_path, get_fernet, settings, user, audit_ev
             c1, c2, c3 = st.columns(3)
             enabled = c1.toggle("Ativar inventário de vulnerabilidades", value=bool(settings["vuln_enabled"]), key="sca_vuln_on")
             runs = c2.selectbox("Execuções por dia", [1, 2, 3, 4], index=int(settings["vuln_runs_per_day"]) - 1,
-                                key="sca_vuln_runs")
+                                key="sca_vuln_runs", persist_state="page")
             max_items = c3.number_input("CVEs monitoradas por máquina", min_value=5, max_value=200,
-                                        value=int(settings["vuln_max_items"]), step=5, key="sca_vuln_max")
+                                        value=int(settings["vuln_max_items"]), step=5, key="sca_vuln_max", persist_state="page")
             st.caption("Custo estimado: consulta em lote (~1 por pacote a cada 12 h no cache do servidor) e ~0,1 a 0,5 s de CPU "
                        "na máquina por coleta (listagem de pacotes).")
             saved = st.form_submit_button("Salvar configuração de vulnerabilidades", type="primary", width="content")
@@ -499,7 +499,7 @@ def render_vuln_tab(st, *, db_ctx, db_path, get_fernet, settings, user, audit_ev
         width="stretch", hide_index=True)
     with_machines = [mid for mid in sorted(runs) if mid in names]
     col_sel, _gap = st.columns([3, 3], vertical_alignment="bottom")
-    chosen = col_sel.selectbox("Detalhar máquina", with_machines, format_func=lambda m: names.get(m, f"ID {m}"), key="sca_vuln_machine")
+    chosen = col_sel.selectbox("Detalhar máquina", with_machines, format_func=lambda m: names.get(m, f"ID {m}"), key="sca_vuln_machine", persist_state="page")
     with open_telemetry_db(db_path) as tconn:
         overview = sca_vuln.vuln_machine_overview(tconn, int(chosen))
     render_vuln_machine_body(st, overview)

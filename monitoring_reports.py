@@ -897,14 +897,14 @@ def render_monitoring_reports_ui(
         "Tipo de relatório de monitoração",
         list(MONITORING_REPORT_MODES.keys()),
         format_func=lambda k: MONITORING_REPORT_MODES[k],
-        key=f"{key_prefix}_mode",
+        key=f"{key_prefix}_mode", persist_state="page",
     )
     is_sca = mode in SCA_REPORT_MODES
     win_lbl = c2.selectbox(
         "Período de análise (estatísticas e eventos)" if not is_sca else "Período de análise (histórico SCA)",
         list(REPORT_WINDOW_OPTIONS.keys()),
         index=2,
-        key=f"{key_prefix}_window",
+        key=f"{key_prefix}_window", persist_state="page",
     )
     window_hours = REPORT_WINDOW_OPTIONS[win_lbl]
 
@@ -918,15 +918,15 @@ def render_monitoring_reports_ui(
         if not client_map:
             st.warning("Nenhum cliente disponível.")
             return
-        sel_c_lbl = st.selectbox("Selecione o cliente", list(client_map.keys()), key=f"{key_prefix}_client_req")
+        sel_c_lbl = st.selectbox("Selecione o cliente", list(client_map.keys()), key=f"{key_prefix}_client_req", persist_state="page")
         sel_client_id = client_map[sel_c_lbl]
     elif mode in ("machines", "services", "sca_machines", "sca_controls"):
         opt_clients = {"Todos os clientes acessíveis": None, **client_map}
-        sel_c_lbl = st.selectbox("Filtrar por cliente (opcional)", list(opt_clients.keys()), key=f"{key_prefix}_client_opt")
+        sel_c_lbl = st.selectbox("Filtrar por cliente (opcional)", list(opt_clients.keys()), key=f"{key_prefix}_client_opt", persist_state="page")
         sel_client_id = opt_clients[sel_c_lbl]
     elif mode == "specific_services":
         opt_clients = {"Todos os clientes acessíveis": None, **client_map}
-        sel_c_lbl = st.selectbox("Escopo de clientes", list(opt_clients.keys()), key=f"{key_prefix}_svc_client_opt")
+        sel_c_lbl = st.selectbox("Escopo de clientes", list(opt_clients.keys()), key=f"{key_prefix}_svc_client_opt", persist_state="page")
         sel_client_id = opt_clients[sel_c_lbl]
         pool = [m for m in enriched if sel_client_id is None or int(m["client_id"]) == sel_client_id]
         avail_svcs = collect_available_service_names(pool)
@@ -936,13 +936,13 @@ def render_monitoring_reports_ui(
             "Selecione um ou mais serviços específicos (lista todas as máquinas onde existem)",
             avail_svcs,
             default=avail_svcs[:1] if avail_svcs else [],
-            key=f"{key_prefix}_spec_svcs",
+            key=f"{key_prefix}_spec_svcs", persist_state="page",
         )
         manual_svc = st.text_input(
             "Ou informe nomes adicionais de serviços separados por vírgula (opcional)",
             value="",
             placeholder="ex.: postgresql, nginx, sshd",
-            key=f"{key_prefix}_spec_svcs_manual",
+            key=f"{key_prefix}_spec_svcs_manual", persist_state="page",
         )
         for extra in manual_svc.split(","):
             if extra.strip() and extra.strip() not in sel_services:
@@ -956,7 +956,7 @@ def render_monitoring_reports_ui(
             "Selecione uma ou mais máquinas específicas",
             list(mach_map.keys()),
             default=list(mach_map.keys())[:1],
-            key=f"{key_prefix}_spec_machines",
+            key=f"{key_prefix}_spec_machines", persist_state="page",
         )
         sel_machine_ids = [mach_map[l] for l in chosen_lbls]
 
@@ -964,20 +964,20 @@ def render_monitoring_reports_ui(
     if mode in ("client", "machines", "specific_machines") and not is_sca:
         st.markdown("**Seções a incluir no PDF:**")
         o1, o2, o3, o4 = st.columns(4)
-        inc_disks = o1.checkbox("Discos e partições", value=True, key=f"{key_prefix}_inc_disks")
-        inc_svcs = o2.checkbox("Serviços", value=True, key=f"{key_prefix}_inc_svcs")
-        inc_procs = o3.checkbox("Top processos (RAM/CPU)", value=True, key=f"{key_prefix}_inc_procs")
-        inc_sec = o4.checkbox("Atualizações e Logs de Segurança", value=True, key=f"{key_prefix}_inc_sec")
+        inc_disks = o1.checkbox("Discos e partições", value=True, key=f"{key_prefix}_inc_disks", persist_state="page")
+        inc_svcs = o2.checkbox("Serviços", value=True, key=f"{key_prefix}_inc_svcs", persist_state="page")
+        inc_procs = o3.checkbox("Top processos (RAM/CPU)", value=True, key=f"{key_prefix}_inc_procs", persist_state="page")
+        inc_sec = o4.checkbox("Atualizações e Logs de Segurança", value=True, key=f"{key_prefix}_inc_sec", persist_state="page")
         o5, o6, o7, _ = st.columns(4)
-        inc_hw = o5.checkbox("Inventário de hardware", value=True, key=f"{key_prefix}_inc_hw")
-        inc_snmp = o6.checkbox("Dispositivos SNMP", value=True, key=f"{key_prefix}_inc_snmp")
-        inc_ev = o7.checkbox("Histórico de eventos", value=True, key=f"{key_prefix}_inc_ev")
+        inc_hw = o5.checkbox("Inventário de hardware", value=True, key=f"{key_prefix}_inc_hw", persist_state="page")
+        inc_snmp = o6.checkbox("Dispositivos SNMP", value=True, key=f"{key_prefix}_inc_snmp", persist_state="page")
+        inc_ev = o7.checkbox("Histórico de eventos", value=True, key=f"{key_prefix}_inc_ev", persist_state="page")
 
     title_override = st.text_input(
         "Título personalizado deste relatório (opcional)",
         value=custom_report_title,
         placeholder="Deixe vazio para usar o título automático",
-        key=f"{key_prefix}_custom_title",
+        key=f"{key_prefix}_custom_title", persist_state="page",
     )
 
     can_build = True

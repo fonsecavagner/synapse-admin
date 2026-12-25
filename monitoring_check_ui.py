@@ -67,7 +67,7 @@ def _client_host_selectors(st, hosts: list[dict[str, Any]], key: str):
         if label in client_options:
             label = f"{name} · ID {cid}"
         client_options[label] = cid
-    chosen_client_label = st.selectbox("Cliente", list(client_options), key=f"{key}_client")
+    chosen_client_label = st.selectbox("Cliente", list(client_options), key=f"{key}_client", persist_state="page")
     selected_client_id = client_options[chosen_client_label]
     scoped_hosts = [row for row in hosts if selected_client_id is None or int(row["client_id"]) == selected_client_id]
     host_options: dict[str, tuple[int, int]] = {}
@@ -81,7 +81,7 @@ def _client_host_selectors(st, hosts: list[dict[str, Any]], key: str):
     selected_labels = st.multiselect(
         "Hosts-agentes que receberão o check (selecione um ou mais)",
         list(host_options),
-        key=f"{key}_hosts",
+        key=f"{key}_hosts", persist_state="page",
     )
     return host_options, selected_labels
 
@@ -312,9 +312,9 @@ def render_rest_api_checks_ui(st, db_ctx, allowed_client_ids, user, audit_event,
         if not group_options:
             st.info("Não há configurações REST nos hosts selecionados.")
             return
-        selected_group_labels = st.multiselect("Configurações REST para remover", list(group_options), key="rest_api_assigned_groups")
+        selected_group_labels = st.multiselect("Configurações REST para remover", list(group_options), key="rest_api_assigned_groups", persist_state="page")
         selection = [group_options[label] for label in selected_group_labels]
-        edit_group_label = st.selectbox("Configuração REST para editar campos e limiares", list(group_options), key="rest_api_edit_group")
+        edit_group_label = st.selectbox("Configuração REST para editar campos e limiares", list(group_options), key="rest_api_edit_group", persist_state="page")
         if edit_group_label:
             client_id, machine_id, group_name = group_options[edit_group_label]
             group = next((g for row in hosts if int(row["client_id"]) == client_id and int(row["machine_id"]) == machine_id for g in normalize_monitoring_rules(row.get("monitoring_rules_json")).get("rest_api_checks", []) if g.get("name") == group_name), None)
@@ -348,7 +348,7 @@ def render_rest_api_checks_ui(st, db_ctx, allowed_client_ids, user, audit_event,
                         st.error(str(exc))
                     except Exception as exc:
                         st.error(f"Falha ao atualizar limiares REST: {exc}")
-        confirm_remove = st.checkbox("Confirmo remover as configurações REST selecionadas", key="confirm_remove_rest_api")
+        confirm_remove = st.checkbox("Confirmo remover as configurações REST selecionadas", key="confirm_remove_rest_api", persist_state="page")
         if st.button("Remover configurações REST selecionadas", key="remove_rest_api_selected", disabled=not selection or not confirm_remove):
             try:
                 removed = _remove_selected_rest_api_checks(db_ctx, selection, allowed_client_ids)
