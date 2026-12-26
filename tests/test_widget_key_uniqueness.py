@@ -74,18 +74,18 @@ def _scan() -> list[str]:
         except SyntaxError:  # pragma: no cover
             continue
 
-        def check(nodes, scope: str, name: str) -> None:
+        def check(nodes, scope: str, name: str = rel.name) -> None:
             for line, k in _duplicates(_literal_keys(nodes)):
                 if (name, k) not in ALLOWED:
-                    problems.append(f"{rel}:{line}: chave {k!r} repetida em {scope}")
+                    problems.append(f"{name}:{line}: chave {k!r} repetida em {scope}")
             for line, k in _loop_keys(nodes):
-                problems.append(f"{rel}:{line}: chave {k!r} dentro de laço em {scope}")
+                problems.append(f"{name}:{line}: chave {k!r} dentro de laço em {scope}")
             for stmt in nodes:
                 for n in ast.walk(stmt):
                     if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
                         check(n.body, f"{scope}.{n.name}" if scope else n.name, name)
 
-        check(tree.body, "<módulo>", rel.name)
+        check(tree.body, "<módulo>")
     return problems
 
 
