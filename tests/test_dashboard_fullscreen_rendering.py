@@ -3,6 +3,8 @@
 
 from pathlib import Path
 
+from source_guard import squash_source
+
 
 ROOT = Path(__file__).resolve().parents[1]
 DASHBOARD_COMPONENTS = (ROOT / "dashboard_components.py").read_text(encoding="utf-8")
@@ -156,7 +158,7 @@ def test_client_overview_fullscreen_uses_client_route_and_persists_aspect_ratio(
 
 def test_declarative_network_and_ssh_monitoring_tab_is_removed():
     # Expander com carregamento por demanda (key + on_change="rerun" + if .open).
-    assert '_exp_9 = st.expander(\n                f"Modelos prontos Synapse — {len(agent_plugins_list)} plugin(s) cadastrado(s)",\n                expanded=False,\n                key="mon_exp_synapse_templates", on_change="rerun")' in MONITORING_UI
+    assert '_exp_9 = st.expander(\nf"Modelos prontos Synapse — {len(agent_plugins_list)} plugin(s) cadastrado(s)",\nexpanded=False,\nkey="mon_exp_synapse_templates", on_change="rerun")' in squash_source(MONITORING_UI)
     assert "if _exp_9.open:" in MONITORING_UI
     assert '"Checks DNS · TCP · TLS · HTTP · SSH"' not in MONITORING_UI
     assert 'Checks de monitoração: DNS · TCP · TLS · HTTP · SSH' not in MONITORING_UI

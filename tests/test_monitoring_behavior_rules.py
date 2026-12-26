@@ -268,14 +268,96 @@ def test_summaries():
     assert "Não abrir chamado" in bh.summarize_actions({"open_tickets": False})
 
 
+# --- alvos SNMP ---------------------------------------------------------------------------
+
+HOSTS = [
+    {"key": "m:7", "kind": "agente", "machine_id": 7, "client_id": 3, "client_label": "Cliente A", "snmp": "", "label": "Cliente A · PDV-01 · agente"},
+    {"key": "m:8", "kind": "agente", "machine_id": 8, "client_id": 4, "client_label": "Cliente B", "snmp": "", "label": "Cliente B · SRV-02 · agente"},
+    {"key": "s:7|SW-LOJA", "kind": "SNMP", "machine_id": 7, "client_id": 3, "client_label": "Cliente A",
+     "snmp": "7|SW-LOJA", "label": "Cliente A · SW-LOJA (10.0.0.9) · SNMP"},
+    {"key": "s:8|FW-B", "kind": "SNMP", "machine_id": 8, "client_id": 4, "client_label": "Cliente B",
+     "snmp": "8|FW-B", "label": "Cliente B · FW-B · SNMP"},
+]
+CLIENTS = [{"id": 3, "name": "Cliente A", "company": "Cliente A"}, {"id": 4, "name": "Cliente B", "company": "Cliente B"}]
+
+
+def test_snmp_target_key():
+    assert bh.snmp_target_key(7, "SW-LOJA") == "7|SW-LOJA"
+    assert bh.snmp_target_key(0, "x") == ""
+    assert bh.snmp_target_key(7, "a|b") == ""
+
+
+def test_conditions_accept_snmp_targets():
+    cond = bh.normalize_conditions({"snmp_targets": ["7|SW-LOJA", "x", " 9|FW "],
+                                    "except_snmp_targets": ["8|FW-B", "sem-chave"]})
+    assert cond["snmp_targets"] == ["7|SW-LOJA", "9|FW"]
+    assert cond["except_snmp_targets"] == ["8|FW-B"]
+
+
+def test_rule_matches_snmp_targets_and_exceptions():
+    rule = {"name": "r", "enabled": True, "conditions": {"snmp_targets": ["7|SW-LOJA"]}, "actions": {"severity": "OK"}}
+    assert bh.rule_matches(rule, {"client_id": 3, "machine_id": 7, "snmp_target": "7|SW-LOJA"})
+    assert not bh.rule_matches(rule, {"client_id": 3, "machine_id": 7, "snmp_target": "7|OUTRO"})
+    assert not bh.rule_matches(rule, {"client_id": 3, "machine_id": 7})
+    rule2 = {"name": "r2", "enabled": True, "conditions": {"except_snmp_targets": ["7|SW-LOJA"]}, "actions": {"severity": "OK"}}
+    assert not bh.rule_matches(rule2, {"client_id": 3, "machine_id": 7, "snmp_target": "7|SW-LOJA"})
+    assert bh.rule_matches(rule2, {"client_id": 3, "machine_id": 7, "snmp_target": "7|SW-2"})
+
+
+def test_alert_context_derives_snmp_target_from_collector():
+    host = {"machine_id": 7, "client_id": 3, "target_kind": "snmp", "host_name": "SW-LOJA"}
+    ctx = bh.alert_context({"code": "snmp_load", "item": "SNMP · SW-LOJA", "level": "WARN", "snmp_target_name": "SW-LOJA"}, host)
+    assert ctx["snmp_target"] == "7|SW-LOJA"
+    assert ctx["item_kind"] == "snmp"
+    alerts, summary = bh.apply_to_alerts(
+        [{"code": "snmp_load", "item": "SNMP · SW-LOJA", "level": "CRIT", "snmp_target_name": "SW-LOJA"}],
+        [_rule("ok snmp", {"snmp_targets": ["7|SW-LOJA"]}, {"severity": "OK"})], host)
+    assert alerts == [] and summary["overall"] == "OK"
+
+
+def test_build_host_options_includes_snmp_and_labels():
+    import monitoring_behavior_ui as ui
+    opts = ui.build_host_options(
+        [{"machine_id": 7, "client_id": 3, "client_label": "Cliente A", "machine_name": "PDV-01"},
+         {"machine_id": 8, "client_id": 4, "client_label": "Cliente B", "machine_name": "SRV-02"}],
+        [{"collector_machine_id": 7, "client_id": 3, "client_label": "Cliente A", "target_name": "SW-LOJA", "target_host": "10.0.0.9"},
+         {"collector_machine_id": 7, "client_id": 3, "client_label": "Cliente A", "target_name": "SW-LOJA", "target_host": "10.0.0.9"},
+         {"collector_machine_id": 0, "client_id": 3, "client_label": "Cliente A", "target_name": "órfão"}],
+    )
+    keys = [o["key"] for o in opts]
+    assert keys == ["m:7", "s:7|SW-LOJA", "m:8"]
+    snmp = opts[1]
+    assert snmp["kind"] == "SNMP" and snmp["client_id"] == 3 and snmp["machine_id"] == 7
+    assert "SNMP" in snmp["label"] and "10.0.0.9" in snmp["label"]
+
+
+def test_hosts_for_clients_filters_by_selected_clients():
+    import monitoring_behavior_ui as ui
+    assert ui._hosts_for_clients(HOSTS, []) == HOSTS
+    only_a = ui._hosts_for_clients(HOSTS, [3])
+    assert {h["key"] for h in only_a} == {"m:7", "s:7|SW-LOJA"}
+    both = ui._hosts_for_clients(HOSTS, [3, 4])
+    assert len(both) == 4
+
+
 # --- formulário (AppTest) --------------------------------------------------------------------
 
-def _form_app(st=None):
+def _form_app(st=None, seed_clients=None):
     import streamlit as st  # noqa: F811 - o AppTest injeta o módulo no script
     import monitoring_behavior_ui as ui
+    if seed_clients is not None:
+        st.session_state["t_form_clients_t"] = list(seed_clients)
+        st.session_state["t_form_seed_t"] = True
+    clients = [{"id": 3, "name": "Cliente A", "company": "Cliente A"}, {"id": 4, "name": "Cliente B", "company": "Cliente B"}]
+    hosts = [
+        {"key": "m:7", "kind": "agente", "machine_id": 7, "client_id": 3, "client_label": "Cliente A", "snmp": "", "label": "Cliente A · PDV-01 · agente"},
+        {"key": "m:8", "kind": "agente", "machine_id": 8, "client_id": 4, "client_label": "Cliente B", "snmp": "", "label": "Cliente B · SRV-02 · agente"},
+        {"key": "s:7|SW-LOJA", "kind": "SNMP", "machine_id": 7, "client_id": 3, "client_label": "Cliente A", "snmp": "7|SW-LOJA", "label": "Cliente A · SW-LOJA · SNMP"},
+        {"key": "s:8|FW-B", "kind": "SNMP", "machine_id": 8, "client_id": 4, "client_label": "Cliente B", "snmp": "8|FW-B", "label": "Cliente B · FW-B · SNMP"},
+    ]
     result = ui._rule_form(
-        st, form_key="t_form", rule=None, scoped_clients=[{"id": 3, "name": "Cliente A", "company": "Cliente A"}],
-        machine_options={7: "Cliente A · PDV-01"}, all_tags=["pdv"], all_categories=["Desktop"],
+        st, form_key="t_form", rule=None, scoped_clients=clients,
+        hosts=hosts, all_tags=["pdv"], all_categories=["Desktop"],
         submit_label="Salvar regra", suffix="t", show_cancel=True,
     )
     st.session_state["_result"] = result
@@ -288,15 +370,22 @@ def test_rule_form_collects_conditions_and_actions():
     assert not at.exception
     at.text_input(key="t_form_name_t").set_value("Papel sem alerta")
     at.multiselect(key="t_form_clients_t").set_value([3])
+    at.multiselect(key="t_form_hosts_t").set_value(["m:7", "s:7|SW-LOJA"])
     at.text_input(key="t_form_itempat_t").set_value("papel")
     at.selectbox(key="t_form_notify_t").set_value("nao")
     at.selectbox(key="t_form_tickets_t").set_value("nao")
     at.checkbox(key="t_form_health_t").check()
-    at.button[0].click().run()  # "Salvar regra"
+    at.run()
+    hosts_widget = next(w for w in at.multiselect if w.key == "t_form_hosts_t")
+    # somente o cliente escolhido (AppTest expõe os rótulos formatados)
+    assert set(hosts_widget.options) == {"Cliente A · PDV-01 · agente", "Cliente A · SW-LOJA · SNMP"}
+    at.button(key="t_form_save_t").click().run()
     assert not at.exception
     data, submit = at.session_state["_result"]
     assert submit is True
     assert data["name"] == "Papel sem alerta" and data["conditions"]["client_ids"] == [3]
+    assert data["conditions"]["machine_ids"] == [7]
+    assert data["conditions"]["snmp_targets"] == ["7|SW-LOJA"]
     assert data["conditions"]["item_pattern"] == "papel"
     assert data["actions"] == {"notify": False, "open_tickets": False, "count_in_host_status": False}
     normalized = bh.normalize_rule(data)
@@ -307,7 +396,37 @@ def test_rule_form_cancel_button_returns_false():
     AppTest = pytest.importorskip("streamlit.testing.v1").AppTest
     at = AppTest.from_function(_form_app, default_timeout=30)
     at.run()
-    at.button[1].click().run()  # "Cancelar"
+    at.button(key="t_form_cancel_t").click().run()
     assert not at.exception
     _, submit = at.session_state["_result"]
     assert submit is False
+
+
+def test_except_clients_disabled_with_single_client():
+    AppTest = pytest.importorskip("streamlit.testing.v1").AppTest
+    at = AppTest.from_function(_form_app, default_timeout=30)
+    at.run()
+    at.multiselect(key="t_form_clients_t").set_value([3])
+    at.run()
+    exc = next(w for w in at.multiselect if w.key == "t_form_excclients_t")
+    assert exc.disabled and list(exc.options) == []
+
+
+def test_except_clients_lists_only_selected_when_many():
+    AppTest = pytest.importorskip("streamlit.testing.v1").AppTest
+    at = AppTest.from_function(_form_app, default_timeout=30)
+    at.run()
+    at.multiselect(key="t_form_clients_t").set_value([3, 4])
+    at.run()
+    exc = next(w for w in at.multiselect if w.key == "t_form_excclients_t")
+    assert not exc.disabled and not list(exc.value) and set(exc.options) == {"Cliente A", "Cliente B"}
+
+
+def test_except_clients_all_when_select_all():
+    AppTest = pytest.importorskip("streamlit.testing.v1").AppTest
+    at = AppTest.from_function(_form_app, default_timeout=30)
+    at.run()
+    exc = next(w for w in at.multiselect if w.key == "t_form_excclients_t")
+    assert not exc.disabled and set(exc.options) == {"Cliente A", "Cliente B"}
+    hosts = next(w for w in at.multiselect if w.key == "t_form_hosts_t")
+    assert len(hosts.options) == 4

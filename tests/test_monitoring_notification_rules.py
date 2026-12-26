@@ -4,6 +4,8 @@
 import unittest
 from unittest.mock import patch
 from pathlib import Path
+
+from source_guard import squash_source
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -404,7 +406,8 @@ class MonitoringNotificationRuleTests(unittest.TestCase):
 
     def test_editor_uses_scope_specific_item_widget_key_and_authorized_inventory(self):
         source = (ROOT / "monitoring_ui.py").read_text(encoding="utf-8")
-        editor = source[source.index('_exp_6 = st.expander("Regra de notificação'):source.index('st.markdown("#### Agentes configurados', source.index('_exp_6 = st.expander("Regra de notificação'))]
+        source = squash_source(source)
+        editor = source[source.index('_exp_6 = st.expander("Regra de notificação'):source.index('if _tab_is_open(mon_adm_groups[MON_ADMIN_GROUP_SECURITY]):', source.index('_exp_6 = st.expander("Regra de notificação'))]
         self.assertIn('item_widget_key = f"{rule_key}_{r_scope}_selected_items"', editor)
         self.assertIn("key=item_widget_key", editor)
         self.assertRegex(editor, r"discover_client_monitoring_items\(\s+management_enriched, snmp_rows,")

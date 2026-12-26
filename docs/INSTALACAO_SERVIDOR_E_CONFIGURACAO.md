@@ -256,6 +256,14 @@ Após ativar o HTTPS e autenticar como administrador, siga esta ordem para deixa
    - Para perfis comuns, defina tempo máximo de inatividade (5 a 35 minutos), permissões por módulo, permissões especiais (revelar senhas, excluir registros, registrar atividade por chamado, administrar chamados), escopo restrito de clientes (se aplicável) e Chat ID Telegram individual. O Visualizador de painéis acessa somente os dois painéis de monitoração; **Não deslogar por ociosidade** vem marcado por padrão e pode ser desmarcado para aplicar o limite da conta.
 10. Em **Configurações → Backup e restauração**, informe uma senha de criptografia para novos backups automáticos. A senha fica cifrada nas configurações. Uma troca afeta arquivos futuros; para restaurar backups existentes, use a senha da criação correspondente. Deixe os dois campos vazios para manter a senha atual.
 
+## Notas da versão 1.6.32
+
+- **Nada a fazer no banco**: nenhuma migração ou índice novo. As tabelas `telemetry.monitoring_behavior_rules` (se usada) já guardam as novas listas `snmp_targets`/`except_snmp_targets` dentro de `conditions_json`.
+- **Administração → Agentes, chaves e SNMP** agora tem as subabas *Agentes e SNMP*, *Coleta e descoberta*, *Alertas e regras* e *Segurança (SCA)*. A aba aberta fica salva por sessão.
+- **Checks nativos do agente** estão em *Modelos prontos Synapse › Checks nativos do agente*; o antigo menu *Catálogo de checks nativos* e *Descoberta de serviços · aprovação* não existem mais (o conteúdo foi incorporado a *Modelos prontos* e *Descoberta de itens*).
+- **Regras de comportamento**: *Hosts (agente ou SNMP)* inclui alvos SNMP do cliente escolhido; *Exceto clientes* fica desabilitado com um único cliente.
+- **Agentes**: o pacote continua com os binários compilados (`synapse-agent/`). Nenhuma mudança de protocolo.
+
 ## Notas da versão 1.6.31
 
 A tabela `telemetry.monitoring_behavior_rules` (regras de comportamento) é criada automaticamente no primeiro acesso ao módulo de Monitoração; nenhum comando manual é necessário. A primeira inicialização após a atualização cria alguns índices adicionais (por data de coleta/criação) para a limpeza por retenção — em bases grandes, o PostgreSQL pode levar alguns minutos criando-os em segundo plano de acesso, sem bloquear leituras. A retenção agora apaga em lotes de 50 mil linhas por tabela por execução, mantendo transações curtas. Nenhum ajuste é necessário nos agentes.

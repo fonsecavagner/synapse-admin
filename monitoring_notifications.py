@@ -1107,9 +1107,14 @@ def _apply_behavior_to_notification(
             from monitoring_behavior_rules import host_context, item_kind, load_behavior_rules, resolve_behavior
             behavior_rules = load_behavior_rules(telemetry_conn)
             if behavior_rules:
+                snmp_target = ""
+                if str(target_kind).casefold() == "snmp" and target_name:
+                    from monitoring_behavior_rules import snmp_target_key
+                    snmp_target = snmp_target_key(host_id, target_name)
                 behavior = resolve_behavior(behavior_rules, {
                     **host_context(main_conn, int(host_id or 0), int(client_id or 0)),
                     "target_kind": str(target_kind),
+                    "snmp_target": snmp_target,
                     "item_name": str(service_name or target_name),
                     "item_kind": item_kind("", service_name or target_name, target_kind),
                     "state": str(new_status or "").upper(),

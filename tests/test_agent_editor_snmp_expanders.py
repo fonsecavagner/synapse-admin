@@ -6,6 +6,8 @@
 from __future__ import annotations
 
 import re
+
+from source_guard import squash_source
 from pathlib import Path
 
 import pytest
@@ -85,9 +87,9 @@ def test_open_entry_request_expands_that_target():
 
 
 def test_snmp_mode_has_no_device_selectbox():
-    src = (ROOT / "monitoring_ui.py").read_text(encoding="utf-8")
+    src = squash_source((ROOT / "monitoring_ui.py").read_text(encoding="utf-8"))
     start = src.index('st.markdown("#### Agentes configurados, SNMP e chaves assimétricas")')
-    section = src[start:start + 40000]
+    section = src[start:start + 60000]
     # O selectbox de dispositivo SNMP foi substituído pela lista de drop/downs.
     assert 'else "Dispositivo SNMP monitorado",' in section  # ramo do tipo agente (nunca usado)
     sel = section[section.index("with editor_sel_col:"):section.index("new_target_allowed =")]
@@ -99,13 +101,14 @@ def test_snmp_mode_has_no_device_selectbox():
 def test_snmp_item_widget_keys_are_unique_per_target():
     """Vários alvos do mesmo coletor podem ter itens homônimos: as chaves dos widgets
     precisam da identidade do alvo e os itens duplicados são deduplicados."""
-    src = (ROOT / "monitoring_ui.py").read_text(encoding="utf-8")
+    src = squash_source((ROOT / "monitoring_ui.py").read_text(encoding="utf-8"))
     assert 'target_key_tag = hashlib.sha256(f"{target_name}|{target_host}".encode("utf-8")).hexdigest()[:10]' in src
     assert "item_tag = f\"{target_collector_id}_{target_key_tag}_{item_index}\"" in src
     assert "shown_policy_items: set[str] = set()" in src
     # Salvar sem abrir o menu (ou itens fora da última coleta) mantém a política salva.
     assert "new_item_rules: dict[str, dict[str, Any]] = {k: dict(v) for k, v in item_rules.items()}" in src
-    block = src[src.index("new_item_rules: dict[str, dict[str, Any]] = {k: dict(v) for k, v in item_rules.items()}"):src.index('st.markdown("""\n                        <style>', src.index("new_item_rules: dict[str, dict[str, Any]] = {k: dict(v) for k, v in item_rules.items()}"))]
+    _nm = "new_item_rules: dict[str, dict[str, Any]] = {k: dict(v) for k, v in item_rules.items()}"
+    block = src[src.index(_nm):src.index(squash_source('st.markdown("""\n                        <style>'), src.index(_nm))]
     assert "snmp_item_" in block
     assert "{target_collector_id}_{digest}" not in block
     assert block.count("{item_tag}") == 4
