@@ -1,7 +1,7 @@
 # Copyright (C) 2026 Vagner Fonseca / Synapse Admin Project.
 # SPDX-License-Identifier: AGPL-3.0-only; see LICENSE for the full text.
 
-"""Standard per-client monitoring dashboard (inspired by Checkmk's main dashboard)."""
+"""Painel padrão de monitoração por cliente (visão geral de clientes)."""
 from __future__ import annotations
 
 import fnmatch
@@ -19,7 +19,7 @@ from client_dashboard import (
     normalize_state,
     state_counts,
 )
-from dashboard_components import get_grafana_grid_component
+from dashboard_components import get_dashboard_grid_component
 from server_time import format_server_datetime, server_now
 
 
@@ -857,7 +857,7 @@ def render_client_dashboard(
                     data_map[wid] = {"kind": "bars", "items": [{"label": f"{r['cells'][1]} · {r['cells'][2]}", "value": 1, "display": str(r['cells'][3].get('text') if isinstance(r['cells'][3], dict) else r['cells'][3]), "color": _STATUS_COLORS[normalize_state(r['cells'][3].get('text') if isinstance(r['cells'][3], dict) else r['cells'][3])]} for r in top_rows[:8]]}
 
         widgets_payload = [{**w, "type": "traffic_light_client", "window_hours": window_hours, "data": data_map.get(w["id"], {"kind": "kpi", "value": 0})} for w in render_layout]
-        grid_result = get_grafana_grid_component()(
+        grid_result = get_dashboard_grid_component()(
             data={"editable": bool(editing), "allow_delete": False, "palette": palette, "widgets": widgets_payload,
                   "fullscreen": bool(fullscreen_mode), "fullscreen_full": bool(fullscreen_mode and selected_aspect == "Full"),
                   "fullscreen_aspect_ratio": FULLSCREEN_ASPECT_RATIOS.get(selected_aspect, 16 / 9)},

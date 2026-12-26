@@ -23,4 +23,14 @@ $off = [int]$states['Off']
 $saved = [int]$states['Saved']
 $paused = [int]$states['Paused']
 $other = [Math]::Max(0, $total - $running - $off - $saved - $paused)
-Write-Output "0 `"Synapse: Hyper-V VMs`" vms_total=$total|vms_running=$running|vms_off=$off|vms_saved=$saved|vms_paused=$paused|vms_other=$other|vms_cpu_usage_max_percent=$maxCpuUsage|vms_memory_assigned_bytes=$memoryAssignedBytes Hyper-V: $running/$total em execucao; desligadas=$off; salvas=$saved; pausadas=$paused; outros=$other"
+$checkpoints = ''
+if (Get-Command Get-VMSnapshot -ErrorAction SilentlyContinue) {
+    try {
+        $cutoff = (Get-Date).AddDays(-7)
+        $oldSnapshots = @(Get-VMSnapshot -ErrorAction Stop | Where-Object { $_.CreationTime -lt $cutoff }).Count
+        $checkpoints = "|checkpoints_old=$oldSnapshots"
+    } catch {
+        # Keep VM state checks when checkpoint inventory is unavailable.
+    }
+}
+Write-Output "0 `"Synapse: Hyper-V VMs`" vms_total=$total|vms_running=$running|vms_off=$off|vms_saved=$saved|vms_paused=$paused|vms_other=$other|vms_cpu_usage_max_percent=$maxCpuUsage|vms_memory_assigned_bytes=$memoryAssignedBytes$checkpoints Hyper-V: $running/$total em execucao; desligadas=$off; salvas=$saved; pausadas=$paused; outros=$other"

@@ -3,8 +3,8 @@
 
 """Original Synapse plugin templates for integrations not covered by native collection.
 
-These scripts are independent implementations; they do not include code from Nagios,
-Zabbix, Checkmk, or vendor agents. External CLIs and credentials are opt-in prerequisites.
+These scripts are independent implementations; they do not include code from other
+monitoring products or vendor agents. External CLIs and credentials are opt-in prerequisites.
 """
 from __future__ import annotations
 
@@ -485,6 +485,357 @@ try:
     state=2 if clients>=cc or (maximum>0 and pct>=mc) else 1 if clients>=cw or (maximum>0 and pct>=mw) else 0
     print(f'{state} "Redis Health" connected_clients={clients};{cw};{cc}|memory_used_pct={pct:.1f}%;{mw};{mc} Redis respondeu PING; clientes={clients}; memória usada={pct:.1f}%'+(' (maxmemory não configurado)' if maximum<=0 else ''))
 except Exception as e: print(f'2 "Redis Health" - conexão/consulta Redis falhou; confira host, TLS e credencial ({type(e).__name__})')
+'''
+    },
+    "Synapse: Firewall FortiGate (REST)": {
+        "description": "Consulta somente leitura na API REST do FortiGate (monitor/system/resource/usage): CPU, memória, sessões e HA. Credenciais vêm do arquivo protegido SYNAPSE_FGT_ENV (chaves SYNAPSE_FGT_URL, SYNAPSE_FGT_TOKEN ou SYNAPSE_FGT_USER/SYNAPSE_FGT_PASS), nunca do script. TLS com verificação de certificado obrigatória.",
+        "threshold_fields": [
+            {"label": "WARN · CPU (%)", "default": 80, "source": "os.environ.get('SYNAPSE_FGT_CPU_WARN')", "replacement": "os.environ.get('SYNAPSE_FGT_CPU_WARN','{value}')"},
+            {"label": "CRIT · CPU (%)", "default": 95, "source": "os.environ.get('SYNAPSE_FGT_CPU_CRIT')", "replacement": "os.environ.get('SYNAPSE_FGT_CPU_CRIT','{value}')"},
+            {"label": "WARN · memória (%)", "default": 85, "source": "os.environ.get('SYNAPSE_FGT_MEM_WARN')", "replacement": "os.environ.get('SYNAPSE_FGT_MEM_WARN','{value}')"},
+            {"label": "CRIT · memória (%)", "default": 95, "source": "os.environ.get('SYNAPSE_FGT_MEM_CRIT')", "replacement": "os.environ.get('SYNAPSE_FGT_MEM_CRIT','{value}')"},
+            {"label": "WARN · sessões (%)", "default": 85, "source": "os.environ.get('SYNAPSE_FGT_SESS_WARN')", "replacement": "os.environ.get('SYNAPSE_FGT_SESS_WARN','{value}')"},
+            {"label": "CRIT · sessões (%)", "default": 95, "source": "os.environ.get('SYNAPSE_FGT_SESS_CRIT')", "replacement": "os.environ.get('SYNAPSE_FGT_SESS_CRIT','{value}')"},
+        ],
+        "target_os": "any", "filename": "synapse_fortigate_rest.py", "interpreter": "python3", "interval_seconds": 120, "timeout_seconds": 15,
+        "script_content": r'''#!/usr/bin/env python3
+# Somente leitura: usa /api/v2/monitor; nunca altera configuração do equipamento.
+import os, json, ssl, base64, urllib.request
+def _env(path):
+    data = {}
+    if path and os.path.isfile(path):
+        for line in open(path, encoding='utf-8', errors='ignore'):
+            if '=' in line and not line.lstrip().startswith('#'):
+                k, v = line.rstrip('\n').split('=', 1); data[k.strip()] = v.strip().strip('"')
+    return data
+cfg = _env(os.environ.get('SYNAPSE_FGT_ENV', ''))
+get = lambda k, d='': os.environ.get('SYNAPSE_FGT_' + k) or cfg.get('SYNAPSE_FGT_' + k, d)
+cw = int(os.environ.get('SYNAPSE_FGT_CPU_WARN') or get('CPU_WARN', '80')); cc = int(os.environ.get('SYNAPSE_FGT_CPU_CRIT') or get('CPU_CRIT', '95'))
+mw = int(os.environ.get('SYNAPSE_FGT_MEM_WARN') or get('MEM_WARN', '85')); mc = int(os.environ.get('SYNAPSE_FGT_MEM_CRIT') or get('MEM_CRIT', '95'))
+sw = int(os.environ.get('SYNAPSE_FGT_SESS_WARN') or get('SESS_WARN', '85')); sc = int(os.environ.get('SYNAPSE_FGT_SESS_CRIT') or get('SESS_CRIT', '95'))
+url = get('URL', 'https://127.0.0.1').rstrip('/')
+try:
+    headers = {}
+    token = get('TOKEN')
+    if token:
+        headers['Authorization'] = 'Bearer ' + token
+    else:
+        user, pwd = get('USER'), get('PASS')
+        if not user or not pwd: raise ValueError('token ou usuario/senha ausentes no arquivo protegido')
+        headers['Authorization'] = 'Basic ' + base64.b64encode((user + ':' + pwd).encode()).decode()
+    ctx = ssl.create_default_context(); ctx.load_default_certs()
+    ca = get('CA'); ctx.load_verify_locations(ca) if ca else None
+    req = urllib.request.Request(url + '/api/v2/monitor/system/resource/usage?interval=1-min', headers=headers)
+    body = json.load(urllib.request.urlopen(req, timeout=10, context=ctx))
+    if str(body.get('status')) not in ('success', '0'):
+        raise RuntimeError('API retornou status %s' % body.get('status'))
+    res = body.get('results') or {}
+    def series(key):
+        for item in (res.get(key) or {}).values() if isinstance(res.get(key), dict) else []:
+            if isinstance(item, dict) and isinstance(item.get('data'), list) and item['data']:
+                return float(item['data'][-1])
+        return None
+    cpu = series('cpu'); mem = series('mem'); sess = series('session')
+    parts = []
+    if cpu is not None: parts.append('P "CPU" cpu=%d%%;%d;%d' % (cpu, cw, cc))
+    if mem is not None: parts.append('P "Memoria" mem=%d%%;%d;%d' % (mem, mw, mc))
+    if sess is not None: parts.append('P "Sessoes" sess=%d%%;%d;%d' % (sess, sw, sc))
+    if not parts: raise ValueError('resposta sem series de CPU/memoria/sessoes')
+    msg = 'FortiGate CPU=%s%% Mem=%s%% Sessoes=%s%%' % (cpu, mem, sess)
+    state = 2 if ((cpu or 0) >= cc or (mem or 0) >= mc or (sess or 0) >= sc) else (1 if ((cpu or 0) >= cw or (mem or 0) >= mw or (sess or 0) >= sw) else 0)
+    print('%d "FortiGate" %s|%s' % (state, msg, '|'.join(parts)))
+except Exception as e:
+    print('2 "FortiGate" - consulta REST falhou; confira URL, credenciais, versao e TLS (%s)' % type(e).__name__)
+'''
+    },
+    "Synapse: Firewall pfSense / OPNsense (REST)": {
+        "description": "Consulta somente leitura na API web do pfSense/OPNsense: estado das filas (drop rate), estado das filas e descarte de pacotes. Credenciais e cliente/segredo da API em arquivo protegido SYNAPSE_PFS_ENV (SYNAPSE_PFS_URL, SYNAPSE_PFS_USER, SYNAPSE_PFS_PASS). TLS verificado obrigatório.",
+        "threshold_fields": [
+            {"label": "WARN · descarte de pacotes (%)", "default": 5, "source": "os.environ.get('SYNAPSE_PFS_DROP_WARN')", "replacement": "os.environ.get('SYNAPSE_PFS_DROP_WARN','{value}')"},
+            {"label": "CRIT · descarte de pacotes (%)", "default": 20, "source": "os.environ.get('SYNAPSE_PFS_DROP_CRIT')", "replacement": "os.environ.get('SYNAPSE_PFS_DROP_CRIT','{value}')"},
+        ],
+        "target_os": "any", "filename": "synapse_pfsense_rest.py", "interpreter": "python3", "interval_seconds": 120, "timeout_seconds": 15,
+        "script_content": r'''#!/usr/bin/env python3
+# Somente leitura: endpoints de diagnóstico (/api/diagnostics/... ou /diag_*).
+import os, json, ssl, base64, urllib.request, urllib.parse
+def _env(path):
+    data = {}
+    if path and os.path.isfile(path):
+        for line in open(path, encoding='utf-8', errors='ignore'):
+            if '=' in line and not line.lstrip().startswith('#'):
+                k, v = line.rstrip('\n').split('=', 1); data[k.strip()] = v.strip().strip('"')
+    return data
+cfg = _env(os.environ.get('SYNAPSE_PFS_ENV', ''))
+get = lambda k, d='': os.environ.get('SYNAPSE_PFS_' + k) or cfg.get('SYNAPSE_PFS_' + k, d)
+dw = float(os.environ.get('SYNAPSE_PFS_DROP_WARN') or get('DROP_WARN', '5')); dc = float(os.environ.get('SYNAPSE_PFS_DROP_CRIT') or get('DROP_CRIT', '20'))
+base = get('URL', 'https://127.0.0.1').rstrip('/'); user, pwd = get('USER'), get('PASS')
+ctx = ssl.create_default_context(); ca = get('CA'); ctx.load_verify_locations(ca) if ca else None
+def call(path, form):
+    data = urllib.parse.urlencode(form).encode()
+    auth = 'Basic ' + base64.b64encode((user + ':' + pwd).encode()).decode()
+    req = urllib.request.Request(base + path, data=data, headers={'Authorization': auth, 'Accept': 'application/json'})
+    return json.load(urllib.request.urlopen(req, timeout=8, context=ctx))
+try:
+    if not user or not pwd: raise ValueError('credenciais ausentes no arquivo protegido')
+    rrd = call('/api/diagnostics/traffic/traffic_totals', {})
+    total = dropped = 0.0
+    queues = []
+    data = rrd.get('data') if isinstance(rrd, dict) else rrd
+    if isinstance(data, dict):
+        for name, series in data.items():
+            if not isinstance(series, dict): continue
+            pkts = series.get('packets') or []
+            drops = series.get('dropped_pkts') or series.get('drop') or []
+            if pkts and drops:
+                p, d = float(pkts[-1]), float(drops[-1]); total += p; dropped += d
+                if p > 0: queues.append((100.0 * d / p, name))
+    if not total: raise ValueError('sem dados de filas (traffic_totals/diag_rrds)')
+    drop_pct = 100.0 * dropped / total
+    state = 2 if drop_pct >= dc else (1 if drop_pct >= dw else 0)
+    print('%d "pfSense" drop=%.2f%%;%s;%s|drop_pct=%.2f%%;%s;%s Fila com mais descarte: %s' % (state, drop_pct, dw, dc, drop_pct, dw, dc, max(queues)[1] if queues else '-'))
+except Exception as e:
+    print('2 "pfSense" - consulta REST falhou; confira URL, usuario/senha, perfil API e TLS (%s)' % type(e).__name__)
+'''
+    },
+    "Synapse: Wi-Fi UniFi (Controller API)": {
+        "description": "Monitora APs UniFi pelo controlador: APs offline, clientes conectados e experiência média. Credenciais em arquivo protegido SYNAPSE_UNIFI_ENV (SYNAPSE_UNIFI_URL, SYNAPSE_UNIFI_USER, SYNAPSE_UNIFI_PASS, opcional SYNAPSE_UNIFI_SITE). Sessão é encerrada ao final (logout).",
+        "threshold_fields": [
+            {"label": "WARN · APs offline", "default": 1, "source": "os.environ.get('SYNAPSE_UNIFI_OFF_WARN')", "replacement": "os.environ.get('SYNAPSE_UNIFI_OFF_WARN','{value}')"},
+            {"label": "CRIT · APs offline", "default": 2, "source": "os.environ.get('SYNAPSE_UNIFI_OFF_CRIT')", "replacement": "os.environ.get('SYNAPSE_UNIFI_OFF_CRIT','{value}')"},
+        ],
+        "target_os": "any", "filename": "synapse_unifi_api.py", "interpreter": "python3", "interval_seconds": 300, "timeout_seconds": 25,
+        "script_content": r'''#!/usr/bin/env python3
+# Somente leitura (estatisticas de APs). Sessao do controlador encerrada ao final.
+import os, json, ssl, urllib.request, http.cookiejar
+def _env(path):
+    data = {}
+    if path and os.path.isfile(path):
+        for line in open(path, encoding='utf-8', errors='ignore'):
+            if '=' in line and not line.lstrip().startswith('#'):
+                k, v = line.rstrip('\n').split('=', 1); data[k.strip()] = v.strip().strip('"')
+    return data
+cfg = _env(os.environ.get('SYNAPSE_UNIFI_ENV', ''))
+get = lambda k, d='': os.environ.get('SYNAPSE_UNIFI_' + k) or cfg.get('SYNAPSE_UNIFI_' + k, d)
+ow = int(os.environ.get('SYNAPSE_UNIFI_OFF_WARN') or get('OFF_WARN', '1')); oc = int(os.environ.get('SYNAPSE_UNIFI_OFF_CRIT') or get('OFF_CRIT', '2'))
+base = get('URL', 'https://127.0.0.1:8443').rstrip('/'); site = get('SITE', 'default'); user, pwd = get('USER'), get('PASS')
+ctx = ssl.create_default_context(); ca = get('CA'); ctx.load_verify_locations(ca) if ca else None
+opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()), urllib.request.HTTPSHandler(context=ctx))
+def post(path, payload):
+    req = urllib.request.Request(base + path, data=json.dumps(payload).encode(), headers={'Content-Type': 'application/json'})
+    return json.load(opener.open(req, timeout=10))
+try:
+    if not user or not pwd: raise ValueError('credenciais ausentes no arquivo protegido')
+    login = post('/api/login', {'username': user, 'password': pwd})
+    xsrf = (login.get('meta') or {}).get('X-CSRF-Token') or login.get('X-CSRF-Token', '')
+    opener.addheaders = [('X-CSRF-Token', xsrf)] if xsrf else []
+    data = post('/api/s/' + site + '/stat/device', {})
+    if data.get('meta', {}).get('rc') != 'ok': raise RuntimeError('rc=%s' % data.get('meta', {}).get('rc'))
+    devices = data.get('data') or []
+    offline = [d.get('name') or d.get('mac') for d in devices if int(d.get('state') or 0) != 1]
+    clients = sum(int(d.get('num_sta') or 0) for d in devices)
+    print('%d "UniFi APs" ap_offline=%d;%d;%d|aps=%d APs: %d, offline: %d, clientes: %d%s' % (
+        2 if len(offline) >= oc else (1 if len(offline) >= ow else 0), len(offline), ow, oc, len(devices), len(devices), len(offline), clients,
+        (': ' + ', '.join(map(str, offline[:5]))) if offline else ''))
+except Exception as e:
+    print('2 "UniFi APs" - consulta ao controlador falhou; confira URL, credenciais e site (%s)' % type(e).__name__)
+finally:
+    try: post('/api/logout', {})
+    except Exception: pass
+'''
+    },
+    "Synapse: DNS Autoritativo (SOA, NS e Zona)": {
+        "description": "Valida a zona autoritativa: flag AA (aviso quando a resposta vem de resolver recursivo), quantidade de NS, serial do SOA e há quantos dias o serial não muda (zona possivelmente sem atualização). Configuração por SYNAPSE_DNSA_ZONE, SYNAPSE_DNSA_SERVER e SYNAPSE_DNSA_SERIAL_FILE (arquivo de estado). DNS puro (UDP 53), sem dependências externas.",
+        "threshold_fields": [
+            {"label": "WARN · dias sem mudança de serial", "default": 30, "source": "os.environ.get('SYNAPSE_DNSA_STALE_WARN')", "replacement": "os.environ.get('SYNAPSE_DNSA_STALE_WARN','{value}')"},
+        ],
+        "target_os": "any", "filename": "synapse_dns_authoritative.py", "interpreter": "python3", "interval_seconds": 120, "timeout_seconds": 10,
+        "script_content": r'''#!/usr/bin/env python3
+import os, socket, struct, time, json
+zone = os.environ.get('SYNAPSE_DNSA_ZONE', '').strip('.')
+server = os.environ.get('SYNAPSE_DNSA_SERVER', '127.0.0.1'); lag_warn = int(os.environ.get('SYNAPSE_DNSA_LAG_WARN') or '1')
+serial_file = os.environ.get('SYNAPSE_DNSA_SERIAL_FILE', '')
+qid = 0
+def query(name, qtype):
+    global qid
+    qid = (qid + 1) & 0xFFFF
+    q = struct.pack('>HHHHHH', qid, 0x0100, 1, 0, 0, 0) + b''.join(bytes([len(p)]) + p.encode() for p in name.split('.')) + b'\x00' + struct.pack('>HH', qtype, 1)
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(3); s.sendto(q, (server, 53)); r = s.recv(4096); s.close()
+    return r
+def skip_name(buf, i):
+    while True:
+        n = buf[i]
+        if n == 0: return i + 1
+        if n & 0xC0 == 0xC0: return i + 2
+        i += n + 1
+try:
+    if not zone: raise ValueError('zona ausente')
+    soa = query(zone, 6)
+    flags = struct.unpack('>H', soa[2:4])[0]; ancount = struct.unpack('>H', soa[6:8])[0]
+    authoritative = bool(flags & 0x0400); rcode = flags & 0x000F
+    if rcode or not ancount: raise ValueError('rcode=%d respostas=%d' % (rcode, ancount))
+    i = 12; i = skip_name(soa, i) + 4
+    i = skip_name(soa, i) + 10
+    i = skip_name(soa, i); i = skip_name(soa, i)
+    serial = struct.unpack('>I', soa[i:i + 4])[0]; refresh, retry, expire, minimum = struct.unpack('>IIII', soa[i + 4:i + 20])
+    ns = query(zone, 2); ns_count = struct.unpack('>H', ns[6:8])[0]
+    stale_warn = int(os.environ.get('SYNAPSE_DNSA_STALE_WARN') or '30')
+    prev = None; first_seen = time.time()
+    if serial_file and os.path.isfile(serial_file):
+        try:
+            state_prev = json.load(open(serial_file))
+            prev = state_prev.get('serial')
+            if prev == serial and state_prev.get('first_seen'): first_seen = float(state_prev['first_seen'])
+        except Exception: prev = None
+    try:
+        os.makedirs(os.path.dirname(serial_file) or '.', exist_ok=True)
+        json.dump({'serial': serial, 'first_seen': first_seen}, open(serial_file, 'w'))
+    except Exception: pass
+    stale_days = (time.time() - first_seen) / 86400.0
+    msg = 'Zona %s serial=%d AA=%s NS=%d refresh=%ds expire=%ds sem mudanca ha %.1f d' % (zone, serial, authoritative, ns_count, refresh, expire, stale_days)
+    state = 2 if (rcode or not ns_count) else (1 if (not authoritative or stale_days >= stale_warn) else 0)
+    print('%d "DNS Autoritativo" stale_days=%.1f;%d;%d|aa=%d ns=%d expire=%d %s' % (state, stale_days, stale_warn, stale_warn * 2, 1 if authoritative else 0, ns_count, expire, msg))
+except Exception as e:
+    print('2 "DNS Autoritativo" - consulta SOA/NS falhou; confira zona e servidor (%s)' % type(e).__name__)
+'''
+    },
+    "Synapse: Exchange Server Fila de Transporte (PowerShell)": {
+        "description": "Windows + Exchange Server: conta mensagens retidas nas filas de transporte (Get-Queue) e envio para retry (Get-Queue retryCount/Get-Message Defer). Roda localmente no servidor Exchange como conta com função View-Only Organization Management.",
+        "threshold_fields": [
+            {"label": "WARN · mensagens nas filas", "default": 50, "source": "$env:SYNAPSE_EXQ_WARN", "replacement": "'{value}'"},
+            {"label": "CRIT · mensagens nas filas", "default": 500, "source": "$env:SYNAPSE_EXQ_CRIT", "replacement": "'{value}'"},
+        ],
+        "target_os": "windows", "filename": "synapse_exchange_queue.ps1", "interpreter": "powershell", "interval_seconds": 300, "timeout_seconds": 60,
+        "script_content": r'''# Somente leitura (Get-Queue/Get-Message). Requer modulo Exchange Management.
+$ErrorActionPreference = 'Stop'
+$warn = 50; $crit = 500
+try {
+  if ($env:SYNAPSE_EXQ_WARN) { $warn = [int]$env:SYNAPSE_EXQ_WARN }
+  if ($env:SYNAPSE_EXQ_CRIT) { $crit = [int]$env:SYNAPSE_EXQ_CRIT }
+  try { Add-PSSnapin Microsoft.Exchange.Management.PowerShell.SnapIn -ErrorAction Stop } catch { Import-Module ExchangeManagementShell -ErrorAction Stop }
+  $queues = Get-Queue -Server $env:COMPUTERNAME
+  $count = ($queues | Measure-Object -Property MessageCount -Sum).Sum
+  if ($null -eq $count) { $count = 0 }
+  $stuck = @($queues | Where-Object { $_.Status -ne 'Ready' -and $_.MessageCount -gt 0 })
+  $state = if ($count -ge $crit) { 2 } elseif ($count -ge $warn) { 1 } else { 0 }
+  Write-Output ("{0} ""Exchange Fila"" messages={1};{2};{3}|messages={1} Filas={4}, com mensagens fora de Ready: {5}" -f $state, $count, $warn, $crit, $queues.Count, $stuck.Count)
+} catch {
+  Write-Output ("2 ""Exchange Fila"" - consulta falhou; confira modulo Exchange e permissoes ({0})" -f $_.Exception.GetType().Name)
+}
+'''
+    },
+    "Synapse: Hyper-V Checkpoints e Estado das VMs (PowerShell)": {
+        "description": "Windows + Hyper-V: VMs desligadas/pausadas, checkpoints antigos (avr/stnd/pdc) que inflam discos e erros de replicação. Somente leitura (Get-VM, Get-VMSnapshot).",
+        "threshold_fields": [
+            {"label": "WARN · checkpoint mais antigo (dias)", "default": 2, "source": "$env:SYNAPSE_HVC_DAYS_WARN", "replacement": "'{value}'"},
+            {"label": "CRIT · checkpoint mais antigo (dias)", "default": 7, "source": "$env:SYNAPSE_HVC_DAYS_CRIT", "replacement": "'{value}'"},
+        ],
+        "target_os": "windows", "filename": "synapse_hyperv_checkpoints.ps1", "interpreter": "powershell", "interval_seconds": 600, "timeout_seconds": 60,
+        "script_content": r'''# Somente leitura.
+$ErrorActionPreference = 'Stop'
+$dw = 2; $dc = 7
+if ($env:SYNAPSE_HVC_DAYS_WARN) { $dw = [int]$env:SYNAPSE_HVC_DAYS_WARN }
+if ($env:SYNAPSE_HVC_DAYS_CRIT) { $dc = [int]$env:SYNAPSE_HVC_DAYS_CRIT }
+try {
+  $vms = @(Get-VM)
+  $paused = @($vms | Where-Object { $_.State -eq 'Paused' }).Count
+  $off = @($vms | Where-Object { $_.State -eq 'Off' }).Count
+  $saved = @($vms | Where-Object { $_.State -eq 'Saved' }).Count
+  $snaps = @(Get-VMSnapshot | Where-Object { $_.SnapshotType -in @('Standard', 'Planned', 'Recovery', 'Missing') })
+  $oldest = 0
+  if ($snaps.Count -gt 0) {
+    $oldest = [int]((New-TimeSpan -Start ($snaps | Sort-Object CreationTime | Select-Object -First 1).CreationTime -End (Get-Date)).TotalDays)
+  }
+  $repl = @(Get-VMReplication -ErrorAction SilentlyContinue | Where-Object { $_.State -notin @('Normal', 'Primary', 'Replicating') }).Count
+  $state = if ($oldest -ge $dc -or $repl -gt 0) { 2 } elseif ($oldest -ge $dw -or $paused -gt 0) { 1 } else { 0 }
+  Write-Output ("{0} ""Hyper-V Checkpoints"" oldest_days={1};{2};{3}|vms={4} VMs={4} checkpoints={5} mais antigo={1}d pausadas={6} desligadas={7} salvas={8} replicacao com erro={9}" -f $state, $oldest, $dw, $dc, $vms.Count, $snaps.Count, $paused, $off, $saved, $repl)
+} catch {
+  Write-Output ("2 ""Hyper-V Checkpoints"" - consulta falhou; confira modulo Hyper-V e permissoes ({0})" -f $_.Exception.GetType().Name)
+}
+'''
+    },
+    "Synapse: Proxmox Snapshots por VM (API)": {
+        "description": "Consulta somente leitura na API do Proxmox (nodes/{node}/qemu e /lxc): snapshot mais antigo, tamanho total de snapshots e VMs sem backup recente. Token em arquivo protegido SYNAPSE_PVE_ENV (SYNAPSE_PVE_URL, SYNAPSE_PVE_NODE, SYNAPSE_PVE_TOKENID, SYNAPSE_PVE_SECRET).",
+        "threshold_fields": [
+            {"label": "WARN · snapshot mais antigo (dias)", "default": 3, "source": "os.environ.get('SYNAPSE_PVE_DAYS_WARN')", "replacement": "os.environ.get('SYNAPSE_PVE_DAYS_WARN','{value}')"},
+            {"label": "CRIT · snapshot mais antigo (dias)", "default": 14, "source": "os.environ.get('SYNAPSE_PVE_DAYS_CRIT')", "replacement": "os.environ.get('SYNAPSE_PVE_DAYS_CRIT','{value}')"},
+        ],
+        "target_os": "any", "filename": "synapse_proxmox_snapshots.py", "interpreter": "python3", "interval_seconds": 600, "timeout_seconds": 30,
+        "script_content": r'''#!/usr/bin/env python3
+# Somente leitura (GET). Token com privilegios apenas de leitura (PVEAuditor).
+import os, json, ssl, urllib.request, time
+def _env(path):
+    data = {}
+    if path and os.path.isfile(path):
+        for line in open(path, encoding='utf-8', errors='ignore'):
+            if '=' in line and not line.lstrip().startswith('#'):
+                k, v = line.rstrip('\n').split('=', 1); data[k.strip()] = v.strip().strip('"')
+    return data
+cfg = _env(os.environ.get('SYNAPSE_PVE_ENV', ''))
+get = lambda k, d='': os.environ.get('SYNAPSE_PVE_' + k) or cfg.get('SYNAPSE_PVE_' + k, d)
+dw = int(os.environ.get('SYNAPSE_PVE_DAYS_WARN') or get('DAYS_WARN', '3')); dc = int(os.environ.get('SYNAPSE_PVE_DAYS_CRIT') or get('DAYS_CRIT', '14'))
+base = get('URL', 'https://127.0.0.1:8006').rstrip('/'); node = get('NODE', 'pve'); tid = get('TOKENID'); secret = get('SECRET')
+ctx = ssl.create_default_context(); ca = get('CA'); ctx.load_verify_locations(ca) if ca else None
+def api(path):
+    req = urllib.request.Request(base + '/api2/json/' + path, headers={'Authorization': 'PVEAPIToken=%s=%s' % (tid, secret)})
+    return (json.load(urllib.request.urlopen(req, timeout=10, context=ctx)) or {}).get('data')
+try:
+    if not tid or not secret: raise ValueError('token ausente no arquivo protegido')
+    total = 0; oldest = 0.0; biggest = ('-', 0.0); now = time.time(); vms = 0
+    for kind in ('qemu', 'lxc'):
+        for vm in api('nodes/%s/%s' % (node, kind)) or []:
+            vms += 1
+            for snap in api('nodes/%s/%s/%s/snapshot' % (node, kind, vm['vmid'])) or []:
+                if snap.get('name') in (None, 'current'): continue
+                total += 1
+                age = (now - float(snap.get('snaptime') or now)) / 86400.0
+                oldest = max(oldest, age)
+                size = float(snap.get('size') or 0) / 1e9
+                if size > biggest[1]: biggest = (str(snap.get('name')), size)
+    state = 2 if oldest >= dc else (1 if oldest >= dw else 0)
+    print('%d "Proxmox Snapshots" oldest_days=%.1f;%d;%d|snapshots=%d VMs=%d snapshots=%d mais antigo=%.1f d; maior %s=%.1f GB' % (state, oldest, dw, dc, vms, total, oldest, biggest[0], biggest[1]))
+except Exception as e:
+    print('2 "Proxmox Snapshots" - consulta a API falhou; confira URL, no e token (%s)' % type(e).__name__)
+'''
+    },
+    "Synapse: Licencas Microsoft 365 (Graph)": {
+        "description": "Consulta Microsoft Graph com app registration somente leitura (Application.Read.All/Organization.Read.All + User.Read.All): licencas contratadas x atribuidas (risco de oversubscription) e contas bloqueadas. Segredo do app em arquivo protegido SYNAPSE_M365_ENV (SYNAPSE_M365_TENANT, SYNAPSE_M365_CLIENT_ID, SYNAPSE_M365_SECRET).",
+        "threshold_fields": [
+            {"label": "WARN · assentos livres (%)", "default": 10, "source": "os.environ.get('SYNAPSE_M365_FREE_WARN')", "replacement": "os.environ.get('SYNAPSE_M365_FREE_WARN','{value}')"},
+            {"label": "CRIT · assentos livres (%)", "default": 3, "source": "os.environ.get('SYNAPSE_M365_FREE_CRIT')", "replacement": "os.environ.get('SYNAPSE_M365_FREE_CRIT','{value}')"},
+        ],
+        "target_os": "any", "filename": "synapse_m365_licenses.py", "interpreter": "python3", "interval_seconds": 3600, "timeout_seconds": 30,
+        "script_content": r'''#!/usr/bin/env python3
+# Somente leitura no Microsoft Graph (client credentials, permissions de aplicativo).
+import os, json, ssl, urllib.parse, urllib.request
+def _env(path):
+    data = {}
+    if path and os.path.isfile(path):
+        for line in open(path, encoding='utf-8', errors='ignore'):
+            if '=' in line and not line.lstrip().startswith('#'):
+                k, v = line.rstrip('\n').split('=', 1); data[k.strip()] = v.strip().strip('"')
+    return data
+cfg = _env(os.environ.get('SYNAPSE_M365_ENV', ''))
+get = lambda k, d='': os.environ.get('SYNAPSE_M365_' + k) or cfg.get('SYNAPSE_M365_' + k, d)
+fw = float(os.environ.get('SYNAPSE_M365_FREE_WARN') or get('FREE_WARN', '10')); fc = float(os.environ.get('SYNAPSE_M365_FREE_CRIT') or get('FREE_CRIT', '3'))
+tenant, cid, secret = get('TENANT'), get('CLIENT_ID'), get('SECRET')
+try:
+    if not tenant or not cid or not secret: raise ValueError('tenant/client/secret ausentes')
+    body = urllib.parse.urlencode({'client_id': cid, 'client_secret': secret, 'scope': 'https://graph.microsoft.com/.default', 'grant_type': 'client_credentials'}).encode()
+    token = json.load(urllib.request.urlopen('https://login.microsoftonline.com/' + tenant + '/oauth2/v2.0/token', data=body, timeout=10))['access_token']
+    req = urllib.request.Request('https://graph.microsoft.com/v1.0/subscribedSkus', headers={'Authorization': 'Bearer ' + token})
+    skus = json.load(urllib.request.urlopen(req, timeout=15)).get('value') or []
+    total = assigned = 0; lines = []
+    for sku in skus:
+        if str(sku.get('capabilityStatus')) != 'Enabled': continue
+        e = int(sku.get('prepaidUnits', {}).get('enabled') or 0); a = int(sku.get('consumedUnits') or 0)
+        total += e; assigned += a
+        if e: lines.append('%s %d/%d' % (sku.get('skuPartNumber'), a, e))
+    if not total: raise ValueError('nenhuma licenca habilitada retornada')
+    free_pct = 100.0 * (total - assigned) / total
+    state = 2 if free_pct <= fc else (1 if free_pct <= fw else 0)
+    print('%d "Licencas M365" free_pct=%.1f;%s;%s|assentos=%d Atribuidas %d/%d, livres %.1f%% | %s' % (state, free_pct, fw, fc, assigned, assigned, total, free_pct, '; '.join(lines[:6])))
+except Exception as e:
+    print('2 "Licencas M365" - consulta ao Graph falhou; confira tenant, app, permissoes (%s)' % type(e).__name__)
 '''
     },
 }

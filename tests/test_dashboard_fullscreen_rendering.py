@@ -63,8 +63,8 @@ def test_ratio_remount_preserves_active_root_until_replacement_renders():
     # global cleanup is allowed only after the replacement has rendered.
     assert DASHBOARD_COMPONENTS.count("if (previousRoot) previousRoot.remove();") == 2
     assert 'parentElement.querySelectorAll(".syn-fullscreen-root").forEach(root => root.remove());' in DASHBOARD_COMPONENTS
-    grid = DASHBOARD_COMPONENTS[:DASHBOARD_COMPONENTS.index("_NAGVIS_CSS =")]
-    map_component = DASHBOARD_COMPONENTS[DASHBOARD_COMPONENTS.index("_NAGVIS_JS ="):]
+    grid = DASHBOARD_COMPONENTS[:DASHBOARD_COMPONENTS.index("_MAP_CSS =")]
+    map_component = DASHBOARD_COMPONENTS[DASHBOARD_COMPONENTS.index("_MAP_JS ="):]
     for source, render_marker in ((grid, "  renderGrid();"), (map_component, "  if (previousRoot) previousRoot.remove();")):
         cleanup = source.index('doc.querySelectorAll(".syn-fullscreen-root").forEach(root => { if (root !== mount) root.remove(); });')
         assert cleanup > source.index(render_marker)
@@ -81,7 +81,7 @@ def test_normal_component_rerun_cannot_globally_remove_another_active_fullscreen
 
 
 def test_grid_ratio_changes_release_previous_shadow_roots_and_observers():
-    grid = DASHBOARD_COMPONENTS[:DASHBOARD_COMPONENTS.index("_NAGVIS_CSS =")]
+    grid = DASHBOARD_COMPONENTS[:DASHBOARD_COMPONENTS.index("_MAP_CSS =")]
     assert "const releaseFullscreenHost = (host) => {" in grid
     assert "host.shadowRoot.querySelectorAll(\".syn-fullscreen-root\")" in grid
     assert "if (candidate !== previousRoot) candidate.remove();" in grid
@@ -256,19 +256,24 @@ def test_fullscreen_ratio_centers_canvas_and_preserves_bottom_clearance():
 
 
 def test_tabs_reorganized_package_c():
-    # Pacote C: abas principais Visão Geral, Dashboards, Dispositivos, Administração, Relatórios.
-    assert 'tab_names = [MON_MAIN_TAB_OVERVIEW, MON_MAIN_TAB_DASHBOARDS]' in MONITORING_UI
+    # Abas principais: Visão Geral, Problemas ativos, Dashboards, Dispositivos,
+    # Administração, Agendas de manutenção e Relatórios.
+    assert 'tab_names = [MON_MAIN_TAB_OVERVIEW, MON_MAIN_TAB_PROBLEMS, MON_MAIN_TAB_DASHBOARDS]' in MONITORING_UI
     assert 'tab_names.append(MON_MAIN_TAB_DEVICES)' in MONITORING_UI
     assert 'tab_names.append(MON_MAIN_TAB_ADMIN)' in MONITORING_UI
+    assert 'tab_names.append(MON_MAIN_TAB_MAINTENANCE)' in MONITORING_UI
     assert 'tab_names.append(MON_MAIN_TAB_REPORTS)' in MONITORING_UI
+    assert MONITORING_UI.index('tab_names.append(MON_MAIN_TAB_ADMIN)') < MONITORING_UI.index('tab_names.append(MON_MAIN_TAB_MAINTENANCE)')
+    assert MONITORING_UI.index('tab_names.append(MON_MAIN_TAB_MAINTENANCE)') < MONITORING_UI.index('tab_names.append(MON_MAIN_TAB_REPORTS)')
+    assert 'render_problems_tab(' in MONITORING_UI and 'render_maintenance_tab(' in MONITORING_UI
     # Downloads do agente ficam na Administração, depois de "Agentes, chaves e SNMP".
     assert MONITORING_UI.index('admin_tab_names.append(MON_ADMIN_TAB_AGENTS)') < MONITORING_UI.index('admin_tab_names.append(MON_ADMIN_TAB_DOWNLOADS)')
     assert 'st.tabs(admin_tab_names, key=MON_ADMIN_TABS_KEY, on_change="rerun"' in MONITORING_UI
     assert 'if _tab_is_open(admin_tabs[MON_ADMIN_TAB_DOWNLOADS]):\n            render_agent_downloads_ui(st)' in MONITORING_UI
     # Subabas Dispositivos também são lazy.
     assert 'st.tabs(device_tab_names, key=MON_DEVICES_TABS_KEY, on_change="rerun"' in MONITORING_UI
-    for name in ("Painel Geral", "Detalhes da Máquina", "Dispositivos SNMP"):
-        assert f'MON_DEVICES_TAB_{ {"Painel Geral":"PANEL","Detalhes da Máquina":"DETAIL","Dispositivos SNMP":"SNMP"}[name] } in device_tabs' in MONITORING_UI
+    for name in ("Painel Geral", "Detalhes da Máquina", "Dispositivos SNMP", "Meus gráficos"):
+        assert f'MON_DEVICES_TAB_{ {"Painel Geral":"PANEL","Detalhes da Máquina":"DETAIL","Dispositivos SNMP":"SNMP","Meus gráficos":"GRAPHS"}[name] } in device_tabs' in MONITORING_UI
 
 
 def test_fullscreen_modes_are_bounded_by_viewport_edges_for_every_supported_ratio():

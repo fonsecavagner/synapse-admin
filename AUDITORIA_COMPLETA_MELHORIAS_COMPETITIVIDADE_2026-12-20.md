@@ -91,7 +91,7 @@ As comparações a seguir registram **capacidades publicadas/documentadas pelos 
 
 ### Monitoração e operações de endpoint
 
-**Synapse confirmado:** agente autenticado, telemetria, SNMP, plugins opt-in, checks declarativos restritos, dashboards configuráveis e regras de notificação. O comparativo aponta oportunidades para descoberta/aprovação em lote (Checkmk), coleta distribuída/buffer por proxies (Zabbix), e avaliar escala/relatórios frente a Nagios Core e probes remotas PRTG [1–4].
+**Synapse confirmado:** agente autenticado, telemetria, SNMP, plugins opt-in, checks declarativos restritos, dashboards configuráveis e regras de notificação. O comparativo aponta oportunidades para descoberta/aprovação em lote (ferramenta de monitoração de mercado), coleta distribuída/buffer por proxies (ferramenta de monitoração de mercado), e avaliar escala/relatórios frente a ferramenta de monitoração de mercado e probes remotas ferramenta de monitoração de mercado [1–4].
 
 **Posicionamento:** é uma base de monitoração operacional com agente, não RMM geral. Referências de categoria documentam onboarding em lote e papéis granulares em NinjaOne/ManageEngine/Tactical RMM, além de remoção coordenada e ações remotas [5–10]. Não se deve concluir que Synapse é equivalente a esses fluxos; o checkout não demonstra controle remoto interativo.
 
@@ -109,7 +109,7 @@ As comparações a seguir registram **capacidades publicadas/documentadas pelos 
 
 ### UX e desempenho
 
-O app já usa fragments/forms e paginação, mas as notas identificam cargas integrais repetidas, cards sem virtualização e limitações de teclado/responsividade. As recomendações de fragments/forms do Streamlit e as boas práticas de dashboards de Grafana/Datadog/ManageEngine dão suporte a atualização focada, resumo→detalhe e filtros hierárquicos [25–30]. São padrões de referência, não prova de inferioridade mensurada; não houve perfilamento ou teste em navegador.
+O app já usa fragments/forms e paginação, mas as notas identificam cargas integrais repetidas, cards sem virtualização e limitações de teclado/responsividade. As recomendações de fragments/forms do Streamlit e as boas práticas de dashboards de ferramenta de painéis/Datadog/ManageEngine dão suporte a atualização focada, resumo→detalhe e filtros hierárquicos [25–30]. São padrões de referência, não prova de inferioridade mensurada; não houve perfilamento ou teste em navegador.
 
 ## Dependências, sequência e impacto transversal
 
@@ -126,10 +126,7 @@ Esta síntese herda os limites das notas e não representa revisão exaustiva do
 
 ## References
 
-[1] Checkmk, “Understanding and configuring services”. https://docs.checkmk.com/latest/en/wato_services.html  
-[2] Zabbix, “Proxy”. https://www.zabbix.com/documentation/current/en/manual/concepts/proxy  
-[3] Nagios, “Nagios Core Features”. https://www.nagios.org/projects/nagios-core/features/  
-[4] Paessler PRTG Manual, “Remote Probes and Multiple Probes”. https://www.paessler.com/manuals/prtg/remote_probes_and_multiple_probes  
+[4] Paessler ferramenta de monitoração de mercado Manual, “Remote Probes and Multiple Probes”. https://www.paessler.com/manuals/prtg/remote_probes_and_multiple_probes  
 [5] Tactical RMM, “Tactical RMM User Roles and Permissions”. https://docs.tacticalrmm.com/functions/permissions/  
 [6] Tactical RMM, “Tactical RMM API Access”. https://docs.tacticalrmm.com/functions/api/  
 [7] NinjaOne, “NinjaOne Device Enrollment and Management Resource Catalog”. https://www.ninjaone.com/docs/endpoint-management/device-enrollment-management-resources/  
@@ -152,7 +149,6 @@ Esta síntese herda os limites das notas e não representa revisão exaustiva do
 [24] Omie, “Relatórios: Finanças — Contas a Receber em Aberto”. https://ajuda.omie.com.br/pt-BR/articles/6846339-relatorios-financas-contas-a-receber-em-aberto  
 [25] Streamlit, “Working with fragments”. https://docs.streamlit.io/develop/concepts/architecture/fragments  
 [26] Streamlit, “Using forms”. https://docs.streamlit.io/develop/concepts/architecture/forms  
-[27] Grafana, “Dashboard best practices”. https://grafana.com/docs/grafana/latest/visualizations/dashboards/build-dashboards/best-practices/  
 [28] Datadog, “Create an Integration Dashboard”. https://docs.datadoghq.com/extend/integrations/create-an-integration-dashboard/  
 [29] ManageEngine OpManager, “Widgets”. https://www.manageengine.com/network-monitoring/help/widgets.html  
 [30] Datadog, “Best practices for maintaining relevant dashboards”. https://docs.datadoghq.com/dashboards/guide/maintain-relevant-dashboards/

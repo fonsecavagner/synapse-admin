@@ -2,7 +2,7 @@
 
 Priorize enumeração local e somente leitura de host, VMs e estado de infraestrutura; use contadores nativos em amostras agregadas. `Measure-VM` não é um check universal: a Microsoft só disponibiliza seus dados quando Resource Metering está habilitado, portanto ativá-lo pelo monitor seria mudança de configuração e deve ficar fora da coleta passiva. [1]
 
-As sugestões abaixo são propostas para o agente Go, não uma descrição de checks que Synapse já implemente. Como fonte de referência operacional, o agente Windows do Checkmk coleta localmente como `LocalSystem`, e seu transporte registrado suporta criptografia TLS; o modo padrão na porta 6556 pode expor dados não criptografados até o registro/TLS, então a implantação deve restringir firewall e habilitar TLS antes de uso em redes não confiáveis. [7]
+As sugestões abaixo são propostas para o agente Go, não uma descrição de checks que Synapse já implemente. Como fonte de referência operacional, o agente Windows do ferramenta de monitoração de mercado coleta localmente como `LocalSystem`, e seu transporte registrado suporta criptografia TLS; o modo padrão na porta 6556 pode expor dados não criptografados até o registro/TLS, então a implantação deve restringir firewall e habilitar TLS antes de uso em redes não confiáveis. [7]
 
 | Check sugerido | Valor | Método e risco | Prioridade |
 |---|---|---|---|
@@ -28,7 +28,6 @@ Não aceitar PowerShell arbitrário do servidor de monitoramento nem abrir WinRM
 [4]: https://learn.microsoft.com/en-us/powershell/module/hyper-v/get-vmnetworkadapter?view=windowsserver2025-ps "Get-VMNetworkAdapter, Hyper-V PowerShell; versão Windows Server 2025, data não indicada"
 [5]: https://learn.microsoft.com/en-us/powershell/module/hyper-v/get-vmsnapshot?view=windowsserver2025-ps "Get-VMSnapshot, Hyper-V PowerShell; versão Windows Server 2025, data não indicada"
 [6]: https://learn.microsoft.com/en-us/windows-server/virtualization/hyper-v/replication-virtual-machines "Replicate a virtual machine with Hyper-V Replica; atualizado em 2026-05-07"
-[7]: https://docs.checkmk.com/latest/en/agent_windows.html "The Windows agent, Checkmk; documentação consultada em 2026-12-20, página datada de 2026-10-21"
 [8]: https://learn.microsoft.com/en-us/windows-server/failover-clustering/failover-cluster-manage-cluster-shared-volumes "Manage Cluster Shared Volumes; atualizado em 2025-07-09"
 
 ## Lacunas

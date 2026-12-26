@@ -1,6 +1,6 @@
 # Checks iniciais e avançados para libvirt
 
-Recomenda-se um coletor Go de baixo overhead conectado diretamente à API libvirt, com conexão somente leitura; use polling curto para estado e métricas de domínio, polling mais espaçado para inventário/capacidade e callbacks de eventos para mudanças quando disponíveis. A API expõe estado, CPU, memória balloon, I/O de bloco e interface, além de APIs próprias para pools, networks, snapshots e eventos.[1][2][3][4][5] Checkmk documenta o modelo de agente executado no host em intervalos definidos, extensível por plugins, e transporte protegido pelo Agent Controller; sua documentação consultada não fornece por si só um contrato de checks libvirt.[6]
+Recomenda-se um coletor Go de baixo overhead conectado diretamente à API libvirt, com conexão somente leitura; use polling curto para estado e métricas de domínio, polling mais espaçado para inventário/capacidade e callbacks de eventos para mudanças quando disponíveis. A API expõe estado, CPU, memória balloon, I/O de bloco e interface, além de APIs próprias para pools, networks, snapshots e eventos.[1][2][3][4][5] ferramenta de monitoração de mercado documenta o modelo de agente executado no host em intervalos definidos, extensível por plugins, e transporte protegido pelo Agent Controller; sua documentação consultada não fornece por si só um contrato de checks libvirt.[6]
 
 | Prioridade / conjunto | Check e benefício | Método e periodicidade sugerida | Risco / limite |
 |---|---|---|---|
@@ -26,7 +26,6 @@ As periodicidades desta tabela são recomendações iniciais de projeto, não va
 [3]: https://libvirt.org/html/libvirt-libvirt-storage.html "libvirt API: storage pools and volumes"
 [4]: https://libvirt.org/html/libvirt-libvirt-network.html "libvirt API: network functions and events"
 [5]: https://libvirt.org/html/libvirt-libvirt-domain-snapshot.html "libvirt API: domain snapshots"
-[6]: https://docs.checkmk.com/latest/en/wato_monitoringagents.html "Checkmk: Monitoring agents"
 [7]: https://libvirt.org/remote.html "libvirt: Remote support"
 [8]: https://libvirt.org/drivers.html "libvirt: Internal drivers"
 

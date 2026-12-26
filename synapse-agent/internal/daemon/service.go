@@ -173,6 +173,7 @@ func RunOnce(ctx context.Context, configPath string, col *collector.Collector, f
 			cfg.AllowLocalSNMP = false
 			pluginReconcileResults := applyRemotePluginPolicy(cfg, policy.Config.RemotePlugins, cfg.ManagedPluginsDir)
 			cfg.ServerRESTAPIChecks = policy.Config.RESTAPIChecks
+			cfg.ServerNativeChecks = policy.Config.NativeChecks
 			if applySCAPolicy(cfg, policy.Config.SCA) && logger != nil {
 				if cfg.SCA != nil {
 					logger.Printf("política SCA aplicada: perfil=%s regras=%d frequência=%s", cfg.SCA.Profile, len(cfg.SCA.Rules), scaInterval(cfg.SCA))

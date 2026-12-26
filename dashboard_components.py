@@ -1,7 +1,7 @@
 # Copyright (C) 2026 Vagner Fonseca / Synapse Admin Project.
 # SPDX-License-Identifier: AGPL-3.0-only; see LICENSE for the full text.
 
-"""Bidirectional Streamlit v2 components for Grafana-style drag/resize dashboards and NagVis-style maps."""
+"""Bidirectional Streamlit v2 components for estilo Grade drag/resize dashboards and Mapa-style maps."""
 from __future__ import annotations
 
 import streamlit as st
@@ -1171,7 +1171,7 @@ export default function(component) {
 }
 """
 
-_NAGVIS_CSS = """
+_MAP_CSS = """
 .nv-wrap { font-family: system-ui, -apple-system, sans-serif; box-sizing:border-box; width:100%; }
 .nv-toolbar { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:10px; flex-wrap:wrap; }
 .nv-btn { cursor:pointer; border-radius:8px; padding:6px 14px; font-weight:600; font-size:13px; border:1px solid transparent; }
@@ -1188,8 +1188,8 @@ _NAGVIS_CSS = """
 .nv-pulse-crit { animation: nvPulse 1.5s infinite; }
 """
 
-_NAGVIS_JS = r"""
-const NAGVIS_INLINE_CSS = `
+_MAP_JS = r"""
+const MAP_INLINE_CSS = `
 .nv-wrap { font-family: system-ui, -apple-system, sans-serif; box-sizing:border-box; width:100%; }
 .nv-toolbar { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:10px; flex-wrap:wrap; }
 .nv-btn { cursor:pointer; border-radius:8px; padding:6px 14px; font-weight:600; font-size:13px; border:1px solid transparent; }
@@ -1256,7 +1256,7 @@ export default function(component) {
 
   const styleEl = document.createElement("style");
   styleEl.className = "syn-dashboard-inline-style";
-  styleEl.textContent = NAGVIS_INLINE_CSS;
+  styleEl.textContent = MAP_INLINE_CSS;
   mount.appendChild(styleEl);
 
   const palette = data.palette || {
@@ -1517,14 +1517,14 @@ export default function(component) {
 """
 
 _GRID_COMPONENT = None
-_NAGVIS_COMPONENT = None
+_MAP_COMPONENT = None
 
 
-def get_grafana_grid_component():
+def get_dashboard_grid_component():
     global _GRID_COMPONENT
     if _GRID_COMPONENT is None:
         _GRID_COMPONENT = st.components.v2.component(
-            "synapse_grafana_grid",
+            "synapse_dashboard_grid",
             html='<div class="syn-mount"></div>',
             css=_GRID_CSS,
             js=_GRID_JS,
@@ -1532,13 +1532,13 @@ def get_grafana_grid_component():
     return _GRID_COMPONENT
 
 
-def get_nagvis_map_component():
-    global _NAGVIS_COMPONENT
-    if _NAGVIS_COMPONENT is None:
-        _NAGVIS_COMPONENT = st.components.v2.component(
-            "synapse_nagvis_map",
+def get_dashboard_map_component():
+    global _MAP_COMPONENT
+    if _MAP_COMPONENT is None:
+        _MAP_COMPONENT = st.components.v2.component(
+            "synapse_dashboard_map",
             html='<div class="nv-mount"></div>',
-            css=_NAGVIS_CSS,
-            js=_NAGVIS_JS,
+            css=_MAP_CSS,
+            js=_MAP_JS,
         )
-    return _NAGVIS_COMPONENT
+    return _MAP_COMPONENT

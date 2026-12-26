@@ -1,7 +1,7 @@
 # Copyright (C) 2026 Vagner Fonseca / Synapse Admin Project.
 # SPDX-License-Identifier: AGPL-3.0-only; see LICENSE for the full text.
 
-"""Interactive Monitoring, Configurable Grafana-style Dashboards, NagVis Maps, SNMP & Asymmetric Agent Keys UI."""
+"""Interactive Monitoring, Configurable estilo Grade Dashboards, Mapa Maps, SNMP & Asymmetric Agent Keys UI."""
 from __future__ import annotations
 
 import html
@@ -20,7 +20,7 @@ import plotly.graph_objects as go
 
 from agent_release import find_agent_release_asset, load_agent_release
 from agent_downloads import available_agent_assets, render_agent_downloads_ui
-from dashboard_components import get_grafana_grid_component, get_nagvis_map_component
+from dashboard_components import get_dashboard_grid_component, get_dashboard_map_component
 from client_dashboard import FULLSCREEN_ASPECT_RATIOS
 from client_dashboard_ui import render_client_dashboard
 from monitoring_filter import (
@@ -46,6 +46,17 @@ from monitoring_helpers import format_uptime as _format_uptime, proc_mem_pct as 
 from client_scope import client_selector_label, client_selector_options
 from monitoring_check_ui import render_rest_api_checks_ui
 from monitoring_discovery_ui import discovery_host_pairs, filter_discovered_entities, filter_unmonitored_entities
+from monitoring_ops_ui import (
+    render_interactive_graph_expander,
+    render_maintenance_tab,
+    render_my_graphs_tab,
+    render_native_checks_catalog_expander,
+    render_parameters_expander,
+    render_problems_tab,
+    render_service_discovery_expander,
+    render_sla_report,
+    render_threshold_rules_expander,
+)
 from sca_ui import render_sca_admin_panel, render_sca_machine_panel, sca_machine_summary
 from server_time import format_server_datetime, parse_timestamp, server_now, server_now_iso
 from monitoring_notifications import (
@@ -123,7 +134,7 @@ from telemetry import (
     normalize_dashboard_layout,
     normalize_monitoring_rules,
     normalize_snmp_monitoring_policy,
-    normalize_nagvis_markers,
+    normalize_map_markers,
     normalize_thresholds,
     limit_breached,
     metric_direction,
@@ -769,7 +780,7 @@ def _dashboard_edit_fingerprint(page: dict[str, Any]) -> str:
         "rotation_enabled": int(page.get("rotation_enabled") or 0),
         "rotation_seconds": int(page.get("rotation_seconds") or 30),
         "layout": normalize_dashboard_layout(page.get("layout_json", "[]")),
-        "markers": normalize_nagvis_markers(page.get("markers_json", "[]")),
+        "markers": normalize_map_markers(page.get("markers_json", "[]")),
         "background_image_mime": str(page.get("background_image_mime") or ""),
         "background_image_b64": str(page.get("background_image_b64") or ""),
     }
@@ -1583,15 +1594,18 @@ def _machines_in_allowed_scope(db_ctx, machine_ids: list[int] | set[int], allowe
 # "Dispositivos" (Painel Geral, Detalhes da Máquina e Dispositivos SNMP) e
 # "Administração" (Agentes, chaves e SNMP + Downloads do agente).
 MON_MAIN_TAB_OVERVIEW = "Visão Geral"
+MON_MAIN_TAB_PROBLEMS = "Problemas ativos"
 MON_MAIN_TAB_DASHBOARDS = "Dashboards"
 MON_MAIN_TAB_DEVICES = "Dispositivos"
 MON_MAIN_TAB_ADMIN = "Administração"
+MON_MAIN_TAB_MAINTENANCE = "Agendas de manutenção"
 MON_MAIN_TAB_REPORTS = "Relatórios"
 MON_DEVICES_TABS_KEY = "mon_devices_tabs"
 MON_DEVICES_TAB_PANEL = "Painel Geral"
 MON_DEVICES_TAB_DETAIL = "Detalhes da Máquina"
 MON_DEVICES_TAB_SNMP = "Dispositivos SNMP"
-MON_DEVICES_TAB_NAMES = (MON_DEVICES_TAB_PANEL, MON_DEVICES_TAB_DETAIL, MON_DEVICES_TAB_SNMP)
+MON_DEVICES_TAB_GRAPHS = "Meus gráficos"
+MON_DEVICES_TAB_NAMES = (MON_DEVICES_TAB_PANEL, MON_DEVICES_TAB_DETAIL, MON_DEVICES_TAB_SNMP, MON_DEVICES_TAB_GRAPHS)
 MON_ADMIN_TABS_KEY = "mon_admin_tabs"
 MON_ADMIN_TAB_AGENTS = "Agentes, chaves e SNMP"
 MON_ADMIN_TAB_DOWNLOADS = "Downloads do agente"
@@ -2665,7 +2679,7 @@ def _build_widget_render_data(
     return {"kind": "lights", "items": []}
 
 
-def _resolve_nagvis_markers_render(
+def _resolve_map_markers_render(
     markers: list[dict[str, Any]],
     client_machines: list[dict[str, Any]],
     client_snmp: list[dict[str, Any]],
@@ -2884,7 +2898,7 @@ def _render_custom_dashboards_tab(
                     if not new_dash_name.strip():
                         st.error("Informe um nome para a página.")
                     else:
-                        dtype = "nagvis" if new_dash_type_label == "Mapa" else "grid"
+                        dtype = "map" if new_dash_type_label == "Mapa" else "grid"
                         first_mid = int(client_machines[0]["machine_id"]) if client_machines else None
                         init_layout = build_default_grid_layout(first_mid) if dtype == "grid" else []
                         with db_ctx() as conn:
@@ -2968,7 +2982,7 @@ def _render_custom_dashboards_tab(
                         )}
                         for w in layout_items
                     ]
-                get_grafana_grid_component()(
+                get_dashboard_grid_component()(
                     data={"editable": False, "palette": palette, "widgets": widgets_payload, "fullscreen": fullscreen_mode, "fullscreen_full": bool(fullscreen_mode and fs_aspect == "Full"), "fullscreen_aspect_ratio": FULLSCREEN_ASPECT_RATIOS.get(fs_aspect, 16 / 9) if fullscreen_mode else 16 / 9},
                     key=f"rot_grid_{active_page['id']}_{idx}_{'fs' if fullscreen_mode else 'norm'}",
                     height="stretch" if fullscreen_mode else "content",
@@ -2981,15 +2995,15 @@ def _render_custom_dashboards_tab(
                 )
                 with open_telemetry_db(db_path) as telemetry_conn:
                     query_cache = {}
-                    markers_res = _resolve_nagvis_markers_render(
-                        normalize_nagvis_markers(active_page["markers_json"]),
+                    markers_res = _resolve_map_markers_render(
+                        normalize_map_markers(active_page["markers_json"]),
                         live_cm,
                         live_cs,
                         db_path,
                         telemetry_conn=telemetry_conn,
                         query_cache=query_cache,
                     )
-                get_nagvis_map_component()(
+                get_dashboard_map_component()(
                     data={"editable": False, "palette": palette, "bg_data_url": bg_url, "markers": markers_res, "map_id": active_page["id"], "fullscreen": fullscreen_mode, "fullscreen_full": bool(fullscreen_mode and fs_aspect == "Full"), "fullscreen_aspect_ratio": FULLSCREEN_ASPECT_RATIOS.get(fs_aspect, 16 / 9) if fullscreen_mode else 16 / 9},
                     key=f"rot_nv_{active_page['id']}_{idx}_{'fs' if fullscreen_mode else 'norm'}",
                     height="stretch" if fullscreen_mode else "content",
@@ -3000,7 +3014,7 @@ def _render_custom_dashboards_tab(
 
     # Seletor de página normal + modo edição
     page_map = {
-        f"{p['page_order'] + 1}. {p['name']} ({'Mapa' if p['dashboard_type'] == 'nagvis' else 'Grade'})": p
+        f"{p['page_order'] + 1}. {p['name']} ({'Mapa' if p['dashboard_type'] == 'map' else 'Grade'})": p
         for p in pages
     }
     p_labels = list(page_map.keys())
@@ -3121,7 +3135,7 @@ def _render_custom_dashboards_tab(
                         "rotation_enabled": bool(fresh_page.get("rotation_enabled")),
                         "rotation_seconds": int(fresh_page.get("rotation_seconds") or 30),
                         "layout": normalize_dashboard_layout(fresh_page.get("layout_json", "[]")),
-                        "markers": normalize_nagvis_markers(fresh_page.get("markers_json", "[]")),
+                        "markers": normalize_map_markers(fresh_page.get("markers_json", "[]")),
                         "background_image_mime": str(fresh_page.get("background_image_mime") or ""),
                         "background_image_b64": str(fresh_page.get("background_image_b64") or ""),
                     }
@@ -3152,7 +3166,7 @@ def _render_custom_dashboards_tab(
                 if save_col.button("Salvar dashboard", key=f"dash_commit_draft_{did}", type="primary", width="stretch"):
                     draft_to_commit = dict(st.session_state.get(draft_key) or draft_payload)
                     layout_to_commit = normalize_dashboard_layout(draft_to_commit.get("layout", []))
-                    markers_to_commit = normalize_nagvis_markers(draft_to_commit.get("markers", []))
+                    markers_to_commit = normalize_map_markers(draft_to_commit.get("markers", []))
                     layout_mids = [int(w["machine_id"]) for w in layout_to_commit if isinstance(w, dict) and w.get("machine_id") not in (None, "", 0)]
                     marker_mids = [int(m["machine_id"]) for m in markers_to_commit if m.get("machine_id") not in (None, "", 0)]
                     if not _machines_in_allowed_scope(db_ctx, layout_mids + marker_mids, allowed_client_ids):
@@ -3231,7 +3245,7 @@ def _render_custom_dashboards_tab(
                     active_page.update({"name": updated_draft["name"], "page_order": updated_draft["page_order"], "rotation_enabled": updated_draft["rotation_enabled"], "rotation_seconds": updated_draft["rotation_seconds"]})
                     st.success("Configurações adicionadas ao rascunho. Use Salvar dashboard para torná-las permanentes.")
                     st.rerun()
-    # Renderização por tipo: Grade Grafana OU Mapa NagVis
+    # Renderização por tipo: Grade Dashboard OU Mapa Mapa
     if active_page["dashboard_type"] == "grid":
         layout_items = normalize_dashboard_layout(active_page["layout_json"])
         if edit_mode:
@@ -3477,9 +3491,9 @@ def _render_custom_dashboards_tab(
                 {**w, "data": _build_widget_render_data(w, client_machines, client_snmp, db_path)}
                 for w in layout_items
             ]
-            grid_result = get_grafana_grid_component()(
+            grid_result = get_dashboard_grid_component()(
                 data={"editable": True, "palette": palette, "widgets": widgets_payload},
-                key=f"grafana_grid_{did}_edit",
+                key=f"dashboard_grid_{did}_edit",
                 on_layout_saved_change=lambda: None,
             )
             if getattr(grid_result, "layout_saved", None) is not None:
@@ -3514,14 +3528,14 @@ def _render_custom_dashboards_tab(
                         )}
                         for w in layout_items
                     ]
-                get_grafana_grid_component()(
+                get_dashboard_grid_component()(
                     data={"editable": False, "palette": palette, "widgets": widgets_payload, "fullscreen": fullscreen_mode, "fullscreen_full": bool(fullscreen_mode and fs_aspect == "Full"), "fullscreen_aspect_ratio": FULLSCREEN_ASPECT_RATIOS.get(fs_aspect, 16 / 9) if fullscreen_mode else 16 / 9},
-                    key=f"grafana_grid_{did}_view",
+                    key=f"dashboard_grid_{did}_view",
                     height="stretch" if fullscreen_mode else "content",
                 )
             _live_grid_view()
     else:
-        markers = normalize_nagvis_markers(active_page["markers_json"])
+        markers = normalize_map_markers(active_page["markers_json"])
         if edit_mode:
             bg_col, mk_col = st.columns([1.2, 2])
             with bg_col:
@@ -3582,10 +3596,10 @@ def _render_custom_dashboards_tab(
         )
         if edit_mode:
             st.caption("Atualização automática pausada durante o modo de edição.")
-            markers_resolved = _resolve_nagvis_markers_render(markers, client_machines, client_snmp, db_path)
-            nv_result = get_nagvis_map_component()(
+            markers_resolved = _resolve_map_markers_render(markers, client_machines, client_snmp, db_path)
+            nv_result = get_dashboard_map_component()(
                 data={"editable": True, "palette": palette, "bg_data_url": bg_url, "markers": markers_resolved, "map_id": active_page["id"]},
-                key=f"nagvis_map_{did}_edit",
+                key=f"map_map_{did}_edit",
                 on_markers_saved_change=lambda: None,
             )
             if getattr(nv_result, "markers_saved", None) is not None:
@@ -3595,7 +3609,7 @@ def _render_custom_dashboards_tab(
                 if not _dashboard_in_allowed_scope(db_ctx, did, allowed_client_ids):
                     st.error("O dashboard não pertence ao escopo de clientes autorizado.")
                     st.stop()
-                saved_markers = normalize_nagvis_markers(nv_result.markers_saved)
+                saved_markers = normalize_map_markers(nv_result.markers_saved)
                 marker_mids = [int(m["machine_id"]) for m in saved_markers if m.get("machine_id") not in (None, "", 0)]
                 if not _machines_in_allowed_scope(db_ctx, marker_mids, allowed_client_ids):
                     st.error("Os marcadores contêm máquinas fora do escopo de clientes autorizado.")
@@ -3613,13 +3627,13 @@ def _render_custom_dashboards_tab(
                     st.caption(f"Última atualização: {format_server_datetime(server_now())} · Intervalo: {dash_refresh_label}")
                 with open_telemetry_db(db_path) as telemetry_conn:
                     query_cache = {}
-                    markers_resolved = _resolve_nagvis_markers_render(
+                    markers_resolved = _resolve_map_markers_render(
                         markers, live_cm, live_cs, db_path,
                         telemetry_conn=telemetry_conn, query_cache=query_cache,
                     )
-                get_nagvis_map_component()(
+                get_dashboard_map_component()(
                     data={"editable": False, "palette": palette, "bg_data_url": bg_url, "markers": markers_resolved, "map_id": active_page["id"], "fullscreen": fullscreen_mode, "fullscreen_full": bool(fullscreen_mode and fs_aspect == "Full"), "fullscreen_aspect_ratio": FULLSCREEN_ASPECT_RATIOS.get(fs_aspect, 16 / 9) if fullscreen_mode else 16 / 9},
-                    key=f"nagvis_map_{did}_view",
+                    key=f"map_map_{did}_view",
                     height="stretch" if fullscreen_mode else "content",
                 )
             _live_map_view()
@@ -4271,7 +4285,7 @@ def render_monitoring_page(
         if global_client_label is None or client_selector_label(c) == global_client_label
     ]
 
-    tab_names = [MON_MAIN_TAB_OVERVIEW, MON_MAIN_TAB_DASHBOARDS]
+    tab_names = [MON_MAIN_TAB_OVERVIEW, MON_MAIN_TAB_PROBLEMS, MON_MAIN_TAB_DASHBOARDS]
     admin_tab_names: list[str] = []
     if not dashboard_viewer:
         tab_names.append(MON_MAIN_TAB_DEVICES)
@@ -4286,6 +4300,8 @@ def render_monitoring_page(
             admin_tab_names.append(MON_ADMIN_TAB_DOWNLOADS)
     if admin_tab_names:
         tab_names.append(MON_MAIN_TAB_ADMIN)
+    if not dashboard_viewer:
+        tab_names.append(MON_MAIN_TAB_MAINTENANCE)
     if show_reports_tab:
         tab_names.append(MON_MAIN_TAB_REPORTS)
     # Sessões da organização anterior guardam rótulos antigos: converter antes de criar as abas.
@@ -4324,6 +4340,15 @@ def render_monitoring_page(
                 bool(can_edit_monitoring or is_admin_user), user, allowed_client_ids,
                 fullscreen_mode=False,
             )
+
+    # ABA "Problemas ativos": tudo que está WARN/CRIT/UNKNOWN, com reconhecimento,
+    # manutenção, dependências, abertura de chamado e ações em lote.
+    if MON_MAIN_TAB_PROBLEMS in main_tabs and _tab_is_open(main_tabs[MON_MAIN_TAB_PROBLEMS]):
+        render_problems_tab(
+            st, db_ctx=db_ctx, db_path=db_path, enriched=enriched, snmp_rows=snmp_rows,
+            scoped_clients=scoped_clients, user=user, can_edit=bool(can_edit_monitoring or is_admin_user),
+            palette=palette, can_ticket=not dashboard_viewer,
+        )
 
     # ABA "Dashboards": DASHBOARDS CONFIGURÁVEIS (GRADE / MAPA / ROTAÇÃO)
     if _tab_is_open(main_tabs[MON_MAIN_TAB_DASHBOARDS]):
@@ -4828,6 +4853,13 @@ def render_monitoring_page(
                     hc4.metric("Pendente", sum(r["Estado"] in ("PENDING", "REVOKED") for r in health_rows))
                     st.dataframe(health_rows, width="stretch", hide_index=True)
 
+                _exp_ops_params = st.expander(
+                    "Parâmetros efetivos, Medidor de uso e previsão de tendência", expanded=False,
+                    key=f"mon_exp_ops_params_{mid}", on_change="rerun")
+                if _exp_ops_params.open:
+                    with _exp_ops_params:
+                        render_parameters_expander(st, db_path=db_path, item=item, palette=palette)
+
                 linked_snmp = [s for s in live_snmp if int(s.get("collector_machine_id") or 0) == mid]
                 if linked_snmp:
                     _exp_15 = st.expander(f"Painéis SNMP coletados por esta máquina ({len(linked_snmp)})", expanded=False, key=f"mon_exp_linked_snmp_{mid}", on_change="rerun")
@@ -4980,6 +5012,17 @@ def render_monitoring_page(
                     fig_net.update_xaxes(title_text="Hora do sistema")
                     fig_net.update_yaxes(title_text=net_unit)
                     st.plotly_chart(fig_net, width="stretch")
+
+                    _exp_ops_graph = st.expander(
+                        "Gráfico interativo · séries combinadas, mínimo/média/máximo, pausa e pontos fixados",
+                        expanded=False, key=f"mon_exp_ops_graph_{mid}", on_change="rerun")
+                    if _exp_ops_graph.open:
+                        with _exp_ops_graph:
+                            render_interactive_graph_expander(
+                                st, db_path=db_path, item=item,
+                                linked_snmp=[s for s in live_snmp if int(s.get("collector_machine_id") or 0) == mid],
+                                hours=hours, palette=palette,
+                            )
 
                 b1, b2 = st.columns(2)
                 with b1:
@@ -5284,6 +5327,14 @@ def render_monitoring_page(
                         )
 
         _live_snmp_panel()
+
+    # SUBABA "Meus gráficos": gráficos combinados salvos por cliente/host.
+    if MON_DEVICES_TAB_GRAPHS in device_tabs and _tab_is_open(device_tabs[MON_DEVICES_TAB_GRAPHS]):
+        render_my_graphs_tab(
+            st, db_path=db_path, db_ctx=db_ctx, scoped_enriched=scoped_enriched, scoped_snmp=scoped_snmp,
+            scoped_clients=scoped_clients, user=user, can_edit=bool(can_edit_monitoring or is_admin_user),
+            get_fernet=get_fernet, palette=palette,
+        )
 
     # ABA "Administração": subabas "Agentes, chaves e SNMP" (configuração, SCA, regras,
     # alertas e segurança) e "Downloads do agente".
@@ -5942,6 +5993,34 @@ def render_monitoring_page(
                                 st.rerun()
 
             if can_edit_monitoring or is_admin_user:
+                _exp_svc_approval = st.expander(
+                    "Descoberta de serviços · aprovação (Monitorados / Não decididos / Desaparecidos / Desabilitados)",
+                    expanded=False, key="mon_exp_service_approval", on_change="rerun")
+                if _exp_svc_approval.open:
+                    with _exp_svc_approval:
+                        render_service_discovery_expander(
+                            st, db_ctx=db_ctx, db_path=db_path, scoped_enriched=scoped_enriched,
+                            scoped_clients=scoped_clients, get_fernet=get_fernet,
+                            can_edit=bool(can_edit_monitoring or is_admin_user), user=user, audit_event=audit_event,
+                        )
+                _exp_native = st.expander(
+                    "Catálogo de checks nativos · backup, certificados, ping e listas de serviços",
+                    expanded=False, key="mon_exp_native_catalog", on_change="rerun")
+                if _exp_native.open:
+                    with _exp_native:
+                        render_native_checks_catalog_expander(
+                            st, db_path=db_path, scoped_enriched=scoped_enriched, user=user,
+                            can_edit=bool(can_edit_monitoring or is_admin_user), audit_event=audit_event,
+                        )
+                _exp_thresholds = st.expander(
+                    "Regras de limiar por cliente, host ou rótulo (padrão < máquina < regra)",
+                    expanded=False, key="mon_exp_threshold_rules", on_change="rerun")
+                if _exp_thresholds.open:
+                    with _exp_thresholds:
+                        render_threshold_rules_expander(
+                            st, db_path=db_path, scoped_clients=scoped_clients, user=user,
+                            can_edit=bool(can_edit_monitoring or is_admin_user),
+                        )
                 _exp_8 = st.expander("Descoberta de itens · aprovação e retenção", expanded=False, key="mon_exp_discovery", on_change="rerun")
                 if _exp_8.open:
                     with _exp_8:
@@ -7701,6 +7780,12 @@ def render_monitoring_page(
                                     st.session_state.pop(MON_REISSUE_RESULT_KEY, None)
                                     st.rerun()
 
+    if MON_MAIN_TAB_MAINTENANCE in main_tabs and _tab_is_open(main_tabs[MON_MAIN_TAB_MAINTENANCE]):
+        render_maintenance_tab(
+            st, db_path=db_path, scoped_clients=scoped_clients, scoped_enriched=scoped_enriched,
+            user=user, can_edit=bool(can_edit_monitoring or is_admin_user), is_admin=bool(is_admin_user),
+        )
+
     if show_reports_tab and MON_MAIN_TAB_REPORTS in main_tabs:
         if _tab_is_open(main_tabs[MON_MAIN_TAB_REPORTS]):
             render_monitoring_reports_ui(
@@ -7717,6 +7802,12 @@ def render_monitoring_page(
                 custom_report_title=custom_report_title,
                 key_prefix="mon_tab_rep",
                 db_ctx=db_ctx,
+            )
+            st.divider()
+            render_sla_report(
+                st, db_ctx=db_ctx, db_path=db_path, scoped_enriched=scoped_enriched,
+                scoped_clients=scoped_clients, palette=palette,
+                report_company_name=report_company_name, report_logo_bytes=report_logo_bytes,
             )
 
     if show_agents_tab and MON_ADMIN_TAB_DOWNLOADS in admin_tabs:

@@ -1,6 +1,6 @@
 # Monitoramento de LXC no Synapse
 
-Para monitorar LXC com baixo custo, priorize um check local restrito no host, que enumere containers com `lxc-ls` e consulte estado, PID, IP e estatísticas com `lxc-info`; complemente com leituras somente de métricas permitidas em cgroups. As fontes oficiais consultadas não documentam um serviço de monitoramento pronto e específico para LXC no Checkmk: seu agente é Linux genérico e admite checks locais definidos pelo operador. Portanto, distinguir “monitoramento de LXC” de métricas genéricas de host/processo/cgroup é essencial. [1] [2] [3]
+Para monitorar LXC com baixo custo, priorize um check local restrito no host, que enumere containers com `lxc-ls` e consulte estado, PID, IP e estatísticas com `lxc-info`; complemente com leituras somente de métricas permitidas em cgroups. As fontes oficiais consultadas não documentam um serviço de monitoramento pronto e específico para LXC no ferramenta de monitoração de mercado: seu agente é Linux genérico e admite checks locais definidos pelo operador. Portanto, distinguir “monitoramento de LXC” de métricas genéricas de host/processo/cgroup é essencial. [1] [2] [3]
 
 ## Prioridade e método recomendado
 
@@ -12,7 +12,7 @@ Para monitorar LXC com baixo custo, priorize um check local restrito no host, qu
 | 4 — filesystem e quota | Espaço/inodes do filesystem do rootfs e eventual cota; alerta de capacidade e erro de leitura. | Monitorar filesystem/mount do host que contém o rootfs e, quando aplicável, quota nativa do backend/filesystem. `lxc-info -S` expõe estatísticas, mas a documentação consultada não o estabelece como medidor universal de uso/quota de filesystem. Confirmar suporte conforme driver de armazenamento e versão. [1] |
 | 5 — eventos e diagnóstico | Transições de estado e correlação de falhas. | `lxc-monitor -n REGEX` acompanha eventos de estado; para coleta contínua, gerenciar como serviço e reconectar após reinício. Usar logs do host/LXC com retenção e filtragem. Não enviar conteúdo integral de logs por padrão. [4] |
 
-O check local do Checkmk pode emitir linhas de estado e métricas (`0` OK, `1` WARN, `2` CRIT, `3` UNKNOWN), descobertas como serviços; isso é mecanismo customizável, não evidência de integração LXC nativa. [5] Outra plataforma pode monitorar host/processos/cgroups sem reconhecer o ciclo de vida do LXC; essa cobertura não equivale a suporte específico.
+O check local do ferramenta de monitoração de mercado pode emitir linhas de estado e métricas (`0` OK, `1` WARN, `2` CRIT, `3` UNKNOWN), descobertas como serviços; isso é mecanismo customizável, não evidência de integração LXC nativa. [5] Outra plataforma pode monitorar host/processos/cgroups sem reconhecer o ciclo de vida do LXC; essa cobertura não equivale a suporte específico.
 
 ## Segurança, versões e lacunas
 
@@ -20,7 +20,7 @@ Executar o coletor no host com privilégio mínimo. Se a instalação de LXC exi
 
 A disponibilidade e nomenclatura de arquivos dependem de kernel, cgroup v1/v2, controladores ativos, versão do LXC, caminho de containers e backend de armazenamento. Testar em cada distribuição; não assumir que nomes `/var/lib/lxc` ou métricas de memória de kernel são universais. O manual `lxc-info` avisa que memória de kernel pode aparecer como zero quando não há limite configurado. [1]
 
-**Gaps:** a documentação oficial do Checkmk consultada descreve extensibilidade Linux/local checks, mas não compara LXC com LXD/Incus nem declara detector LXC nativo. Não foi verificada aqui documentação oficial equivalente de Zabbix, Nagios ou PRTG; a conclusão comparativa entre ferramentas limita-se ao Checkmk. Os manuais upstream consultados para comandos LXC indicam atualização em 2021; confira a versão instalada e seus manuais. Escopo exclui LXD/Incus e o driver LXC do libvirt.
+**Gaps:** a documentação oficial do ferramenta de monitoração de mercado consultada descreve extensibilidade Linux/local checks, mas não compara LXC com LXD/Incus nem declara detector LXC nativo. Não foi verificada aqui documentação oficial equivalente de ferramenta de monitoração de mercado, ferramenta de monitoração de mercado ou ferramenta de monitoração de mercado; a conclusão comparativa entre ferramentas limita-se ao ferramenta de monitoração de mercado. Os manuais upstream consultados para comandos LXC indicam atualização em 2021; confira a versão instalada e seus manuais. Escopo exclui LXD/Incus e o driver LXC do libvirt.
 
 ## Referências
 
@@ -28,7 +28,5 @@ A disponibilidade e nomenclatura de arquivos dependem de kernel, cgroup v1/v2, c
 [2]: https://linuxcontainers.org/lxc/manpages/man1/lxc-ls.1.html "LXC lxc-ls, manual de 2021-06-03"
 [3]: https://linuxcontainers.org/lxc/manpages/man5/lxc.container.conf.5.html "LXC container configuration, cgroups e rede"
 [4]: https://linuxcontainers.org/lxc/manpages/man1/lxc-monitor.1.html "LXC lxc-monitor, manual de 2021-06-03"
-[5]: https://docs.checkmk.com/latest/en/localchecks.html "Checkmk 2.5: local checks"
-[6]: https://docs.checkmk.com/latest/en/agent_linux.html "Checkmk 2.5: monitoring Linux com o agente"
 
-Documentação dinâmica consultada em 2026-12-20. Os manuais upstream de LXC exibem data de atualização 2021-06-03; a documentação Checkmk aponta para a versão latest 2.5 no momento da consulta.
+Documentação dinâmica consultada em 2026-12-20. Os manuais upstream de LXC exibem data de atualização 2021-06-03; a documentação ferramenta de monitoração de mercado aponta para a versão latest 2.5 no momento da consulta.

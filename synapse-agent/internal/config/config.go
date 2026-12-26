@@ -17,7 +17,7 @@ import (
 	agentcrypto "synapse-agent/internal/crypto"
 )
 
-const AgentVersion = "1.6.5"
+const AgentVersion = "1.6.7"
 
 // AllowedIntervals defines the installation-selectable push intervals in seconds:
 // 1m (default), 2m, 3m, 5m.
@@ -77,6 +77,50 @@ type RESTAPICheckSpec struct {
 	Items          []RESTAPIItemSpec `json:"items"`
 }
 
+// NativeChecks are native, bounded read-only checks delivered by the ingest policy.
+type NativeChecks struct {
+	Backup       []BackupCheckSpec      `json:"backup"`
+	Certificates []CertificateCheckSpec `json:"certificates"`
+	Ping         []PingCheckSpec        `json:"ping"`
+	ServiceLists []ServiceListCheckSpec `json:"service_lists"`
+}
+
+type BackupCheckSpec struct {
+	Name      string  `json:"name"`
+	Kind      string  `json:"kind"`
+	Target    string  `json:"target"`
+	Path      string  `json:"path"`
+	WarnHours float64 `json:"warn_hours"`
+	CritHours float64 `json:"crit_hours"`
+	Recursive bool    `json:"recursive,omitempty"`
+}
+
+type CertificateCheckSpec struct {
+	Name       string  `json:"name"`
+	Target     string  `json:"target"`
+	ServerName string  `json:"server_name"`
+	WarnDays   float64 `json:"warn_days"`
+	CritDays   float64 `json:"crit_days"`
+}
+
+type PingCheckSpec struct {
+	Name      string  `json:"name"`
+	Host      string  `json:"host"`
+	Port      int     `json:"port"`
+	Count     int     `json:"count"`
+	TimeoutMS int     `json:"timeout_ms"`
+	WarnLoss  float64 `json:"warn_loss"`
+	CritLoss  float64 `json:"crit_loss"`
+	WarnRTTMS float64 `json:"warn_rtt_ms"`
+	CritRTTMS float64 `json:"crit_rtt_ms"`
+}
+
+type ServiceListCheckSpec struct {
+	Name     string   `json:"name"`
+	OS       string   `json:"os"`
+	Services []string `json:"services"`
+}
+
 // SNMPTarget holds an SNMP v1, v2c or v3 device configuration (both local agent config and server-synced).
 type SNMPTarget struct {
 	TargetMachineID int               `json:"target_machine_id,omitempty"`
@@ -114,26 +158,28 @@ type Config struct {
 	LastSeq             int64  `json:"last_seq"`
 	// LastSuccessAt/LastError/LastErrorAt let "synapse-agent status" explain the
 	// last accepted push or the reason the server keeps rejecting telemetry.
-	LastSuccessAt       string             `json:"last_success_at,omitempty"`
-	LastError           string             `json:"last_error,omitempty"`
-	LastErrorAt         string             `json:"last_error_at,omitempty"`
-	MonitoredServices   []string           `json:"monitored_services,omitempty"`
-	MonitoredProcesses  []string           `json:"monitored_processes,omitempty"`
-	SmartDevices        []string           `json:"smart_devices,omitempty"`
-	SNMPEnabled         bool               `json:"snmp_enabled"`
-	AllowLocalSNMP      bool               `json:"allow_local_snmp,omitempty"`
-	LocalSNMPTargets    []SNMPTarget       `json:"local_snmp_targets,omitempty"`
-	ServerSNMPTargets   []SNMPTarget       `json:"server_snmp_targets,omitempty"`
-	LocalSNMPSealedB64  string             `json:"local_snmp_sealed_b64,omitempty"`
-	ServerSNMPSealedB64 string             `json:"server_snmp_sealed_b64,omitempty"`
-	PluginsDir          string             `json:"plugins_dir,omitempty"`
-	AllowRemotePlugins  bool               `json:"allow_remote_plugins,omitempty"`
-	BlockRemotePlugins  bool               `json:"block_remote_plugins,omitempty"`
-	ManagedPluginsDir   string             `json:"managed_plugins_dir,omitempty"`
-	ServerPlugins       []RemotePluginSpec `json:"server_plugins,omitempty"`
-	DisabledPluginNames []string           `json:"disabled_plugin_names,omitempty"`
-	ServerRESTAPIChecks []RESTAPICheckSpec `json:"-"`
-	ServerRESTSealedB64 string             `json:"server_rest_api_sealed_b64,omitempty"`
+	LastSuccessAt         string             `json:"last_success_at,omitempty"`
+	LastError             string             `json:"last_error,omitempty"`
+	LastErrorAt           string             `json:"last_error_at,omitempty"`
+	MonitoredServices     []string           `json:"monitored_services,omitempty"`
+	MonitoredProcesses    []string           `json:"monitored_processes,omitempty"`
+	SmartDevices          []string           `json:"smart_devices,omitempty"`
+	SNMPEnabled           bool               `json:"snmp_enabled"`
+	AllowLocalSNMP        bool               `json:"allow_local_snmp,omitempty"`
+	LocalSNMPTargets      []SNMPTarget       `json:"local_snmp_targets,omitempty"`
+	ServerSNMPTargets     []SNMPTarget       `json:"server_snmp_targets,omitempty"`
+	LocalSNMPSealedB64    string             `json:"local_snmp_sealed_b64,omitempty"`
+	ServerSNMPSealedB64   string             `json:"server_snmp_sealed_b64,omitempty"`
+	PluginsDir            string             `json:"plugins_dir,omitempty"`
+	AllowRemotePlugins    bool               `json:"allow_remote_plugins,omitempty"`
+	BlockRemotePlugins    bool               `json:"block_remote_plugins,omitempty"`
+	ManagedPluginsDir     string             `json:"managed_plugins_dir,omitempty"`
+	ServerPlugins         []RemotePluginSpec `json:"server_plugins,omitempty"`
+	DisabledPluginNames   []string           `json:"disabled_plugin_names,omitempty"`
+	ServerRESTAPIChecks   []RESTAPICheckSpec `json:"-"`
+	ServerRESTSealedB64   string             `json:"server_rest_api_sealed_b64,omitempty"`
+	ServerNativeChecks    NativeChecks       `json:"-"`
+	ServerNativeSealedB64 string             `json:"server_native_sealed_b64,omitempty"`
 	// Security Configuration Assessment (SCA): política selada em disco, última
 	// execução (enviada na telemetria em "sca") e próximo horário agendado (epoch).
 	SCA           *SCAPolicy     `json:"-"`
@@ -356,6 +402,13 @@ func Load(path string) (*Config, error) {
 				}
 			}
 		}
+		if cfg.ServerNativeSealedB64 != "" {
+			if plain, err := agentcrypto.OpenLocalData(sessKey, cfg.AgentUUID, "server_native_checks", cfg.ServerNativeSealedB64); err == nil {
+				if json.Unmarshal(plain, &cfg.ServerNativeChecks) != nil {
+					cfg.ServerNativeChecks = NativeChecks{}
+				}
+			}
+		}
 	}
 	return &cfg, nil
 }
@@ -425,6 +478,19 @@ func Save(path string, cfg *Config) error {
 		} else {
 			toDisk.ServerRESTSealedB64 = ""
 		}
+		if !nativeChecksEmpty(cfg.ServerNativeChecks) {
+			plain, err := json.Marshal(cfg.ServerNativeChecks)
+			if err != nil {
+				return err
+			}
+			sealed, err := localDataSealer(sessKey, cfg.AgentUUID, "server_native_checks", plain)
+			if err != nil {
+				return fmt.Errorf("falha ao cifrar verificações nativas do servidor: %w", err)
+			}
+			toDisk.ServerNativeSealedB64 = sealed
+		} else {
+			toDisk.ServerNativeSealedB64 = ""
+		}
 		if cfg.SCA != nil && len(cfg.SCA.Rules) > 0 {
 			plain, err := json.Marshal(cfg.SCA)
 			if err != nil {
@@ -440,6 +506,8 @@ func Save(path string, cfg *Config) error {
 		}
 	} else if len(cfg.ServerRESTAPIChecks) > 0 {
 		return errors.New("não é possível persistir credenciais de checks remotos sem a chave de sessão do agente")
+	} else if !nativeChecksEmpty(cfg.ServerNativeChecks) {
+		return errors.New("não é possível persistir verificações nativas sem a chave de sessão do agente")
 	}
 	data, err := json.MarshalIndent(&toDisk, "", "  ")
 	if err != nil {
@@ -475,4 +543,8 @@ func Save(path string, cfg *Config) error {
 		return fmt.Errorf("falha ao mover configuração para %s: %w", path, err)
 	}
 	return nil
+}
+
+func nativeChecksEmpty(n NativeChecks) bool {
+	return len(n.Backup) == 0 && len(n.Certificates) == 0 && len(n.Ping) == 0 && len(n.ServiceLists) == 0
 }

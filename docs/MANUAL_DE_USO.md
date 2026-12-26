@@ -93,7 +93,7 @@ A interação usa três abas coloridas, cada uma com o seu próprio botão:
 
 - **✉ Responder ao cliente** (azul): envia e-mail ao solicitante. O destinatário aparece visível ("Para: Nome email"). A aba fica indisponível com aviso quando o solicitante não tem e-mail válido ou não há conta SMTP configurada em **Envios por e-mail**.
 - **🔒 Nota interna** (âmbar): **Salvar nota (não envia ao cliente)**. A equipe recebe um aviso interno pelo Telegram, quando configurado.
-- **⏱ Atividade** (verde): **Registrar atividade** com tempo, forma de atendimento, causa e resultado. A atividade não altera o status do chamado. Além da edição de chamados, exige `can_log_ticket_activity` para operador.
+- **⏱ Atividade** (verde): **Registrar atividade** com tempo, forma de atendimento, causa e resultado, e **Cancelar** ao lado (limpa os campos sem gravar). Depois de registrar, os campos também ficam limpos; **Concluir edição** libera o bloqueio, limpa o formulário e volta à lista. A atividade não altera o status do chamado. Além da edição de chamados, exige `can_log_ticket_activity` para operador.
 
 **Bloqueio de edição:** ao clicar em **Responder ao cliente** você assume o bloqueio do chamado para a sua sessão, até clicar em **Concluir edição** ou ficar 15 minutos sem atividade. O mesmo usuário que recarregar a página ou reabrir a aba retoma o bloqueio.
 
@@ -119,9 +119,9 @@ A reabertura de chamado resolvido/fechado é **exclusiva de administradores**. O
 
 ## Monitoração
 
-Desde a 1.6.11 a Monitoração tem cinco abas principais: **Visão Geral**, **Dashboards**, **Dispositivos**, **Administração** e **Relatórios**.
+Desde a 1.6.30 a Monitoração tem sete abas principais: **Visão Geral**, **Problemas ativos**, **Dashboards**, **Dispositivos**, **Administração**, **Agendas de manutenção** e **Relatórios**.
 
-- **Dispositivos** reúne três subabas: **Painel Geral** (NOC, semáforos e máquinas monitoradas), **Detalhes da Máquina** e **Dispositivos SNMP**.
+- **Dispositivos** reúne quatro subabas: **Painel Geral** (NOC, semáforos e máquinas monitoradas), **Detalhes da Máquina**, **Dispositivos SNMP** e **Meus gráficos**.
 - **Administração** reúne **Agentes, chaves e SNMP** (configuração dos agentes e alvos SNMP, SCA, regras de notificação, alertas e segurança) e **Downloads do agente**, quando há releases compiladas. Exige permissão de edição ou admin.
 - **Relatórios** aparece quando o usuário tem acesso a relatórios.
 
@@ -156,6 +156,41 @@ Em Mapa, **Imagem de fundo** aceita PNG, JPEG ou WebP até 4 MB. Em **Adicionar 
 **Detalhes da Máquina** usa o cliente do filtro global; logo abaixo do nome, o bloco **Estado atual** mostra o motivo de Atenção/Crítico/Offline com os itens que provocaram o estado, o detalhe e a ação sugerida. Ao escolher o agente, mostra o menu SCA (ver abaixo), o disco crítico e o painel ao vivo com CPU, RAM/swap, disco, rede, TCP, serviços, processos, inventário e eventos. Esconder o cartão reduz a exibição sem apagar histórico ou cadastro. **Dispositivos SNMP** escolhe alvo/coletor e apresenta sistema, interfaces, OIDs/MIBs, eventos e resultados. Equipamentos SNMP não executam plugins locais. Os alvos SNMP aparecem em *Painéis SNMP coletados por esta máquina* (do agente coletor) e na aba **Dispositivos SNMP**, que lista todos os alvos.
 
 ### Agentes, Chaves e SNMP
+
+### Problemas ativos
+
+Uma única tela para tudo o que está **CRIT**, **WARN** ou **UNKNOWN** no cliente do filtro global, com uma linha por item: selo de severidade, host e item, problema com a **ação sugerida**, duração, início, situação e ações. Os filtros **Severidade mínima**, **Situação** (*Não reconhecidos*, *Reconhecidos*, *Em manutenção*, *Todos*) e a busca por host, item, detalhe ou rótulo valem para a tela. A linha **"N aberto(s): X crítico · Y atenção · Z desconhecido · reconhecidos · ocultados"** resume o resultado e, abaixo da tabela, há o **Resumo por cliente** e a lista de **resolvidos** (últimos 7 dias, com **Exibir resolvidos**).
+
+| Ação | O que faz |
+|---|---|
+| **Reconhecer** | Informa quem está tratando o item. As notificações ficam suspensas pelo prazo escolhido (até o item recuperar, 1 h, 4 h, 8 h, 24 h, 7 d ou 30 d) e o comentário vai para a auditoria. **Rever reconhecimento** libera o item. |
+| **Manutenção** | Agenda uma janela para o host de origem do problema começando agora (30 min a 24 h). |
+| **Abrir chamado** | Cria (ou reaproveita) o chamado do host/alvo ligado ao problema, com os mesmos critérios da integração automática. |
+| **Ações em lote** | Marque os itens na coluna esquerda para **Reconhecer selecionados**, **Manutenção 1 h**, **Silenciar 8 h** ou **Limpar seleção**. |
+
+Os problemas são gravados pelo próprio servidor a cada ciclo (tabela `monitoring_problems`): itens que voltam a OK são resolvidos automaticamente, itens ocultados por dependência aparecem com a etiqueta *Ocultado pela dependência de …* e não abrem chamado.
+
+### Agendas de manutenção
+
+Janelas de manutenção **pontuais** ou **recorrentes** (dias da semana e horário) por **cliente**, **host** ou **rótulo (tag)**, com nome, início e fim. Cada janela escolhe **Suprimir notificações**, **Excluir do SLA** e **Continuar coletando dados**. **Agendar manutenção** grava e **Cancelar** limpa o formulário; a lista mostra escopo, janela, estado (*Agendada*, *Em andamento*, *Encerrada*), notificações e SLA, com **Encerrar** e **Excluir**.
+
+Logo abaixo, **Dependências (pai → filhos)** liga um host, cliente ou tag pai a hosts, clientes ou tags filhos. Enquanto o pai estiver em WARN/CRIT, os problemas dos filhos ficam *ocultados pela dependência*: sem notificação e sem abertura de chamado. Ciclos são recusados.
+
+### Parâmetros efetivos, gráfico interativo e Meus gráficos
+
+No detalhe da máquina, o menu **Parâmetros efetivos, Medidor de uso e previsão de tendência** mostra cada item numérico (CPU, RAM, swap, TCP, disco crítico e métricas dos plugins) com valor atual, WARN, CRIT, unidade, estado e uma barra de uso; a **previsão (14 dias)** indica a tendência por dia e quando o item deve atingir o CRIT. O menu **Gráfico interativo** combina várias séries com zoom, pausa da atualização, pontos fixados por clique e a tabela de mínimo/média/máximo. A subaba **Meus gráficos** (Dispositivos) salva gráficos combinados por cliente e janela, com **Editar** e **Remover**.
+
+### SLA e disponibilidade
+
+No fim da aba **Relatórios**, **SLA · disponibilidade por cliente e host** calcula, por período (hoje, 7, 30, 90 dias, mês atual ou personalizado), a disponibilidade de cada host (coletas dos itens; fallback pelas amostras de telemetria), o tempo **fora da meta** (WARN+CRIT), a manutenção excluída, os itens abaixo da meta e o pior item. Cada item só conta a partir da primeira observação. **Gerar PDF do SLA** produz o relatório A4 paisagem, destacando em vermelho os hosts abaixo da meta.
+
+### Catálogo de checks nativos e regras de limiar (Administração)
+
+Em **Agentes, chaves e SNMP**, o menu **Catálogo de checks nativos · backup, certificados, ping e listas de serviços** cadastra, por máquina (até 16 checks), checks executados pelo próprio agente, sem script externo, entregues pela política cifrada: **Backup** (idade do último arquivo), **Certificados** (dias para expirar, com nome SNI opcional), **Ping multi-alvo** (perda e latência) e **Listas de serviços obrigatórios** (por SO). Os resultados aparecem como *Synapse: Backup/Certificado/Ping/Serviços: <nome>*.
+
+**Regras de limiar por cliente, host ou rótulo (padrão < máquina < regra)** elevam ou baixam a severidade de itens percentuais sem mexer no agente. A precedência é cliente < host < rótulo < item.
+
+O menu **Descoberta de serviços · aprovação** separa os itens descobertos em **Monitorados**, **Não decididos** (novos, recém-instalados ou desligados), **Desaparecidos** (monitorados que sumiram da última coleta) e **Desabilitados**, com contadores por máquina; aceitar inclui o item na política, que chega ao agente na próxima telemetria.
 
 ### Itens específicos de cada mudança de estado
 

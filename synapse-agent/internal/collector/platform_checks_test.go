@@ -76,7 +76,7 @@ func TestPlatformReadCommandAllowlistIsClosedAndReadOnly(t *testing.T) {
 		"lxc_containers":    {executable: "lxc-ls", args: []string{"--defined", "-1"}},
 		"lxc_running":       {executable: "lxc-ls", args: []string{"--running", "-1"}},
 		"proxmox_cluster":   {executable: "pvesh", args: []string{"get", "/cluster/status", "--output-format", "json"}},
-		"proxmox_guests":    {executable: "pvesh", args: []string{"get", "/cluster/resources", "--type", "vm", "--output-format", "json"}},
+		"proxmox_guests":    {executable: "pvesh", args: []string{"get", "/cluster/resources", "--output-format", "json"}},
 	}
 	if len(platformReadCommands) != len(want) {
 		t.Fatalf("allowlist contains %d commands, expected exactly %d", len(platformReadCommands), len(want))

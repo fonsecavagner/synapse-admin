@@ -456,3 +456,42 @@ Em **Configurações → Email do sistema** havia duas seções de configuraçã
 - **Sem conta ativa:** se não houver conta SMTP ativa para o usuário, a mensagem indica ativar a conta ou atribuí-la ao usuário ou a “Todos”.
 - **Erros SMTP específicos** (`finance_integrations.smtp_failure_detail`): destinatário recusado (código, sem mostrar o endereço), remetente recusado, mensagem recusada, conexão recusada; textos com quebras de linha removidas e senhas/tokens mascarados.
 - **Resposta ao cliente:** a aba **Responder ao cliente** mostra o motivo quando fica indisponível (IMAP desativado, conta SMTP diferente da conta IMAP dos chamados, conta desativada, sem conta ativa). A auditoria `TICKET_CUSTOMER_REPLY_FAILED` grava `error`.
+
+## Versão 1.6.29 · Aba Atividade limpa após registro e botão Cancelar
+
+- **Registrar atividade:** depois de salvar, o formulário (tipo, data, tempo/cronômetro, descrição, forma de atendimento, causa, resultado e aviso ao cliente) volta ao padrão e o histórico é atualizado. A mensagem de sucesso permanece.
+- **Cancelar:** novo botão ao lado de **Registrar atividade** limpa os campos sem gravar, com o aviso *Formulário limpo. Nada foi registrado.*
+- **Concluir edição:** libera o bloqueio, limpa o formulário, fecha o chamado e volta à lista com o aviso *Edição concluída, bloqueio liberado e formulário limpo.*
+- **Como funciona:** `reset_ticket_activity_form(tid)` incrementa uma geração (`ticket_activity_gen_{tid}`) usada nas chaves dos widgets. Só apagar as chaves não bastava, porque no rerun do fragmento o navegador reenvia o valor antigo dos campos; com chaves novas os widgets nascem vazios sem o erro `cannot be modified after the widget is instantiated`.
+
+## Versão 1.6.30 · Operações de monitoração, SLA e novos modelos (agente 1.6.7)
+
+Esta versão implanta o roadmap de melhorias em checks, plugins e interface da Monitoração.
+
+**Abas da Monitoração (7).** Visão Geral, **Problemas ativos**, Dashboards, Dispositivos (Painel Geral, Detalhes da Máquina, Dispositivos SNMP, **Meus gráficos**), Administração, **Agendas de manutenção** e Relatórios. O filtro global por cliente vale para todas as abas, com "Todos os clientes" apenas por escolha explícita.
+
+**Problemas ativos.** Tabela única de CRIT/WARN/UNKNOWN com severidade, host/item, problema com ação sugerida, duração, início, situação e ações **Reconhecer** (com prazo até a recuperação, 1 h a 30 d), **Manutenção**, **Abrir chamado** e ações em lote (reconhecer, manutenção 1 h, silenciar 8 h). Filtros por severidade, situação e busca; resumo por cliente e lista de resolvidos. Os problemas são persistidos em `monitoring_problems` a cada ciclo de ingestão (agente e SNMP) e resolvidos automaticamente quando o item volta a OK.
+
+**Agendas de manutenção e dependências.** Janelas pontuais ou recorrentes por cliente, host ou rótulo, com opções *suprimir notificações*, *excluir do SLA* e *continuar coletando*. Dependências pai→filhos ocultam problemas dos filhos enquanto o pai estiver em WARN/CRIT (sem notificação nem chamado); ciclos são recusados.
+
+**Supressão unificada.** Reconhecimento, manutenção, dependência e silêncio são avaliados antes do envio em `monitoring_notifications.py`; as regras de agrupamento por quantidade/tempo permanecem inalteradas.
+
+**Parâmetros efetivos e Medidor de uso.** No detalhe da máquina: valor, WARN, CRIT, unidade, estado e barra de uso por item numérico (CPU, RAM, swap, TCP, disco crítico e plugins), com previsão linear de 14 dias e data estimada para atingir o CRIT. **Gráfico interativo** com múltiplas séries, zoom, pausa, pontos fixados e estatísticas; **Meus gráficos** salva combinações por cliente.
+
+**SLA.** Em Relatórios: disponibilidade por host (coletas dos itens com fallback nas amostras de telemetria), tempo **fora da meta** (WARN+CRIT), **manutenção excluída**, itens abaixo da meta e pior item; contagem a partir da primeira observação; exportação PDF A4 paisagem.
+
+**Regras de limiar.** Ajuste de severidade por cliente, host ou rótulo, com precedência cliente < host < rótulo < item.
+
+**Descoberta de serviços.** Itens classificados em monitorados, não decididos (novos, recém-instalados, desligados), desaparecidos e desabilitados; aprovação inclui o item na política.
+
+**Checks nativos (agente 1.6.7).** Backup (idade do último arquivo), Certificados (dias para expirar, SNI), Ping multi-alvo (perda/latência) e Listas de serviços obrigatórios por SO, até 16 por máquina, entregues na política cifrada `server_native_sealed_b64` e sem scripts externos.
+
+**Agente.** Melhorias em Docker, Proxmox, Hyper-V, Libvirt e firewall (nftables e iptables); detecção de antivírus ampliada; `known_services.go` revisado.
+
+**Novos modelos de plugin (38 no total).** FortiGate REST (CPU/memória/sessões), pfSense/OPNsense REST (drops das filas), UniFi (APs offline, logout ao final), DNS autoritativo (SOA/NS/AA/serial estagnado), Exchange Fila (PowerShell), Hyper-V Checkpoints (PowerShell), Proxmox Snapshots (API token) e Licenças M365 (Graph). Credenciais ficam em arquivo protegido referenciado por `SYNAPSE_*_ENV` no próprio host.
+
+**Interface.** Legendas dos gráficos abaixo da área, métricas de descoberta com explicação, textos em português nos campos de seleção, colunas de Problemas dimensionadas, popovers com o tema do sistema, SLA "Fora da meta (WARN+CRIT)" e "Manutenção excluída".
+
+**Migração.** `dashboard_type` passa do valor legado para `'map'` automaticamente (`_ensure_dashboard_type_values`, chamada em `_ensure_telemetry_columns`). Agentes antigos continuam aceitos; sem política de checks nativos o comportamento não muda.
+
+**Sem referências a outros produtos.** Código, rótulos e documentação do sistema não citam ferramentas de monitoração de terceiros.
