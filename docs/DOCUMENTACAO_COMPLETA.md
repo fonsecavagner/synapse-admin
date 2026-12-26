@@ -464,6 +464,25 @@ Em **Configurações → Email do sistema** havia duas seções de configuraçã
 - **Concluir edição:** libera o bloqueio, limpa o formulário, fecha o chamado e volta à lista com o aviso *Edição concluída, bloqueio liberado e formulário limpo.*
 - **Como funciona:** `reset_ticket_activity_form(tid)` incrementa uma geração (`ticket_activity_gen_{tid}`) usada nas chaves dos widgets. Só apagar as chaves não bastava, porque no rerun do fragmento o navegador reenvia o valor antigo dos campos; com chaves novas os widgets nascem vazios sem o erro `cannot be modified after the widget is instantiated`.
 
+## Versão 1.6.34 · Janelas de manutenção recorrentes (diária, semanal e mensal)
+
+**Formulário "Nova janela de manutenção".** Antes, os campos da janela ficavam dentro de um formulário bloqueado (`st.form`): a tela só redesenhava ao clicar no botão, então trocar **Escopo** (Host ou Rótulo) ou **Tipo** (Recorrente) não abria os campos dependentes. Agora o formulário é dinâmico e cada escolha mostra imediatamente:
+
+- **Escopo · Cliente**: escolhe o cliente e a janela vale para todos os hosts dele.
+- **Escopo · Host**: escolhe o cliente e, em seguida, o host com agente ou SNMP (o rótulo mostra o nome do host e o cliente).
+- **Escopo · Rótulo (tag)**: lista os rótulos já cadastrados nos agentes do filtro atual (ou "Outro rótulo (digitar)") e vale para todos os hosts, de qualquer cliente do filtro, que tiverem aquele rótulo.
+- **Tipo · Pontual**: data e hora de início e de fim.
+- **Tipo · Recorrente**: escolha da recorrência
+  - **Diária**: todos os dias, no intervalo de horas informado;
+  - **Semanal**: dias da semana (ex.: sábado e domingo);
+  - **Mensal**: dias do mês (1 a 31) e/ou o último dia do mês.
+
+Os botões **Agendar manutenção** (azul, principal) e **Cancelar** ficam lado a lado; cancelar limpa todos os campos. A lista **Janelas cadastradas** mostra o texto da recorrência (ex.: *Semanal: Sáb, Dom · 02:00–04:00*), o estado (Agendada, Em andamento ou Encerrada), se suprime notificações e se conta no SLA, com os botões **Encerrar agora** e **Excluir**.
+
+**Como o servidor respeita a janela.** A avaliação usa o horário local do servidor e cobre a virada da meia-noite: uma janela 22:00–02:00 de sábado também vale nas primeiras horas de domingo. Dias que não existem no mês (ex.: 31 em fevereiro) são ignorados naquele mês; o *último dia do mês* acompanha meses de 28 a 31 dias. Com **Suprimir notificações** marcado, o alerta de WARN/CRIT/OFFLINE do item dentro da janela é registrado e visível nas telas, mas não é enviado aos canais (Telegram, e-mail etc.) nem abre chamado automático pela regra de integração (o chamado só abre a partir de uma notificação elegível); chamados já abertos continuam sendo fechados quando o item volta a OK. Com **Excluir do SLA** marcado, as ocorrências recorrentes dentro do período do relatório são subtraídas do tempo fora da meta. A opção **Continuar coletando dados** mantém a coleta e os gráficos normalmente.
+
+**Testes.** `tests/test_maintenance_windows.py` cobre diária, semanal, mensal com último dia, virada da meia-noite, validação, migração das colunas `recurrence` e `month_days`, ocorrências para SLA, supressão de notificação e rótulos de exibição. `tests/test_widget_key_uniqueness.py` varre todo o código e falha se houver chave de widget duplicada (o erro `StreamlitDuplicateElementKey` que aparecia em "Encerrar agora" × "Fim · data").
+
 ## Versão 1.6.33 · Revisão técnica: regras aplicadas na ingestão, desempenho, código limpo e dependências
 
 Esta versão aplica o plano do relatório de revisão técnica (`Revisao-Tecnica-1.6.32.pdf`). Não há mudança de tela; o foco é comportamento das regras, banco, segurança e manutenção.
@@ -532,7 +551,7 @@ Esta versão implanta o roadmap de melhorias em checks, plugins e interface da M
 
 **Problemas ativos.** Tabela única de CRIT/WARN/UNKNOWN com severidade, host/item, problema com ação sugerida, duração, início, situação e ações **Reconhecer** (com prazo até a recuperação, 1 h a 30 d), **Manutenção**, **Abrir chamado** e ações em lote (reconhecer, manutenção 1 h, silenciar 8 h). Filtros por severidade, situação e busca; resumo por cliente e lista de resolvidos. Os problemas são persistidos em `monitoring_problems` a cada ciclo de ingestão (agente e SNMP) e resolvidos automaticamente quando o item volta a OK.
 
-**Agendas de manutenção e dependências.** Janelas pontuais ou recorrentes por cliente, host ou rótulo, com opções *suprimir notificações*, *excluir do SLA* e *continuar coletando*. Dependências pai→filhos ocultam problemas dos filhos enquanto o pai estiver em WARN/CRIT (sem notificação nem chamado); ciclos são recusados.
+**Agendas de manutenção e dependências.** Janelas pontuais ou recorrentes (diária, semanal com dias da semana, mensal com dias do mês ou último dia) por cliente, host ou rótulo, com opções *suprimir notificações*, *excluir do SLA* e *continuar coletando*. Dependências pai→filhos ocultam problemas dos filhos enquanto o pai estiver em WARN/CRIT (sem notificação nem chamado); ciclos são recusados.
 
 **Supressão unificada.** Reconhecimento, manutenção, dependência e silêncio são avaliados antes do envio em `monitoring_notifications.py`; as regras de agrupamento por quantidade/tempo permanecem inalteradas.
 

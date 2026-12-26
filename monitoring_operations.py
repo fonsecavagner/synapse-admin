@@ -163,6 +163,8 @@ _SCHEMA = (
         status TEXT NOT NULL DEFAULT 'active', created_by TEXT NOT NULL DEFAULT '',
         created_at TEXT NOT NULL, ended_at TEXT NOT NULL DEFAULT '')""",
     "CREATE INDEX IF NOT EXISTS idx_monitoring_maintenance_active ON monitoring_maintenance(status)",
+    "ALTER TABLE monitoring_maintenance ADD COLUMN IF NOT EXISTS recurrence TEXT NOT NULL DEFAULT 'weekly'",
+    "ALTER TABLE monitoring_maintenance ADD COLUMN IF NOT EXISTS month_days TEXT NOT NULL DEFAULT ''",
     """CREATE TABLE IF NOT EXISTS monitoring_dependencies (
         id BIGSERIAL PRIMARY KEY, name TEXT NOT NULL,
         parent_kind TEXT NOT NULL DEFAULT 'machine', parent_value INTEGER NOT NULL,
@@ -584,24 +586,98 @@ def find_ack(acks: list[dict[str, Any]], problem: dict[str, Any], now: datetime 
     return None
 
 
+RECURRENCE_KINDS = ("daily", "weekly", "monthly")
+LAST_MONTH_DAY = "last"
+
+
+def maintenance_recurrence(maint: dict[str, Any]) -> str:
+    """Tipo de recorrência: ``daily``, ``weekly`` (padrão legado) ou ``monthly``."""
+    value = str(maint.get("recurrence") or "weekly").strip().lower()
+    return value if value in RECURRENCE_KINDS else "weekly"
+
+
+def parse_month_days(raw: Any) -> tuple[set[int], bool]:
+    """Dias do mês aceitos (1–31 e ``last`` para o último dia)."""
+    days: set[int] = set()
+    last = False
+    for part in str(raw or "").split(","):
+        token = part.strip().lower()
+        if not token:
+            continue
+        if token == LAST_MONTH_DAY:
+            last = True
+            continue
+        if token.isdigit() and 1 <= int(token) <= 31:
+            days.add(int(token))
+    return days, last
+
+
+def _is_last_day_of_month(day: datetime) -> bool:
+    return (day + timedelta(days=1)).month != day.month
+
+
+def _maintenance_day_matches(maint: dict[str, Any], day: datetime) -> bool:
+    recurrence = maintenance_recurrence(maint)
+    if recurrence == "daily":
+        return True
+    if recurrence == "monthly":
+        days, last = parse_month_days(maint.get("month_days"))
+        return day.day in days or (last and _is_last_day_of_month(day))
+    weekdays = {str(w) for w in str(maint.get("weekdays") or "1,2,3,4,5,6,7").split(",") if w.strip()}
+    return str(day.isoweekday()) in weekdays
+
+
+def _maintenance_minutes(maint: dict[str, Any]) -> tuple[int, int]:
+    start, end = str(maint.get("day_start") or "02:00"), str(maint.get("day_end") or "03:00")
+    return int(start[:2]) * 60 + int(start[3:5]), int(end[:2]) * 60 + int(end[3:5])
+
+
 def maintenance_active(maint: dict[str, Any], local_now: datetime) -> bool:
+    """Janela em andamento agora. Recorrentes usam o horário local do servidor;
+    pontuais comparam o instante em UTC. Janela que cruza a meia-noite (ex.: 22:00–02:00)
+    continua valendo no dia seguinte quando o dia anterior foi selecionado."""
     if str(maint.get("status") or "active") != "active":
         return False
     if maint.get("kind") == "recurring":
-        weekdays = {str(w) for w in str(maint.get("weekdays") or "1,2,3,4,5,6,7").split(",") if w.strip()}
-        if str(local_now.isoweekday()) not in weekdays:
-            return False
-        start, end = str(maint.get("day_start") or "02:00"), str(maint.get("day_end") or "03:00")
+        s, e = _maintenance_minutes(maint)
         minute = local_now.hour * 60 + local_now.minute
-        s = int(start[:2]) * 60 + int(start[3:5])
-        e = int(end[:2]) * 60 + int(end[3:5])
-        return s <= minute < e if s < e else (minute >= s or minute < e)
+        if s < e:
+            return s <= minute < e and _maintenance_day_matches(maint, local_now)
+        if s <= minute:
+            return _maintenance_day_matches(maint, local_now)
+        return minute < e and _maintenance_day_matches(maint, local_now - timedelta(days=1))
     start = parse_stamp(maint.get("starts_at"))
     end = parse_stamp(maint.get("ends_at"))
     if not start or not end:
         return False
     utc_now = local_now.astimezone(UTC) if local_now.tzinfo else local_now
     return start <= utc_now < end
+
+
+def maintenance_occurrences(maint: dict[str, Any], start: datetime, end: datetime) -> list[tuple[datetime, datetime]]:
+    """Intervalos da janela entre ``start`` e ``end`` (datas locais), usados pelo SLA."""
+    if not (int(maint.get("exclude_sla") or 0) == 1) or end <= start:
+        return []
+    out: list[tuple[datetime, datetime]] = []
+    if maint.get("kind") != "recurring":
+        s, e = parse_stamp(maint.get("starts_at")), parse_stamp(maint.get("ends_at"))
+        if not s or not e:
+            return []
+        out.append((max(s.astimezone(start.tzinfo), start), min(e.astimezone(start.tzinfo), end)))
+        return [(a, b) for a, b in out if b > a]
+    tz = start.tzinfo
+    local_start, local_end = start.astimezone(), end.astimezone()
+    smin, emin = _maintenance_minutes(maint)
+    cursor = (local_start - timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    while cursor <= local_end:
+        if _maintenance_day_matches(maint, cursor):
+            s = cursor + timedelta(minutes=smin)
+            e = cursor + timedelta(minutes=emin) + (timedelta(days=1) if emin <= smin else timedelta())
+            a, b = max(s, local_start), min(e, local_end)
+            if b > a:
+                out.append((a.astimezone(tz), b.astimezone(tz)))
+        cursor += timedelta(days=1)
+    return out
 
 
 def maintenance_applies_to(maint: dict[str, Any], *, client_id: int, machine_id: int, tags: Iterable[str] = (), snmp_target_name: str = "") -> bool:
@@ -722,16 +798,29 @@ def normalize_maintenance(raw: dict[str, Any]) -> dict[str, Any]:
             raise ValueError("Manutenção pontual limitada a 90 dias.")
         item.update(starts_at=utc_stamp(start), ends_at=utc_stamp(end))
     else:
-        weekdays = sorted({str(_as_int(w, 0, 0, 7)) for w in str(raw.get("weekdays") or "1,2,3,4,5,6,7").split(",")} - {"0"})
-        if not weekdays:
-            raise ValueError("Escolha pelo menos um dia da semana.")
+        recurrence = str(raw.get("recurrence") or "weekly").strip().lower()
+        if recurrence not in RECURRENCE_KINDS:
+            raise ValueError("Recorrência inválida (diária, semanal ou mensal).")
+        weekdays: list[str] = []
+        month_days = ""
+        if recurrence == "weekly":
+            weekdays = sorted({str(_as_int(w, 0, 0, 7)) for w in str(raw.get("weekdays") or "1,2,3,4,5,6,7").split(",")} - {"0"})
+            if not weekdays:
+                raise ValueError("Escolha pelo menos um dia da semana.")
+        elif recurrence == "monthly":
+            days, last = parse_month_days(raw.get("month_days"))
+            if not days and not last:
+                raise ValueError("Escolha pelo menos um dia do mês (1 a 31 ou o último dia).")
+            month_days = ",".join([str(d) for d in sorted(days)] + ([LAST_MONTH_DAY] if last else []))
+        else:
+            weekdays = ["1", "2", "3", "4", "5", "6", "7"]
         start, end = str(raw.get("day_start") or ""), str(raw.get("day_end") or "")
         if not _TIME_RE.match(start) or not _TIME_RE.match(end):
             raise ValueError("Horários devem estar no formato HH:MM.")
         if start == end:
             raise ValueError("O horário final precisa ser diferente do inicial.")
-        item.update(weekdays=",".join(weekdays), day_start=start, day_end=end,
-                    starts_at=utc_stamp(), ends_at="")
+        item.update(weekdays=",".join(weekdays), day_start=start, day_end=end, recurrence=recurrence,
+                    month_days=month_days, starts_at=utc_stamp(), ends_at="")
     return item
 
 
@@ -740,7 +829,8 @@ def save_maintenance(tconn: Any, raw: dict[str, Any], *, created_by: str, maint_
     item = normalize_maintenance(raw)
     now = utc_stamp()
     for key, default in (("starts_at", ""), ("ends_at", ""), ("weekdays", "1,2,3,4,5,6,7"),
-                         ("day_start", "02:00"), ("day_end", "03:00")):
+                         ("day_start", "02:00"), ("day_end", "03:00"), ("recurrence", "weekly"),
+                         ("month_days", "")):
         item.setdefault(key, default)
     if maint_id:
         sets = ", ".join(f"{k}=%s" for k in item)
@@ -1459,7 +1549,7 @@ def notification_suppression_reason(
         # 2. Manutenção programada
         if _table_exists(tconn, "monitoring_maintenance"):
             maint = [dict(r) for r in tconn.execute("SELECT * FROM monitoring_maintenance WHERE status='active'").fetchall()]
-            local_now = datetime.now().replace(tzinfo=UTC)
+            local_now = datetime.now().astimezone()
             mute = [m for m in maint if int(m.get("suppress_notifications") or 0) == 1]
             if find_maintenance(mute, {"client_id": client_id, "machine_id": machine_id, "tags": tags}, local_now):
                 return "maintenance"

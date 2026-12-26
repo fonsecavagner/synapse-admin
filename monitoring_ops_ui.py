@@ -559,14 +559,39 @@ def _maintenance_scope_label(maint: dict[str, Any], host_names: dict[int, str], 
 
 def _maintenance_window_label(maint: dict[str, Any]) -> str:
     if maint.get("kind") == "recurring":
+        recurrence = ops.maintenance_recurrence(maint)
+        hours = f"{maint.get('day_start')}–{maint.get('day_end')}"
+        if recurrence == "daily":
+            return f"Diária: todos os dias · {hours}"
+        if recurrence == "monthly":
+            days, last = ops.parse_month_days(maint.get("month_days"))
+            labels = [f"dia {d}" for d in sorted(days)] + (["último dia"] if last else [])
+            return f"Mensal: {', '.join(labels) or '—'} · {hours}"
         days = ", ".join(WEEKDAY_LABELS.get(d, d) for d in str(maint.get("weekdays") or "").split(",") if d)
-        return f"Semanal: {days} · {maint.get('day_start')}–{maint.get('day_end')}"
+        return f"Semanal: {days} · {hours}"
     return f"{_fmt_dt(maint.get('starts_at'))} → {_fmt_dt(maint.get('ends_at'))}"
+
+
+RECURRENCE_OPTIONS = {"Diária (todos os dias)": "daily", "Semanal (dias da semana)": "weekly",
+                      "Mensal (dias do mês)": "monthly"}
+
+
+def _known_host_tags(db_ctx: Any, host_ids: list[int]) -> list[str]:
+    """Rótulos cadastrados nos hosts do filtro atual (para escolher na janela)."""
+    if db_ctx is None or not host_ids:
+        return []
+    try:
+        with db_ctx() as conn:
+            rows = conn.execute("SELECT DISTINCT tag FROM monitoring_host_tags WHERE machine_id = ANY(%s) ORDER BY tag",
+                                (sorted({int(h) for h in host_ids}),)).fetchall()
+        return [str(r["tag"]) for r in rows if str(r["tag"] or "").strip()]
+    except Exception:
+        return []
 
 
 def render_maintenance_tab(
     st: Any, *, db_path: str, scoped_clients: list[dict[str, Any]], scoped_enriched: list[dict[str, Any]],
-    user: dict[str, Any], can_edit: bool, is_admin: bool,
+    user: dict[str, Any], can_edit: bool, is_admin: bool, db_ctx: Any = None,
 ) -> None:
     from telemetry import open_telemetry_db
 
@@ -613,56 +638,94 @@ def render_maintenance_tab(
 
         if can_edit:
             _maint_form_keys = ("mon_maint_name", "mon_maint_scope", "mon_maint_client", "mon_maint_host",
-                                "mon_maint_tag", "mon_maint_kind", "mon_maint_start", "mon_maint_end",
-                                "mon_maint_days", "mon_maint_ds", "mon_maint_de", "mon_maint_suppress",
+                                "mon_maint_tag", "mon_maint_tag_choice", "mon_maint_kind", "mon_maint_recurrence",
+                                "mon_maint_start", "mon_maint_end_date", "mon_maint_days", "mon_maint_month_days",
+                                "mon_maint_last_day", "mon_maint_ds", "mon_maint_de", "mon_maint_suppress",
                                 "mon_maint_sla", "mon_maint_collect")
             if st.session_state.pop("mon_maint_cancelled", False):
                 for k in _maint_form_keys:
                     st.session_state.pop(k, None)
             with st.expander("Nova janela de manutenção", expanded=not active_rows, key="mon_exp_maint_new", on_change="rerun") as _exp_m:
+                # Sem st.form: cada escolha (escopo, tipo, recorrência) redesenha os campos dependentes.
                 if _exp_m.open:
-                    with st.form("mon_maint_form", clear_on_submit=False, border=False):
-                        n1, n2, n3 = st.columns([2, 1.2, 1.4], vertical_alignment="bottom")
-                        m_name = n1.text_input("Nome da janela", key="mon_maint_name", max_chars=120,
-                                               placeholder="Ex.: Atualização do firewall · sábado")
-                        scope = n2.selectbox("Escopo", ["Cliente", "Host", "Rótulo (tag)"], key="mon_maint_scope")
-                        kind = n3.selectbox("Tipo", ["Pontual", "Recorrente"], key="mon_maint_kind")
-                        scope_client: dict[str, Any] | None = None
-                        if scope in ("Cliente", "Host") and client_names:
-                            s_client = st.selectbox("Cliente", list(client_names.values()), key="mon_maint_client")
-                            scope_client = next((c for c in scoped_clients if client_selector_label(c) == s_client), None)
-                        machine_id = 0
-                        tag = ""
-                        if scope == "Host":
-                            hosts = {k: v for k, v in host_names.items() if scope_client is None or
-                                     any(int(m.get("machine_id") or 0) == k and int(m.get("client_id") or 0) == int(scope_client.get("id") or 0) for m in scoped_enriched)}
-                            if hosts:
-                                h_label = st.selectbox("Host", [hosts[k] for k in hosts], key="mon_maint_host")
-                                machine_id = next(k for k, v in hosts.items() if v == h_label)
-                            else:
-                                st.warning("Nenhum host com agente no cliente escolhido.")
-                        if scope == "Rótulo (tag)":
-                            tag = st.text_input("Rótulo (ex.: os:windows, site:matriz)", key="mon_maint_tag", max_chars=100)
-                        if kind == "Pontual":
-                            d1, d2, d3, d4 = st.columns(4, vertical_alignment="bottom")
-                            today = server_now().date()
-                            start_date = d1.date_input("Início · data", value=today, key="mon_maint_start")
-                            start_time = d2.time_input("Início · hora", value=datetime(today.year, today.month, today.day, 22, 0).time(), key="mon_maint_ds")
-                            end_date = d3.date_input("Fim · data", value=today, key="mon_maint_end")
-                            end_time = d4.time_input("Fim · hora", value=datetime(today.year, today.month, today.day, 23, 0).time(), key="mon_maint_de")
+                    n1, n2, n3 = st.columns([2, 1.2, 1.4], vertical_alignment="bottom")
+                    m_name = n1.text_input("Nome da janela", key="mon_maint_name", max_chars=120,
+                                           placeholder="Ex.: Atualização do firewall · sábado")
+                    scope = n2.selectbox("Escopo", ["Cliente", "Host", "Rótulo (tag)"], key="mon_maint_scope")
+                    kind = n3.selectbox("Tipo", ["Pontual", "Recorrente"], key="mon_maint_kind")
+                    scope_client: dict[str, Any] | None = None
+                    if scope in ("Cliente", "Host") and client_names:
+                        s_client = st.selectbox("Cliente", list(client_names.values()), key="mon_maint_client")
+                        scope_client = next((c for c in scoped_clients if client_selector_label(c) == s_client), None)
+                    elif scope == "Rótulo (tag)":
+                        st.caption("O rótulo vale para os hosts (agente ou SNMP) de todos os clientes do filtro atual que tiverem esse rótulo.")
+                    machine_id = 0
+                    tag = ""
+                    if scope == "Host":
+                        client_id_scope = int(scope_client.get("id") or 0) if scope_client else 0
+                        hosts = {k: v for k, v in host_names.items() if not client_id_scope or
+                                 any(int(m.get("machine_id") or 0) == k and int(m.get("client_id") or 0) == client_id_scope
+                                     for m in scoped_enriched)}
+                        if hosts:
+                            h_ids = sorted(hosts)
+                            host_client = {int(m.get("machine_id") or 0): int(m.get("client_id") or 0) for m in scoped_enriched}
+                            host_labels = {hid: f"{hosts[hid]} · cliente {client_names.get(host_client.get(hid, 0), '—')}"
+                                           for hid in h_ids}
+                            h_pick = st.selectbox("Host", h_ids, key="mon_maint_host", format_func=host_labels.get)
+                            try:
+                                machine_id = int(h_pick)
+                            except (TypeError, ValueError):
+                                machine_id = h_ids[0]
                         else:
-                            days = st.multiselect("Dias da semana", list(WEEKDAY_LABELS), format_func=lambda d: WEEKDAY_LABELS[d], placeholder="Segunda a sexta",
-                                                  default=["6"], key="mon_maint_days")
-                            t1, t2 = st.columns(2, vertical_alignment="bottom")
-                            day_start = t1.time_input("Hora inicial (local)", value=datetime(2000, 1, 1, 2, 0).time(), key="mon_maint_ds2")
-                            day_end = t2.time_input("Hora final (local)", value=datetime(2000, 1, 1, 3, 0).time(), key="mon_maint_de2")
-                        o1, o2, o3 = st.columns([1.4, 1.4, 1.4], vertical_alignment="center")
-                        suppress = o1.checkbox("Suprimir notificações", value=True, key="mon_maint_suppress")
-                        exclude_sla = o2.checkbox("Excluir do SLA", value=True, key="mon_maint_sla")
-                        collect = o3.checkbox("Continuar coletando dados", value=True, key="mon_maint_collect")
-                        b1, b2 = st.columns([1, 1], vertical_alignment="center")
-                        save_clicked = b1.form_submit_button("Agendar manutenção", type="primary", width="stretch")
-                        cancel_clicked = b2.form_submit_button("Cancelar", width="stretch")
+                            st.warning("Nenhum host com agente no cliente escolhido.")
+                    if scope == "Rótulo (tag)":
+                        known_tags = _known_host_tags(db_ctx, list(host_names))
+                        custom_tag_label = "Outro rótulo (digitar)"
+                        options = ["— Escolher rótulo —", *known_tags, custom_tag_label] if known_tags else [custom_tag_label]
+                        t_choice = st.selectbox("Rótulo", options, key="mon_maint_tag_choice",
+                                                help="Rótulos cadastrados na configuração dos agentes (Host tags).")
+                        if t_choice == custom_tag_label or not known_tags:
+                            tag = st.text_input("Rótulo (ex.: os:windows, site:matriz)", key="mon_maint_tag", max_chars=100).strip()
+                        elif t_choice != options[0]:
+                            tag = t_choice
+                    if kind == "Pontual":
+                        d1, d2, d3, d4 = st.columns(4, vertical_alignment="bottom")
+                        today = server_now().date()
+                        start_date = d1.date_input("Início · data", value=today, key="mon_maint_start")
+                        start_time = d2.time_input("Início · hora", value=datetime(today.year, today.month, today.day, 22, 0).time(), key="mon_maint_ds")
+                        end_date = d3.date_input("Fim · data", value=today, key="mon_maint_end_date")
+                        end_time = d4.time_input("Fim · hora", value=datetime(today.year, today.month, today.day, 23, 0).time(), key="mon_maint_de")
+                    else:
+                        r1, _r2 = st.columns([1.2, 3.8], vertical_alignment="bottom")
+                        r_label = r1.selectbox("Recorrência", list(RECURRENCE_OPTIONS), key="mon_maint_recurrence")
+                        recurrence = RECURRENCE_OPTIONS[r_label]
+                        days: list[str] = []
+                        month_days_raw = ""
+                        if recurrence == "daily":
+                            st.caption("Diária: todos os dias, no horário abaixo.")
+                        elif recurrence == "weekly":
+                            days = st.multiselect("Dias da semana", list(WEEKDAY_LABELS), format_func=lambda d: WEEKDAY_LABELS[d],
+                                                  placeholder="Escolha os dias (ex.: Seg e Qua)", key="mon_maint_days")
+                        else:
+                            m1, m2 = st.columns([3.4, 1.6], vertical_alignment="bottom")
+                            month_days = m1.multiselect(
+                                "Dias do mês", list(range(1, 32)), format_func=lambda d: f"Dia {d}",
+                                placeholder="Escolha os dias (ex.: 1 e 15)", key="mon_maint_month_days",
+                            )
+                            last_day = m2.checkbox("Último dia do mês", value=False, key="mon_maint_last_day")
+                            st.caption("Dias que não existem no mês (ex.: 31 em fevereiro) são ignorados naquele mês.")
+                            month_days_raw = ",".join([str(int(d)) for d in month_days] + (["last"] if last_day else []))
+                        t1, t2 = st.columns(2, vertical_alignment="bottom")
+                        day_start = t1.time_input("Hora inicial (horário local do servidor)", value=datetime(2000, 1, 1, 2, 0).time(), key="mon_maint_ds2")
+                        day_end = t2.time_input("Hora final (horário local do servidor)", value=datetime(2000, 1, 1, 3, 0).time(), key="mon_maint_de2")
+                        st.caption("Janela que cruza a meia-noite (ex.: 22:00–02:00) continua no dia seguinte quando o dia anterior foi escolhido.")
+                    o1, o2, o3 = st.columns([1.4, 1.4, 1.4], vertical_alignment="center")
+                    suppress = o1.checkbox("Suprimir notificações", value=True, key="mon_maint_suppress")
+                    exclude_sla = o2.checkbox("Excluir do SLA", value=True, key="mon_maint_sla")
+                    collect = o3.checkbox("Continuar coletando dados", value=True, key="mon_maint_collect")
+                    b1, b2 = st.columns([1, 1], vertical_alignment="center")
+                    save_clicked = b1.button("Agendar manutenção", type="primary", width="stretch", key="mon_maint_save")
+                    cancel_clicked = b2.button("Cancelar", width="stretch", key="mon_maint_cancel")
                     if cancel_clicked:
                         st.session_state["mon_maint_cancelled"] = True
                         st.rerun()
@@ -679,16 +742,22 @@ def render_maintenance_tab(
                                 raw["starts_at"] = ops.utc_stamp(datetime.combine(start_date, start_time, tzinfo=local_tz))
                                 raw["ends_at"] = ops.utc_stamp(datetime.combine(end_date, end_time, tzinfo=local_tz))
                             else:
+                                raw["recurrence"] = recurrence
                                 raw["weekdays"] = ",".join(days)
+                                raw["month_days"] = month_days_raw
                                 raw["day_start"] = day_start.strftime("%H:%M")
                                 raw["day_end"] = day_end.strftime("%H:%M")
                             maint_id = ops.save_maintenance(tconn, raw, created_by=str(user.get("username") or "admin"))
                             for k in _maint_form_keys:
                                 st.session_state.pop(k, None)
-                            st.success(f"Janela de manutenção #{maint_id} agendada.")
+                            st.session_state.pop("mon_maint_ds2", None)
+                            st.session_state.pop("mon_maint_de2", None)
+                            st.session_state["mon_maint_notice"] = f"Janela de manutenção #{maint_id} agendada."
                             st.rerun()
                         except ValueError as exc:
                             st.error(str(exc))
+                    if st.session_state.get("mon_maint_notice"):
+                        st.success(st.session_state.pop("mon_maint_notice"))
 
         st.divider()
         st.markdown("**Dependências (pai → filhos)**")
@@ -1171,21 +1240,7 @@ def _maintenance_intervals(maint_list: list[dict[str, Any]], machine: dict[str, 
         if not ops.maintenance_applies_to(maint, client_id=int(machine.get("client_id") or 0),
                                           machine_id=int(machine.get("machine_id") or 0), tags=tags):
             continue
-        if maint.get("kind") == "recurring":
-            days = {int(d) for d in str(maint.get("weekdays") or "").split(",") if d.isdigit()}
-            sh, sm = (int(maint.get("day_start") or "02:00")[:2]), int((maint.get("day_start") or "02:00")[3:5])
-            eh, em = (int(maint.get("day_end") or "03:00")[:2]), int((maint.get("day_end") or "03:00")[3:5])
-            cursor = start.astimezone()
-            while cursor < end:
-                if cursor.isoweekday() in days:
-                    s = cursor.replace(hour=sh, minute=sm, second=0, microsecond=0)
-                    e = cursor.replace(hour=eh, minute=em, second=0, microsecond=0) + (timedelta(days=1) if (eh, em) <= (sh, sm) else timedelta())
-                    out.append((max(s, start), min(e, end)))
-                cursor += timedelta(days=1)
-        else:
-            s, e = ops.parse_stamp(maint.get("starts_at")), ops.parse_stamp(maint.get("ends_at"))
-            if s and e:
-                out.append((max(s, start), min(e, end)))
+        out.extend(ops.maintenance_occurrences(maint, start, end))
     return [(s, e) for s, e in out if e > s]
 
 
