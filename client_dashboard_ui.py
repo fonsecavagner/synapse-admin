@@ -3,6 +3,7 @@
 
 """Painel padrão de monitoração por cliente (visão geral de clientes)."""
 from __future__ import annotations
+from ui_labels import NAV_MONITORING, DASH_FILTER_OPTIONS, DASH_FILTER_LABELS, DASH_FILTER_EXCLUDE, dashboard_filter_code, label_func
 
 import fnmatch
 import json
@@ -516,7 +517,10 @@ def render_client_dashboard(
     if not fullscreen_mode:
         with st.expander("Filtros de hosts", expanded=False):
             fc1, fc2 = st.columns([1, 2])
-            mode = fc1.selectbox("Filtro de hostname", ["Incluir correspondências", "Excluir correspondências"], key=f"clientdash_filter_mode_{client_id}", persist_state="page")
+            mode_key = f"clientdash_filter_mode_{client_id}"
+            if dashboard_filter_code(st.session_state.get(mode_key)) != st.session_state.get(mode_key):
+                st.session_state[mode_key] = dashboard_filter_code(st.session_state.get(mode_key))
+            mode = st.selectbox("Filtro de hostname", list(DASH_FILTER_OPTIONS), key=mode_key, persist_state="page", format_func=label_func(DASH_FILTER_LABELS))
             pattern = fc2.text_input("Expressão de hostname (ex.: my*)", value="*", key=f"clientdash_filter_pattern_{client_id}", persist_state="page") or "*"
             st.caption("Use * e ? como curingas. O filtro é aplicado às máquinas do cliente em todos os painéis.")
     else:
@@ -540,8 +544,8 @@ def render_client_dashboard(
     # Host filtering is applied uniformly to agent machines and SNMP targets.
     def matches(name: Any) -> bool:
         return fnmatch.fnmatchcase(str(name or "").casefold(), pattern.casefold())
-    visible_machines = [m for m in machines if matches(m.get("machine_name")) != (mode == "Excluir correspondências")]
-    visible_snmp = [s for s in snmp_rows if matches(s.get("target_name")) != (mode == "Excluir correspondências")]
+    visible_machines = [m for m in machines if matches(m.get("machine_name")) != (mode == DASH_FILTER_EXCLUDE)]
+    visible_snmp = [s for s in snmp_rows if matches(s.get("target_name")) != (mode == DASH_FILTER_EXCLUDE)]
     machine_ids = sorted({int(m["machine_id"]) for m in visible_machines if m.get("machine_id")})
     hours_options = list(_WINDOWS.values())
     hours_labels = list(_WINDOWS.keys())
@@ -607,7 +611,7 @@ def render_client_dashboard(
         if controls[3].button("Tela cheia", key=f"clientdash_enter_fullscreen_{client_id}", width="stretch"):
             st.session_state["dash_fullscreen_active"] = True
             st.session_state["dash_fullscreen_kind"] = "client_overview"
-            st.session_state["dash_fullscreen_return_page"] = st.session_state.get("current_page", "Monitoração")
+            st.session_state["dash_fullscreen_return_page"] = st.session_state.get("current_page", NAV_MONITORING)
             st.session_state["dash_fullscreen_return_tab"] = st.session_state.get("monitoring_main_tabs", "Visão Geral")
             st.session_state["dash_fullscreen_client_id"] = int(client_id)
             st.session_state["dash_fullscreen_trigger_js"] = "enter"

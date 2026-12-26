@@ -178,7 +178,7 @@ def test_fullscreen_ratio_is_per_panel_and_full_uses_available_viewport():
     assert '"Full": 1.0' in (ROOT / "client_dashboard.py").read_text(encoding="utf-8")
     assert 'fullscreen_full": bool(fullscreen_mode and fs_aspect == "Full")' in MONITORING_UI
     assert 'update_client_dashboard(conn, did, fullscreen_aspect_ratio=fs_aspect)' in MONITORING_UI
-    assert 'st.session_state["dash_fullscreen_return_page"] = st.session_state.get("current_page", "Monitoração")' in MONITORING_UI
+    assert 'st.session_state["dash_fullscreen_return_page"] = st.session_state.get("current_page", NAV_MONITORING)' in MONITORING_UI
 
 
 def test_fullscreen_uses_actual_component_host_height_to_avoid_cutting_last_grid_row():

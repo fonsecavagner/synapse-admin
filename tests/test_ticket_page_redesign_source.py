@@ -60,7 +60,7 @@ def test_only_one_client_notification_checkbox_default_false():
 
 
 def test_activity_time_is_optional_by_default():
-    assert '["Não informado", "Início e fim", "Cronômetro"]' in APP
+    assert 'list(TIME_MODE_OPTIONS)' in APP
     assert 'value=None' in APP
     assert "Hora de início (opcional)" in APP or "Hora de início/fim (opcional)" in APP or "(opcional)" in APP
 

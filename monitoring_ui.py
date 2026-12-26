@@ -3,6 +3,7 @@
 
 """Interactive Monitoring, Configurable estilo Grade Dashboards, Mapa Maps, SNMP & Asymmetric Agent Keys UI."""
 from __future__ import annotations
+from ui_labels import NAV_MONITORING, FILTER_ALL, label_func
 
 import html
 import hashlib
@@ -2883,7 +2884,7 @@ def _render_custom_dashboards_tab(
         ):
             st.session_state["dash_fullscreen_active"] = True
             st.session_state["dash_fullscreen_kind"] = "custom_dashboard"
-            st.session_state["dash_fullscreen_return_page"] = st.session_state.get("current_page", "Monitoração")
+            st.session_state["dash_fullscreen_return_page"] = st.session_state.get("current_page", NAV_MONITORING)
             st.session_state["dash_fullscreen_return_tab"] = st.session_state.get("monitoring_main_tabs", MON_MAIN_TAB_DASHBOARDS)
             st.session_state["dash_fullscreen_client_id"] = client_id
             st.session_state["dash_fullscreen_rotation"] = bool(rotation_active)
@@ -3076,7 +3077,7 @@ def _render_custom_dashboards_tab(
         fs_col.markdown("<div style='height:27px'></div>", unsafe_allow_html=True)
         if fs_col.button("Painel em tela cheia", key=f"dash_enter_fs_single_{did}", width="stretch"):
             st.session_state["dash_fullscreen_active"] = True
-            st.session_state["dash_fullscreen_return_page"] = st.session_state.get("current_page", "Monitoração")
+            st.session_state["dash_fullscreen_return_page"] = st.session_state.get("current_page", NAV_MONITORING)
             st.session_state["dash_fullscreen_return_tab"] = st.session_state.get("monitoring_main_tabs", MON_MAIN_TAB_DASHBOARDS)
             st.session_state["dash_fullscreen_client_id"] = client_id
             st.session_state["dash_fullscreen_rotation"] = False
@@ -3308,8 +3309,9 @@ def _render_custom_dashboards_tab(
                     fc1, fc2, fc3 = st.columns([2, 1.8, 1.6])
                     sel_target_flt = fc1.selectbox(
                         "Filtrar por máquina ou equipamento SNMP",
-                        ["Todos os alvos", *all_targets],
+                        [FILTER_ALL, *all_targets],
                         key=f"cm_flt_target_{did}", persist_state="page",
+                        format_func=label_func({}, empty_label="Todos os alvos"),
                     )
                     sel_cat_flt = fc2.selectbox(
                         "Filtrar por origem/categoria",
@@ -3326,7 +3328,7 @@ def _render_custom_dashboards_tab(
 
                     filtered_items = [
                         it for it in discovered_items
-                        if (sel_target_flt == "Todos os alvos" or it["target_label"] == sel_target_flt)
+                        if (not sel_target_flt or it["target_label"] == sel_target_flt)
                         and (sel_cat_flt == "all" or it["category"] == sel_cat_flt)
                         and (
                             not search_txt

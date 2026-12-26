@@ -430,6 +430,16 @@ Regras de funcionamento:
 - **Swap em uso** é um item novo, desligado por padrão (Warn 50%, Crit 80%); habilite na tabela para monitorá-la.
 - As regras ficam em `monitoring_rules.item_rules` do host (limites: 2000 itens; valores finitos até 1e15) e são aplicadas no servidor, antes do cálculo de estado, de forma idempotente.
 
+## Versão 1.6.35 · Separação valor × rótulo
+
+Correção preventiva de estabilidade. Até a 1.6.34, alguns trechos comparavam o **texto mostrado na tela** (por exemplo "Todas", "Rótulo (tag)", "Cronômetro", "Visualizador de painéis" ou o nome da página do menu). Se esse texto mudasse, a lógica deixava de funcionar; esse foi o tipo de defeito do botão "Salvar situação", que não alterava o status do chamado. Agora os valores internos ficam em `ui_labels.py` (códigos estáveis) e o texto exibido é resolvido por `format_func`/mapas de rótulo.
+
+O que passou a usar códigos: menu lateral e roteamento de páginas (incluindo o menu expansível Configurações), filtro "Todas as empresas" (Máquinas e Acessos), filtro de prioridade de chamados, perfil da nova conta e perfil na edição de usuário, eventos das configurações do Telegram (Abertura, Movimentação, Fechamento), tipo de tempo da atividade (Não informado, Início e fim, Cronômetro), escopo e conteúdo de relatórios, filtros de Oportunidades e etapa no CRM, filtro de hostname dos dashboards personalizados, escopo (Cliente, Host, Rótulo), tipo (Pontual, Recorrente) e alvos SNMP das janelas de manutenção, e período do relatório de SLA. A página destino das notificações internas também é gravada como código.
+
+Sem migração de dados: os valores já gravados no banco (status, categorias, etapas) continuam iguais. Valores antigos de sessão são convertidos automaticamente.
+
+Testes novos: `tests/test_label_value_separation.py` (guarda AST que falha se uma opção de seletor voltar a ser comparada por texto; navegação só aceita códigos; conversão de rótulos antigos; compilação de todos os módulos). Suíte: 788 testes aprovados.
+
 ## Versão 1.6.26 · Microsoft 365 e Google com OAuth2 no Email do sistema
 
 Em **Configurações → Email do sistema**, a autenticação SMTP passa a ter quatro modos: **Senha/token de aplicativo**, **OAuth2 genérico**, **Microsoft 365 (OAuth2)** e **Google (OAuth2)**. Vale tanto para a configuração global de envio quanto para cada **Conta SMTP nomeada**.

@@ -3,6 +3,7 @@
 
 """Pure helpers for unified ticket timelines, work-time totals, and reply suggestions."""
 from __future__ import annotations
+from ui_labels import TIME_MODE_RANGE, TIME_MODE_STOPWATCH, time_mode_code
 
 import re
 from datetime import date, datetime, time
@@ -241,14 +242,15 @@ def activity_time_fields(mode: str, start: Any = None, end: Any = None) -> tuple
     "Início e fim" usa os horários informados; "Cronômetro" usa os horários gravados ao parar.
     Raises ValueError when an incomplete or inverted range is sent.
     """
-    if mode == "Início e fim":
+    mode = time_mode_code(mode)  # aceita código interno e rótulos antigos
+    if mode == TIME_MODE_RANGE:
         if start is None or end is None:
             raise ValueError("Informe a hora de início e a hora de fim da atividade.")
         start_text, end_text = start.strftime("%H:%M"), end.strftime("%H:%M")
         if end_text <= start_text:
             raise ValueError("A hora de fim deve ser posterior à hora de início no mesmo dia.")
         return start_text, end_text
-    if mode == "Cronômetro":
+    if mode == TIME_MODE_STOPWATCH:
         if not start or not end:
             raise ValueError("Use o cronômetro para registrar o tempo desta atividade.")
         return str(start)[:5], str(end)[:5]

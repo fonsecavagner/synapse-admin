@@ -2,6 +2,18 @@
 # SPDX-License-Identifier: AGPL-3.0-only; see LICENSE for the full text.
 
 from __future__ import annotations
+from ui_labels import (
+    NAV_OVERVIEW, NAV_MONITORING, NAV_LICENSES, NAV_CRM, NAV_PROPOSALS, NAV_FINANCE, NAV_TICKETS, NAV_REPORTS,
+    NAV_COMPANY, NAV_HTTPS_CERT, NAV_USERS, NAV_AUDIT, NAV_BACKUP, NAV_RECREATE_DB, NAV_EMAIL, NAV_EMAIL_TICKETS,
+    NAV_TICKET_FIELDS, NAV_TELEGRAM, NAV_TICKET_ALERTS, NAV_CLIENTS_VIEW, NAV_CLIENTS_CREATE, NAV_MACHINES_VIEW,
+    NAV_MACHINES_CREATE, NAV_ACCESSES_VIEW, NAV_ACCESSES_CREATE,
+    MENU_GROUP_CLIENTS, MENU_GROUP_MACHINES, MENU_GROUP_ACCESSES, MENU_GROUP_CRM, MENU_GROUP_SETTINGS,
+    MENU_GROUP_LABELS, menu_group_code, nav_code, nav_label,
+    FILTER_ALL, COMPANY_ALL_LABEL, is_company_all, TICKET_PRIORITIES, TICKET_PRIORITY_ALL_LABEL,
+    TIME_MODE_NONE, TIME_MODE_RANGE, TIME_MODE_STOPWATCH, TIME_MODE_OPTIONS, TIME_MODE_LABELS, time_mode_code,
+    TG_EVENT_OPENING, TG_EVENT_MOVEMENT, TG_EVENT_CLOSURE, TG_EVENTS, TG_EVENT_LABELS, tg_event_code,
+    ROLE_OPERATOR, ROLE_VIEWER, ROLE_DASHBOARD_VIEWER, ROLE_ADMIN, ROLE_OPTIONS, ROLE_LABELS, role_code, label_func,
+)
 
 import base64
 import calendar
@@ -1918,6 +1930,7 @@ def create_permission_alert(module: str, dedupe_key: str, title: str, body: str,
     """Create one deduplicated in-app alert for active accounts allowed to view a module."""
     if module not in APP_MODULES:
         raise ValueError("Módulo de alerta inválido.")
+    target_page = nav_code(target_page, target_page)
     stamp = now()
     with db() as conn:
         for account in conn.execute("SELECT id,role,module_permissions FROM users WHERE active=1"):
@@ -1935,7 +1948,8 @@ def create_permission_alert(module: str, dedupe_key: str, title: str, body: str,
                     (account["id"], dedupe_key, title[:200], body[:1000], target_page, stamp, stamp[:10]))
 
 
-def create_admin_alert(dedupe_key: str, title: str, body: str, target_page: str = "Auditoria"):
+def create_admin_alert(dedupe_key: str, title: str, body: str, target_page: str = NAV_AUDIT):
+    target_page = nav_code(target_page, target_page)
     stamp = now()
     with db() as conn:
         conn.execute("INSERT INTO user_notifications(user_id,dedupe_key,title,body,target_page,created_at,last_reminded_on) SELECT id,%s,%s,%s,%s,%s,%s FROM users WHERE active=1 AND role='admin'",
@@ -2628,7 +2642,7 @@ def get_machine_count(company=None, client_id=None):
     with db() as conn:
         query = "SELECT COUNT(*) FROM machines m"
         params, conditions = [], []
-        if company and company != "Todas as empresas":
+        if company and not is_company_all(company):
             query += " JOIN clients c ON c.id=m.client_id"
             conditions.append("COALESCE(NULLIF(c.company,''),c.name)=%s")
             params.append(company)
@@ -2660,7 +2674,7 @@ def get_machines(company=None, limit=None, offset=0, client_id=None, machine_id=
     with db() as conn:
         query = "SELECT m.*, c.name AS client_name, c.company AS client_company, vh.name AS virtualization_host_name, vh.client_machine_number AS virtualization_host_number FROM machines m JOIN clients c ON c.id=m.client_id LEFT JOIN machines vh ON vh.id=m.virtualization_host_id"
         params, conditions = [], []
-        if company and company != "Todas as empresas":
+        if company and not is_company_all(company):
             conditions.append("COALESCE(NULLIF(c.company,''),c.name)=%s")
             params.append(company)
         if client_id is not None:
@@ -4435,93 +4449,93 @@ with st.sidebar:
     st.caption(f"{user['full_name']} · {visible_role}")
     st.divider()
     if is_dashboard_viewer():
-        allowed_pages = ["Monitoração", "Licenças"]
-        groups = {"CRM": [], "Configurações": []}
+        allowed_pages = [NAV_MONITORING, NAV_LICENSES]
+        groups = {MENU_GROUP_CRM: [], MENU_GROUP_SETTINGS: []}
     elif is_admin():
-        allowed_pages = ["Visão geral", "Monitoração", "Visualizar clientes", "Cadastrar clientes", "Visualizar máquinas", "Cadastrar máquinas", "Cadastrar acessos", "Visualizar acessos", "Relatórios", "CRM", "Propostas", "Minha empresa", "Licenças", "Certificado HTTPS", "Usuários", "Auditoria", "Backup e restauração", "Recriar banco", "Configuração de e-mail", "Configuração de chamados por e-mail", "Configuração do Telegram", "Notificações internas de chamados"]
+        allowed_pages = [NAV_OVERVIEW, NAV_MONITORING, NAV_CLIENTS_VIEW, NAV_CLIENTS_CREATE, NAV_MACHINES_VIEW, NAV_MACHINES_CREATE, NAV_ACCESSES_CREATE, NAV_ACCESSES_VIEW, NAV_REPORTS, NAV_CRM, NAV_PROPOSALS, NAV_COMPANY, NAV_LICENSES, NAV_HTTPS_CERT, NAV_USERS, NAV_AUDIT, NAV_BACKUP, NAV_RECREATE_DB, NAV_EMAIL, NAV_EMAIL_TICKETS, NAV_TELEGRAM, NAV_TICKET_ALERTS]
         groups = {
-            "Clientes": [],
-            "Máquinas": [],
-            "Acessos": [],
+            MENU_GROUP_CLIENTS: [],
+            MENU_GROUP_MACHINES: [],
+            MENU_GROUP_ACCESSES: [],
         }
     else:
-        allowed_pages = ["Visão geral", "Licenças"]
+        allowed_pages = [NAV_OVERVIEW, NAV_LICENSES]
         groups = {}
-        for module, module_key in (("clients", "Clientes"), ("machines", "Máquinas"), ("accesses", "Acessos")):
+        for module, group_code, view_code, create_code in (
+            ("clients", MENU_GROUP_CLIENTS, NAV_CLIENTS_VIEW, NAV_CLIENTS_CREATE),
+            ("machines", MENU_GROUP_MACHINES, NAV_MACHINES_VIEW, NAV_MACHINES_CREATE),
+            ("accesses", MENU_GROUP_ACCESSES, NAV_ACCESSES_VIEW, NAV_ACCESSES_CREATE),
+        ):
             level = module_access_level(module)
             if level == "none":
                 continue
-            view_page = f"Visualizar {module_key.lower()}" if module != "accesses" else "Visualizar acessos"
-            create_page = f"Cadastrar {module_key.lower()}" if module != "accesses" else "Cadastrar acessos"
-            group_name = module_key
-            if module == "clients":
-                if level == "edit":
-                    allowed_pages.append(create_page)
-                allowed_pages.append(view_page)
-                groups.setdefault(group_name, [])
-            else:
-                if level == "edit":
-                    allowed_pages.append(create_page)
-                allowed_pages.append(view_page)
-                # Máquinas e Acessos mantêm rotas internas de formulário, mas
-                # aparecem como uma única entrada no menu lateral.
-                groups.setdefault(group_name, [])
-        if can_access_reports(): allowed_pages.append("Relatórios")
-    if can_access_module("monitoring"): allowed_pages.append("Monitoração")
-    if can_access_finance(): allowed_pages.append("Financeiro")
+            if level == "edit":
+                allowed_pages.append(create_code)
+            allowed_pages.append(view_code)
+            # Máquinas e Acessos mantêm rotas internas de formulário, mas
+            # aparecem como uma única entrada no menu lateral.
+            groups.setdefault(group_code, [])
+        if can_access_reports(): allowed_pages.append(NAV_REPORTS)
+    if can_access_module("monitoring"): allowed_pages.append(NAV_MONITORING)
+    if can_access_finance(): allowed_pages.append(NAV_FINANCE)
     if can_access_module("crm") or can_access_module("proposals"):
-        allowed_pages.append("CRM")
-    if can_access_tickets(): allowed_pages.append("Chamados")
-    if is_admin(): allowed_pages.extend(["Minha empresa", "Certificado HTTPS", "Usuários", "Auditoria", "Backup e restauração", "Configuração de e-mail", "Configuração de chamados por e-mail", "Campos e respostas dos Chamados", "Configuração do Telegram", "Notificações internas de chamados"])
-    page_fallback = "Monitoração" if is_dashboard_viewer() else "Visão geral"
-    if st.session_state.get("current_page") == "Propostas":
-        st.session_state.current_page = "CRM"
-    if "current_page" not in st.session_state: st.session_state.current_page = page_fallback
+        allowed_pages.append(NAV_CRM)
+    if can_access_tickets(): allowed_pages.append(NAV_TICKETS)
+    if is_admin(): allowed_pages.extend([NAV_COMPANY, NAV_HTTPS_CERT, NAV_USERS, NAV_AUDIT, NAV_BACKUP, NAV_EMAIL, NAV_EMAIL_TICKETS, NAV_TICKET_FIELDS, NAV_TELEGRAM, NAV_TICKET_ALERTS])
+    page_fallback = NAV_MONITORING if is_dashboard_viewer() else NAV_OVERVIEW
+    # Sessões abertas antes da separação valor × rótulo gravavam o texto da tela.
+    st.session_state.current_page = nav_code(st.session_state.get("current_page"), page_fallback)
+    if st.session_state.current_page == NAV_PROPOSALS:
+        st.session_state.current_page = NAV_CRM
     if st.session_state.current_page not in allowed_pages: st.session_state.current_page = page_fallback
 
-    groups["CRM"] = []
-    groups["Configurações"] = []
+    groups[MENU_GROUP_CRM] = []
+    groups[MENU_GROUP_SETTINGS] = []
     if is_admin():
-        groups["Configurações"].extend([
-            ("Usuários", "Usuários"),
-            ("Certificados HTTPS", "Certificado HTTPS"),
-            ("Auditoria", "Auditoria"),
-            ("Email do sistema", "Configuração de e-mail"),
-            ("Chamados por Email", "Configuração de chamados por e-mail"),
-            ("Campos e respostas dos Chamados", "Campos e respostas dos Chamados"),
-            ("Configuração do Telegram", "Configuração do Telegram"),
-            ("Notificações internas dos Chamados", "Notificações internas de chamados"),
-            ("Backup e Restauração", "Backup e restauração"),
-            ("Licenças", "Licenças"),
+        groups[MENU_GROUP_SETTINGS].extend([
+            ("Usuários", NAV_USERS),
+            ("Certificados HTTPS", NAV_HTTPS_CERT),
+            ("Auditoria", NAV_AUDIT),
+            ("Email do sistema", NAV_EMAIL),
+            ("Chamados por Email", NAV_EMAIL_TICKETS),
+            ("Campos e respostas dos Chamados", NAV_TICKET_FIELDS),
+            ("Configuração do Telegram", NAV_TELEGRAM),
+            ("Notificações internas dos Chamados", NAV_TICKET_ALERTS),
+            ("Backup e Restauração", NAV_BACKUP),
+            ("Licenças", NAV_LICENSES),
         ])
     else:
         # Operador e visualizador: em Configurações apenas Personalizar Interface e Licenças.
-        groups["Configurações"].append(("Licenças", "Licenças"))
+        groups[MENU_GROUP_SETTINGS].append(("Licenças", NAV_LICENSES))
 
-    if not is_dashboard_viewer() and st.button("Visão Geral", key="menu_overview", width="stretch", type="primary" if st.session_state.current_page == "Visão geral" else "secondary"):
-        st.session_state.current_page = "Visão geral"; st.session_state.open_menu = None; st.rerun()
+    if not is_dashboard_viewer() and st.button("Visão Geral", key="menu_overview", width="stretch", type="primary" if st.session_state.current_page == NAV_OVERVIEW else "secondary"):
+        st.session_state.current_page = NAV_OVERVIEW; st.session_state.open_menu = None; st.rerun()
     if "open_menu" not in st.session_state:
         st.session_state.open_menu = None
-    valid_groups = {name for name, children in groups.items() if children}
+    st.session_state.open_menu = menu_group_code(st.session_state.open_menu)
+    valid_groups = {code for code, children in groups.items() if children}
     if st.session_state.open_menu is not None and st.session_state.open_menu not in valid_groups:
         active = st.session_state.current_page
         page_groups = {
-            "Cadastrar clientes": "Clientes", "Visualizar clientes": "Clientes",
-            "Cadastrar máquinas": "Máquinas", "Visualizar máquinas": "Máquinas",
-            "Cadastrar acessos": "Acessos", "Visualizar acessos": "Acessos",
+            NAV_CLIENTS_CREATE: MENU_GROUP_CLIENTS, NAV_CLIENTS_VIEW: MENU_GROUP_CLIENTS,
+            NAV_MACHINES_CREATE: MENU_GROUP_MACHINES, NAV_MACHINES_VIEW: MENU_GROUP_MACHINES,
+            NAV_ACCESSES_CREATE: MENU_GROUP_ACCESSES, NAV_ACCESSES_VIEW: MENU_GROUP_ACCESSES,
         }
         st.session_state.open_menu = (
-            None if active == "CRM" else
-            "Configurações" if active == "Licenças" or (active in ("Certificado HTTPS", "Usuários", "Auditoria", "Backup e restauração", "Configuração de chamados por e-mail", "Campos e respostas dos Chamados", "Configuração do Telegram", "Notificações internas de chamados", "Configuração de e-mail") and is_admin()) else
+            None if active == NAV_CRM else
+            MENU_GROUP_SETTINGS if active in (NAV_LICENSES, NAV_HTTPS_CERT, NAV_USERS, NAV_AUDIT, NAV_BACKUP, NAV_EMAIL_TICKETS, NAV_TICKET_FIELDS, NAV_TELEGRAM, NAV_TICKET_ALERTS, NAV_EMAIL) and is_admin() else
             page_groups.get(active)
         )
-    for group_name in ("Clientes", "Máquinas", "Acessos"):
-        child_pages = groups.get(group_name, [])
+    for group_code in (MENU_GROUP_CLIENTS, MENU_GROUP_MACHINES, MENU_GROUP_ACCESSES):
+        group_name = MENU_GROUP_LABELS[group_code]
+        child_pages = groups.get(group_code, [])
         if not child_pages:
-            module_key = {"Clientes": "clients", "Máquinas": "machines", "Acessos": "accesses"}.get(group_name)
-            module_page = {"Clientes": "Visualizar clientes", "Máquinas": "Visualizar máquinas", "Acessos": "Visualizar acessos"}.get(group_name)
-            internal_page = {"Clientes": "Cadastrar clientes", "Máquinas": "Cadastrar máquinas", "Acessos": "Cadastrar acessos"}.get(group_name)
-            if module_key and can_access_module(module_key) and st.button(group_name, key=f"menu_single_{module_key}", width="stretch", type="primary" if st.session_state.current_page in (module_page, internal_page) else "secondary"):
+            module_key, module_page, internal_page = {
+                MENU_GROUP_CLIENTS: ("clients", NAV_CLIENTS_VIEW, NAV_CLIENTS_CREATE),
+                MENU_GROUP_MACHINES: ("machines", NAV_MACHINES_VIEW, NAV_MACHINES_CREATE),
+                MENU_GROUP_ACCESSES: ("accesses", NAV_ACCESSES_VIEW, NAV_ACCESSES_CREATE),
+            }[group_code]
+            if can_access_module(module_key) and st.button(group_name, key=f"menu_single_{module_key}", width="stretch", type="primary" if st.session_state.current_page in (module_page, internal_page) else "secondary"):
                 st.session_state.current_page = module_page
                 st.session_state.open_menu = None
                 st.session_state.pop("selected_client_view_id", None)
@@ -4529,36 +4543,36 @@ with st.sidebar:
                 st.session_state.pop("selected_access_view_id", None)
                 st.rerun()
             continue
-        expanded = st.session_state.open_menu == group_name
-        if st.button(group_name, key=f"toggle_group_{group_name}", width="stretch", type="primary" if any(st.session_state.current_page == route for _, route in child_pages) else "secondary"):
-            st.session_state.open_menu = None if expanded else group_name; st.rerun()
+        expanded = st.session_state.open_menu == group_code
+        if st.button(group_name, key=f"toggle_group_{group_code}", width="stretch", type="primary" if any(st.session_state.current_page == route for _, route in child_pages) else "secondary"):
+            st.session_state.open_menu = None if expanded else group_code; st.rerun()
         if expanded:
             for child_label, child_page in child_pages:
                 if st.button(f"↳ {child_label}", key=f"menu_{child_page}", width="stretch", type="primary" if st.session_state.current_page == child_page else "secondary"):
-                    st.session_state.current_page = child_page; st.session_state.open_menu = group_name; st.rerun()
-    if "Chamados" in allowed_pages and st.button("Chamados", key="menu_tickets", width="stretch", type="primary" if st.session_state.current_page == "Chamados" else "secondary"):
-        st.session_state.current_page = "Chamados"; st.session_state.open_menu = None; st.rerun()
-    if "Monitoração" in allowed_pages:
-        if st.button("Monitoração", key="menu_monitoring", width="stretch", type="primary" if st.session_state.current_page == "Monitoração" else "secondary"):
-            st.session_state.current_page = "Monitoração"; st.session_state.open_menu = None; st.rerun()
-    if "CRM" in allowed_pages and st.button("CRM", key="menu_crm", width="stretch", type="primary" if st.session_state.current_page == "CRM" else "secondary"):
-        st.session_state.current_page = "CRM"; st.session_state.open_menu = None; st.rerun()
-    if "Financeiro" in allowed_pages and st.button("Financeiro", key="menu_finance", width="stretch", type="primary" if st.session_state.current_page == "Financeiro" else "secondary"):
-        st.session_state.current_page = "Financeiro"; st.session_state.open_menu = None; st.rerun()
-    if "Relatórios" in allowed_pages:
-        if st.button("Relatórios", key="menu_reports", width="stretch", type="primary" if st.session_state.current_page == "Relatórios" else "secondary"):
-            st.session_state.current_page = "Relatórios"; st.session_state.open_menu = None; st.rerun()
-    if "Minha empresa" in allowed_pages and st.button("Minha Empresa", key="menu_company", width="stretch", type="primary" if st.session_state.current_page == "Minha empresa" else "secondary"):
-        st.session_state.current_page = "Minha empresa"; st.session_state.open_menu = None; st.rerun()
-    settings_children = groups["Configurações"]
+                    st.session_state.current_page = child_page; st.session_state.open_menu = group_code; st.rerun()
+    if NAV_TICKETS in allowed_pages and st.button("Chamados", key="menu_tickets", width="stretch", type="primary" if st.session_state.current_page == NAV_TICKETS else "secondary"):
+        st.session_state.current_page = NAV_TICKETS; st.session_state.open_menu = None; st.rerun()
+    if NAV_MONITORING in allowed_pages:
+        if st.button("Monitoração", key="menu_monitoring", width="stretch", type="primary" if st.session_state.current_page == NAV_MONITORING else "secondary"):
+            st.session_state.current_page = NAV_MONITORING; st.session_state.open_menu = None; st.rerun()
+    if NAV_CRM in allowed_pages and st.button("CRM", key="menu_crm", width="stretch", type="primary" if st.session_state.current_page == NAV_CRM else "secondary"):
+        st.session_state.current_page = NAV_CRM; st.session_state.open_menu = None; st.rerun()
+    if NAV_FINANCE in allowed_pages and st.button("Financeiro", key="menu_finance", width="stretch", type="primary" if st.session_state.current_page == NAV_FINANCE else "secondary"):
+        st.session_state.current_page = NAV_FINANCE; st.session_state.open_menu = None; st.rerun()
+    if NAV_REPORTS in allowed_pages:
+        if st.button("Relatórios", key="menu_reports", width="stretch", type="primary" if st.session_state.current_page == NAV_REPORTS else "secondary"):
+            st.session_state.current_page = NAV_REPORTS; st.session_state.open_menu = None; st.rerun()
+    if NAV_COMPANY in allowed_pages and st.button("Minha Empresa", key="menu_company", width="stretch", type="primary" if st.session_state.current_page == NAV_COMPANY else "secondary"):
+        st.session_state.current_page = NAV_COMPANY; st.session_state.open_menu = None; st.rerun()
+    settings_children = groups[MENU_GROUP_SETTINGS]
     if settings_children:
-        config_expanded = st.session_state.open_menu == "Configurações"
+        config_expanded = st.session_state.open_menu == MENU_GROUP_SETTINGS
         if st.button("Configurações", key="toggle_group_settings", width="stretch", type="primary" if st.session_state.current_page in [route for _, route in settings_children] else "secondary"):
-            st.session_state.open_menu = None if config_expanded else "Configurações"; st.rerun()
+            st.session_state.open_menu = None if config_expanded else MENU_GROUP_SETTINGS; st.rerun()
         if config_expanded:
             for child_label, child_page in settings_children[:-1]:
                 if st.button(f"↳ {child_label}", key=f"menu_settings_{child_page}", width="stretch", type="primary" if st.session_state.current_page == child_page else "secondary"):
-                    st.session_state.current_page = child_page; st.session_state.open_menu = "Configurações"; st.rerun()
+                    st.session_state.current_page = child_page; st.session_state.open_menu = MENU_GROUP_SETTINGS; st.rerun()
             if st.button("↳ Personalizar Interface", key="toggle_interface_customization", width="stretch"):
                 st.session_state["show_interface_customization"] = not st.session_state.get("show_interface_customization", False); st.rerun()
             if st.session_state.get("show_interface_customization", False):
@@ -4572,7 +4586,7 @@ with st.sidebar:
                     st.success("Personalização salva no seu perfil.")
             child_label, child_page = settings_children[-1]
             if st.button(f"↳ {child_label}", key=f"menu_settings_{child_page}", width="stretch", type="primary" if st.session_state.current_page == child_page else "secondary"):
-                st.session_state.current_page = child_page; st.session_state.open_menu = "Configurações"; st.rerun()
+                st.session_state.current_page = child_page; st.session_state.open_menu = MENU_GROUP_SETTINGS; st.rerun()
     if st.button("Sair", key="sidebar_logout", width="stretch"):
         audit_event("LOGOUT", "user", user["id"])
         token = st.session_state.get("auth_session_token")
@@ -4580,13 +4594,11 @@ with st.sidebar:
             release_session_locks(str(DB_PATH), auth_session_hash(token))
             with db() as conn: conn.execute("DELETE FROM auth_sessions WHERE session_hash=%s", (auth_session_hash(token),))
         remove_auth_cookie(auth_cookie_controller); st.session_state.clear(); st.rerun()
-page = st.session_state.current_page
-if page in ("Monitoramento", "Monitoração e Gestão"):  # preserve existing Streamlit sessions
-    page = "Monitoração"
-    st.session_state.current_page = page
-    if st.session_state.get("last_audited_page") != page:
-        audit_event("VIEW_PAGE", "page", page)
-        st.session_state.last_audited_page = page
+page = nav_code(st.session_state.current_page, page_fallback)  # sessões antigas gravavam o texto da tela
+st.session_state.current_page = page
+if st.session_state.get("last_audited_page") != page:
+    audit_event("VIEW_PAGE", "page", nav_label(page))
+    st.session_state.last_audited_page = page
 
 class _MainPageFragmentStreamlitProxy:
     def __init__(self, streamlit_module):
@@ -4601,15 +4613,15 @@ class _MainPageFragmentStreamlitProxy:
 
 @st.fragment(key="main_page_content")
 def _render_main_page_content():
-    page = st.session_state.get("current_page") or "Visão Geral"
+    page = nav_code(st.session_state.get("current_page"), page_fallback)
     clients = get_clients()
     client_map = client_selector_options(clients)
     fragment_st = _MainPageFragmentStreamlitProxy(st)
-    if page == "Licenças":
+    if page == NAV_LICENSES:
         st.title("Licenças")
         st.caption("Informações sobre a licença do Synapse Admin e o código-fonte correspondente.")
         render_source_offer(st)
-    elif page == "CRM":
+    elif page == NAV_CRM:
         active_user = current_user()
         crm_allowed = can_access_module("crm")
         with db() as conn:
@@ -4636,7 +4648,7 @@ def _render_main_page_content():
                         proposal_smtp_config = {}
                         st.error(str(exc))
                     render_proposals_page(fragment_st, db, active_user, clients, company_label, audit_event, now, proposal_smtp_config, PUBLIC_APP_URL, send_configured_email)
-    elif page == "Monitoração":
+    elif page == NAV_MONITORING:
         if not can_access_module("monitoring"):
             st.error("Seu perfil não está autorizado a acessar o módulo Monitoração.")
             st.stop()
@@ -4671,7 +4683,7 @@ def _render_main_page_content():
             custom_report_title=mon_rep_title,
             dashboard_viewer=is_dashboard_viewer(),
         )
-    elif page == "Financeiro":
+    elif page == NAV_FINANCE:
         if not can_access_finance():
             st.error("Seu perfil não está autorizado a acessar o módulo Financeiro.")
             st.stop()
@@ -5364,7 +5376,7 @@ def _render_main_page_content():
                 if report_result["entries_truncated"] or report_result["invoices_truncated"]:
                     st.warning("O resumo usa todos os registros do período, mas o detalhamento PDF é limitado a 5.000 linhas por seção.")
                 st.download_button("Baixar relatório financeiro em PDF", data=report_result["pdf"], file_name=f"relatorio-financeiro-{report_result['start']}-a-{report_result['end']}.pdf", mime="application/pdf", key="download_financial_report")
-    elif page == "Campos e respostas dos Chamados":
+    elif page == NAV_TICKET_FIELDS:
         if not is_admin():
             st.error("A administração de campos e modelos está disponível somente para administradores.")
             st.stop()
@@ -5688,7 +5700,7 @@ def _render_main_page_content():
                     conn.execute("UPDATE ticket_reply_suggestion_rules SET enabled=%s,updated_at=CURRENT_TIMESTAMP,updated_by=%s WHERE id=%s", (rule_enabled, current_user()["username"], int(rule["id"])))
                 st.rerun(scope="fragment")
 
-    elif page == "Configuração de chamados por e-mail":
+    elif page == NAV_EMAIL_TICKETS:
         if not is_admin():
             st.error("A configuração da caixa de chamados está disponível somente para administradores.")
             st.stop()
@@ -6081,7 +6093,7 @@ def _render_main_page_content():
                             st.success("Regra removida.")
                             st.rerun(scope="fragment")
 
-    elif page == "Configuração do Telegram":
+    elif page == NAV_TELEGRAM:
         if not is_admin():
             st.error("A configuração do Telegram está disponível somente para administradores.")
             st.stop()
@@ -6093,7 +6105,8 @@ def _render_main_page_content():
                 new_tg_name = st.text_input("Nome único da configuração", max_chars=80, help="Exemplos: Plantão, Suporte N1, Infraestrutura.")
                 new_tg_token = st.text_input("Token do bot", type="password")
                 new_tg_chat = st.text_input("ID numérico do chat ou grupo")
-                new_tg_events = st.multiselect("Eventos habilitados nesta configuração", ["Abertura", "Movimentação", "Fechamento"], default=["Abertura", "Movimentação", "Fechamento"], key="new_tg_events")
+                new_tg_events = [tg_event_code(v) for v in st.multiselect("Eventos habilitados nesta configuração", list(TG_EVENTS), default=list(TG_EVENTS), key="new_tg_events", format_func=label_func(TG_EVENT_LABELS))]
+                new_tg_events = [code for code in new_tg_events if code]
                 new_tg_enabled = st.checkbox("Ativar esta configuração", value=True, key="new_tg_enabled")
                 create_tg = st.form_submit_button("Salvar nova configuração", type="primary")
             if create_tg:
@@ -6102,7 +6115,7 @@ def _render_main_page_content():
                     st.error("Informe um nome e garanta que ele seja único.")
                 else:
                     payload = {"name": new_tg_name.strip(), "enabled": bool(new_tg_enabled), "chat_id": new_tg_chat.strip(),
-                        "notify_opening": "Abertura" in new_tg_events, "notify_movement": "Movimentação" in new_tg_events, "notify_closure": "Fechamento" in new_tg_events}
+                        "notify_opening": TG_EVENT_OPENING in new_tg_events, "notify_movement": TG_EVENT_MOVEMENT in new_tg_events, "notify_closure": TG_EVENT_CLOSURE in new_tg_events}
                     if new_tg_token.strip(): payload["bot_token"] = new_tg_token.strip()
                     try:
                         if new_tg_enabled: validate_telegram_settings(payload.get("bot_token", ""), payload["chat_id"])
@@ -6122,9 +6135,9 @@ def _render_main_page_content():
                     edit_enabled = st.checkbox("Ativa", value=bool(tg.get("enabled")), key=f"tg_enabled_{hashlib.sha256(setting_id.encode()).hexdigest()[:12]}")
                     edit_token = st.text_input("Novo token (vazio preserva o token atual)", type="password", key=f"tg_token_{hashlib.sha256(setting_id.encode()).hexdigest()[:12]}")
                     edit_chat = st.text_input("ID numérico do chat ou grupo", value=tg.get("chat_id", ""), key=f"tg_chat_{hashlib.sha256(setting_id.encode()).hexdigest()[:12]}")
-                    labels = ["Abertura", "Movimentação", "Fechamento"]
-                    defaults = [label for label, flag in (("Abertura","notify_opening"),("Movimentação","notify_movement"),("Fechamento","notify_closure")) if tg.get(flag, True)]
-                    edit_events = st.multiselect("Eventos", labels, default=defaults, key=f"tg_events_{hashlib.sha256(setting_id.encode()).hexdigest()[:12]}")
+                    defaults = [code for code, flag in ((TG_EVENT_OPENING, "notify_opening"), (TG_EVENT_MOVEMENT, "notify_movement"), (TG_EVENT_CLOSURE, "notify_closure")) if tg.get(flag, True)]
+                    edit_events = [tg_event_code(v) for v in st.multiselect("Eventos", list(TG_EVENTS), default=defaults, key=f"tg_events_{hashlib.sha256(setting_id.encode()).hexdigest()[:12]}", format_func=label_func(TG_EVENT_LABELS))]
+                    edit_events = [code for code in edit_events if code]
                     confirm_delete_tg = st.checkbox("Confirmo excluir esta configuração", key=f"tg_delete_confirm_{hashlib.sha256(setting_id.encode()).hexdigest()[:12]}")
                     save_tg = st.form_submit_button("Salvar alterações", type="primary")
                     delete_tg = st.form_submit_button("Remover configuração Telegram")
@@ -6133,7 +6146,7 @@ def _render_main_page_content():
                         st.error("O nome é obrigatório e deve ser único.")
                     else:
                         merged = dict(tg); merged.update({"name": edit_name.strip(), "enabled": bool(edit_enabled), "chat_id": edit_chat.strip(),
-                            "notify_opening": "Abertura" in edit_events, "notify_movement": "Movimentação" in edit_events, "notify_closure": "Fechamento" in edit_events})
+                            "notify_opening": TG_EVENT_OPENING in edit_events, "notify_movement": TG_EVENT_MOVEMENT in edit_events, "notify_closure": TG_EVENT_CLOSURE in edit_events})
                         if edit_token.strip(): merged["bot_token"] = edit_token.strip()
                         try:
                             if edit_enabled: validate_telegram_settings(merged.get("bot_token", ""), merged["chat_id"])
@@ -6162,7 +6175,7 @@ def _render_main_page_content():
                         audit_event("TEST_TICKET_TELEGRAM_FAILED", "integration", setting_id, {"error_type": "SendError"})
                         st.error("Não foi possível enviar. Confira token, destino, participação do bot e conectividade.")
 
-    elif page == "Notificações internas de chamados":
+    elif page == NAV_TICKET_ALERTS:
         if not is_admin():
             st.error("A configuração de notificações está disponível somente para administradores.")
             st.stop()
@@ -6219,7 +6232,7 @@ def _render_main_page_content():
             st.warning("O canal de e-mail interno está selecionado, mas a conta de envio SMTP ainda não está habilitada.")
         st.caption("Atribuição envia também uma mensagem direta ao e-mail da conta responsável quando existe e o SMTP está habilitado.")
 
-    elif page == "Configuração de e-mail":
+    elif page == NAV_EMAIL:
         if not is_admin():
             st.error("A configuração de e-mail está disponível somente para administradores.")
             st.stop()
@@ -6378,7 +6391,7 @@ def _render_main_page_content():
                     target = sig_delete_label.rsplit(" · ", 1)[-1]
                     save_email_signatures([s for s in signatures if str(s.get("id")) != target])
                     st.rerun(scope="fragment")
-    elif page == "Chamados":
+    elif page == NAV_TICKETS:
         if not can_access_tickets():
             st.error("Você não tem permissão para acessar os chamados.")
             st.stop()
@@ -6726,7 +6739,7 @@ def _render_main_page_content():
             ticket_client_label = filter_cols[0].selectbox("Cliente", list(ticket_client_options), key="ticket_client_filter", on_change=_on_ticket_client_filter_change,
                                                            help="Mostra os chamados do cliente escolhido. 'Todos os clientes' lista tudo o que você pode acessar; a escolha fica salva no seu perfil.")
             ticket_search = filter_cols[1].text_input("Buscar chamado", placeholder="Título, cliente, máquina ou solicitante", key="ticket_search_query").strip()
-            priority_filter = filter_cols[2].selectbox("Prioridade", ["Todas", "Urgente", "Alta", "Normal", "Baixa"], key="ticket_priority_filter")
+            priority_filter = filter_cols[2].selectbox("Prioridade", [FILTER_ALL, *TICKET_PRIORITIES], key="ticket_priority_filter", format_func=label_func({}, empty_label=TICKET_PRIORITY_ALL_LABEL))
             assignee_filter = filter_cols[3].selectbox("Responsável", list(assignee_labels), key="ticket_assignee_filter")
             reset_page_on_signature_change(
                 st.session_state,
@@ -6743,7 +6756,7 @@ def _render_main_page_content():
                 elif selected_client_value != "all":
                     t_conds.append("t.client_id=%s")
                     t_params.append(int(selected_client_value))
-                if priority_filter != "Todas":
+                if priority_filter:
                     t_conds.append("t.priority=%s")
                     t_params.append(priority_filter)
                 if ticket_search:
@@ -7123,27 +7136,27 @@ def _render_main_page_content():
                             activity_mode = top_cols[0].selectbox("Tipo", kind_options, key=kind_key,
                                                                   help="A atividade de máquina entra no histórico da máquina associada ao chamado.")
                             activity_day = top_cols[1].date_input("Data da atividade", value=date.today(), key=f"ticket_unified_date_{tid}_{activity_gen}")
-                            time_mode = top_cols[2].selectbox("Tempo", ["Não informado", "Início e fim", "Cronômetro"], key=f"ticket_time_mode_{tid}_{activity_gen}",
-                                                              help="Sem tempo, a atividade não soma minutos no relatório de tempo de atendimento.")
+                            time_mode_key = f"ticket_time_mode_{tid}_{activity_gen}"
+                            if time_mode_code(st.session_state.get(time_mode_key)) != st.session_state.get(time_mode_key):
+                                st.session_state[time_mode_key] = time_mode_code(st.session_state.get(time_mode_key))
+                            time_mode = time_mode_code(top_cols[2].selectbox("Tempo", list(TIME_MODE_OPTIONS), key=time_mode_key, format_func=label_func(TIME_MODE_LABELS),
+                                                              help="Sem tempo, a atividade não soma minutos no relatório de tempo de atendimento."))
                             work_start = work_end = None
-                            if time_mode == "Início e fim":
+                            if time_mode == TIME_MODE_RANGE:
                                 time_cols = st.columns(2)
                                 work_start = time_cols[0].time_input("Hora de início", value=None, key=f"ticket_unified_start_{tid}_{activity_gen}")
                                 work_end = time_cols[1].time_input("Hora de fim", value=None, key=f"ticket_unified_end_{tid}_{activity_gen}")
-                            elif time_mode == "Cronômetro":
+                            elif time_mode == TIME_MODE_STOPWATCH:
                                 _ticket_stopwatch_fragment(tid)
                             activity_description = st.text_area("Descrição da atividade", max_chars=MAX_ACTIVITY_DESCRIPTION, height=100, key=f"ticket_unified_desc_{tid}_{activity_gen}")
                             category_cols = st.columns(3)
-                            activity_service_mode = category_cols[0].selectbox("Forma de atendimento", ["Não informado", *SERVICE_MODES], key=f"ticket_work_mode_{tid}_{activity_gen}")
-                            activity_cause = category_cols[1].selectbox("Causa", ["Não informada", *WORK_CAUSES], key=f"ticket_work_cause_{tid}_{activity_gen}")
+                            activity_service_mode = category_cols[0].selectbox("Forma de atendimento", [FILTER_ALL, *SERVICE_MODES], key=f"ticket_work_mode_{tid}_{activity_gen}", format_func=label_func({}, empty_label="Não informado"))
+                            activity_cause = category_cols[1].selectbox("Causa", [FILTER_ALL, *WORK_CAUSES], key=f"ticket_work_cause_{tid}_{activity_gen}", format_func=label_func({}, empty_label="Não informada"))
                             result_widget_key = f"ticket_work_result_{tid}_{activity_gen}"
-                            result_options = ["Não informado", *WORK_RESULTS]
+                            result_options = [FILTER_ALL, *WORK_RESULTS]
                             if st.session_state.get(result_widget_key) not in result_options:
-                                st.session_state[result_widget_key] = "Não informado"
-                            activity_result = category_cols[2].selectbox("Resultado do atendimento", result_options, key=result_widget_key, help="Descreve somente o desfecho operacional desta atividade; o status do chamado muda no painel Resumo do chamado.")
-                            activity_service_mode = "" if activity_service_mode == "Não informado" else activity_service_mode
-                            activity_cause = "" if activity_cause == "Não informada" else activity_cause
-                            activity_result = "" if activity_result == "Não informado" else activity_result
+                                st.session_state[result_widget_key] = FILTER_ALL
+                            activity_result = category_cols[2].selectbox("Resultado do atendimento", result_options, key=result_widget_key, format_func=label_func({}, empty_label="Não informado"), help="Descreve somente o desfecho operacional desta atividade; o status do chamado muda no painel Resumo do chamado.")
                             confirm_executed = True
                             if activity_mode == "Atividade de máquina executada":
                                 st.warning("A atividade será registrada no histórico da máquina associada ao chamado.")
@@ -7198,8 +7211,8 @@ def _render_main_page_content():
                                 if not ticket_lock_owned:
                                     st.error("O bloqueio do chamado expirou. Nenhuma alteração foi salva; abra o chamado novamente.")
                                     st.stop()
-                                stopwatch_state = st.session_state.get(f"ticket_stopwatch_{tid}") if time_mode == "Cronômetro" else None
-                                if time_mode == "Cronômetro":
+                                stopwatch_state = st.session_state.get(f"ticket_stopwatch_{tid}") if time_mode == TIME_MODE_STOPWATCH else None
+                                if time_mode == TIME_MODE_STOPWATCH:
                                     stopped = (stopwatch_state or {}).get("stopped") or {}
                                     try:
                                         start_text, end_text = activity_time_fields(time_mode, stopped.get("start"), stopped.get("end"))
@@ -7261,7 +7274,7 @@ def _render_main_page_content():
                                     notice += " Aviso enviado ao cliente." if not customer_notice.get("failed") else " O aviso ao cliente falhou."
                                     if customer_notice.get("failed"):
                                         st.session_state["ticket_client_notice_failed"] = customer_notice.get("error") or "erro desconhecido"
-                                if time_mode == "Cronômetro":
+                                if time_mode == TIME_MODE_STOPWATCH:
                                     st.session_state.pop(f"ticket_stopwatch_{tid}", None)
                                 touch_ui_record_lock("ticket", tid)
                                 st.session_state[f"ticket_activity_notice_{tid}"] = notice
@@ -7863,7 +7876,7 @@ def _render_main_page_content():
                     elif delete_request_col.button("Excluir chamado…", key=f"request_delete_ticket_{ticket['id']}", disabled=not ticket_lock_owned):
                         st.session_state["pending_ticket_delete_id"] = ticket["id"]
                         st.rerun(scope="fragment")
-    elif page == "Usuários":
+    elif page == NAV_USERS:
         if not is_admin():
             st.error("Acesso restrito a administradores.")
             st.stop()
@@ -7915,14 +7928,17 @@ def _render_main_page_content():
                     else:
                         st.success(f"Tempo de abandono de edição atualizado para {saved_timeout} minuto(s).")
                         st.rerun(scope="fragment")
-        role_labels = {"Usuário": "operator", "Visualizador": "viewer", "Visualizador de painéis": "viewer", "Administrador": "admin"}
+        role_labels = ROLE_LABELS  # rótulo exibido → código (perfil de edição)
         all_clients_for_scope = get_clients(respect_scope=False)
         scope_client_map = client_selector_options(all_clients_for_scope)
         scope_label_by_id = {cid: lbl for lbl, cid in scope_client_map.items()}
         with st.expander("Criar usuário", expanded=True):
-            role_new_label = st.selectbox("Perfil da nova conta", list(role_labels), key="new_user_role")
-            role_new_value = role_labels[role_new_label]
-            dashboard_viewer_new = role_new_label == "Visualizador de painéis"
+            new_role_key = "new_user_role"
+            if role_code(st.session_state.get(new_role_key)) != st.session_state.get(new_role_key):
+                st.session_state[new_role_key] = role_code(st.session_state.get(new_role_key))
+            role_new_code = st.selectbox("Perfil da nova conta", list(ROLE_OPTIONS), key=new_role_key, format_func=label_func(ROLE_LABELS))
+            role_new_value = ROLE_VIEWER if role_new_code == ROLE_DASHBOARD_VIEWER else role_new_code
+            dashboard_viewer_new = role_new_code == ROLE_DASHBOARD_VIEWER
             with st.form("create_user_form"):
                 c1, c2 = st.columns(2)
                 username_new = c1.text_input("Nome de usuário")
@@ -8047,10 +8063,13 @@ def _render_main_page_content():
                         audit_event("ADMIN_UNLOCK_USER_LOGIN", "user", account["id"], {"username": account["username"]})
                         st.success("Bloqueio de login removido.")
                         st.rerun(scope="fragment")
-                role_current_label = account_role_label if account_role_label in role_labels else "Usuário"
-                role_edit_label = st.selectbox("Perfil", list(role_labels), index=list(role_labels).index(role_current_label), key=f"edit_user_role_{account['id']}")
-                role_edit_value = role_labels[role_edit_label]
-                dashboard_viewer_edit = role_edit_label == "Visualizador de painéis"
+                role_current_code = ROLE_DASHBOARD_VIEWER if account_role_label == ROLE_LABELS[ROLE_DASHBOARD_VIEWER] else role_code(account_role_label)
+                edit_role_key = f"edit_user_role_{account['id']}"
+                if role_code(st.session_state.get(edit_role_key)) != st.session_state.get(edit_role_key):
+                    st.session_state[edit_role_key] = role_current_code
+                role_edit_code = st.selectbox("Perfil", list(ROLE_OPTIONS), key=edit_role_key, format_func=label_func(ROLE_LABELS))
+                role_edit_value = ROLE_VIEWER if role_edit_code == ROLE_DASHBOARD_VIEWER else role_edit_code
+                dashboard_viewer_edit = role_edit_code == ROLE_DASHBOARD_VIEWER
                 with st.form(f"edit_user_{account['id']}"):
                     fullname_edit = st.text_input("Nome completo", account["full_name"])
                     if dashboard_viewer_edit:
@@ -8242,7 +8261,7 @@ def _render_main_page_content():
                     st.session_state["pending_user_delete_id"] = account["id"]
                     st.rerun(scope="fragment")
 
-    elif page == "Auditoria":
+    elif page == NAV_AUDIT:
         if not is_admin():
             st.error("Auditoria disponível somente para administradores.")
             st.stop()
@@ -8324,7 +8343,7 @@ def _render_main_page_content():
         if st.session_state.get("audit_pdf"):
             st.download_button("Baixar PDF da auditoria", data=st.session_state["audit_pdf"], file_name=st.session_state["audit_pdf_filename"], mime="application/pdf", key="download_audit_pdf")
 
-    elif page == "Certificado HTTPS":
+    elif page == NAV_HTTPS_CERT:
         if not is_admin():
             st.error("O gerenciamento do certificado HTTPS está disponível somente para administradores.")
             st.stop()
@@ -8412,7 +8431,7 @@ def _render_main_page_content():
             except Exception as exc:
                 st.error(f"Não foi possível gerar o certificado: {exc}")
 
-    elif page == "Backup e restauração":
+    elif page == NAV_BACKUP:
         if not is_admin():
             st.error("Backup e restauração disponíveis somente para administradores.")
             st.stop()
@@ -8446,7 +8465,7 @@ def _render_main_page_content():
                             st.success(f"Modo de manutenção ativado. Sessões revogadas: {revoked}.")
                             st.rerun(scope="fragment")
         if st.button("Recriar banco de dados", key="open_recreate_database_from_backup", type="secondary"):
-            st.session_state.current_page = "Recriar banco"
+            st.session_state.current_page = NAV_RECREATE_DB
             st.rerun(scope="app")
         with st.form("encrypted_backup_form"):
             backup_password = st.text_input("Senha forte do backup (mínimo 12 caracteres)", type="password")
@@ -8628,7 +8647,7 @@ def _render_main_page_content():
                 audit_event("RESTORE_FAILED", "database", details={"error": str(exc)[:300]})
                 st.error(f"Falha ao restaurar: {exc}")
 
-    if page == "Recriar banco":
+    if page == NAV_RECREATE_DB:
         if not is_admin():
             st.error("Somente administradores podem recriar os dados.")
             st.stop()
@@ -8657,7 +8676,7 @@ def _render_main_page_content():
                     except Exception as exc:
                         st.error(f"Não foi possível recriar o banco: {exc}")
 
-    elif page == "Minha empresa":
+    elif page == NAV_COMPANY:
         if not is_admin():
             st.error("Acesso restrito a administradores.")
             st.stop()
@@ -8720,7 +8739,7 @@ def _render_main_page_content():
                         st.success("Dados da empresa prestadora salvos.")
                         st.rerun(scope="fragment")
 
-    elif page == "Visão geral":
+    elif page == NAV_OVERVIEW:
         all_machines = get_machines()
         machine_total = len(all_machines)
         client_total = len(clients)
@@ -8782,7 +8801,7 @@ def _render_main_page_content():
             st.info("Ainda não há acessos cadastrados.")
 
 
-    elif page == "Relatórios":
+    elif page == NAV_REPORTS:
         if not can_access_reports():
             st.error("Você não tem permissão para acessar os relatórios.")
             st.stop()
@@ -8823,10 +8842,11 @@ def _render_main_page_content():
         custom_report_title = report_settings.get("report_title", "") or ""
         report_company_name = report_settings.get("company_name", "") or provider_name
         report_logo_bytes = saved_report_logo
-        report_scope_options = ["Geral — todos os clientes", "Individual — um cliente"]
+        report_scope_labels = {"general": "Geral — todos os clientes", "individual": "Individual — um cliente", "monitoring": "Monitoramento — relatórios personalizados"}
+        report_scope_options = ["general", "individual"]
         if can_access_module("monitoring"):
-            report_scope_options.append("Monitoramento — relatórios personalizados")
-        report_scope = st.selectbox("Escopo", report_scope_options)
+            report_scope_options.append("monitoring")
+        report_scope = st.selectbox("Escopo", report_scope_options, format_func=label_func(report_scope_labels))
         with st.expander("Tempo de atendimento e classificação das atividades", expanded=False):
             period_cols = st.columns(2)
             work_period_start = period_cols[0].date_input("Início do período", value=date.today().replace(day=1), key="ticket_work_report_start")
@@ -8850,7 +8870,7 @@ def _render_main_page_content():
                     st.download_button("Baixar CSV de atividades", report_work_df.to_csv(index=False).encode("utf-8-sig"), file_name=f"relatorio-tempo-atendimento-{work_period_start.isoformat()}-{work_period_end.isoformat()}.csv", mime="text/csv", key="download_ticket_work_report")
                 else:
                     st.info("Não há atividades classificadas no período selecionado.")
-        if report_scope.startswith("Monitoramento"):
+        if report_scope == "monitoring":
             mon_enriched, mon_snmp_rows = load_monitoring_snapshot_for_reports(db, DB_PATH, current_user_allowed_client_ids())
             render_monitoring_reports_ui(
                 st,
@@ -8912,18 +8932,19 @@ def _render_main_page_content():
                 st.error(str(exc))
                 return "", "", False, newest_first
 
-        if report_scope.startswith("Geral"):
-            report_category = st.selectbox("Tipo de relatório geral", ["Geral", "Estatísticas da visão geral", "Máquinas", "Contratos", "Valores"])
-            if report_category in ("Estatísticas da visão geral", "Máquinas") and report_machine_total > MAX_REPORT_MACHINE_ROWS:
+        if report_scope == "general":
+            report_category = st.selectbox("Tipo de relatório geral", ["general", "overview_stats", "machines", "contracts", "values"],
+                                           format_func=label_func({"general": "Geral", "overview_stats": "Estatísticas da visão geral", "machines": "Máquinas", "contracts": "Contratos", "values": "Valores"}))
+            if report_category in ("overview_stats", "machines") and report_machine_total > MAX_REPORT_MACHINE_ROWS:
                 report_limit_exceeded = True
-            include_activities = st.checkbox("Incluir atividades no relatório", value=True, key="general_report_include_activities") if report_category == "Máquinas" else False
+            include_activities = st.checkbox("Incluir atividades no relatório", value=True, key="general_report_include_activities") if report_category == "machines" else False
             if include_activities:
                 activity_date_from, activity_date_to, period_valid, activities_newest_first = show_activity_period("general")
             with db() as conn:
                 machine_counts = {row["client_id"]: row["machine_count"] for row in conn.execute("SELECT client_id,COUNT(*) AS machine_count FROM machines GROUP BY client_id")}
             monthly_total = sum(float(client["monthly_fee"] or 0) for client in clients)
             report_summary = [f"Clientes cadastrados: {len(clients)}", f"Máquinas cadastradas: {report_machine_total}"]
-            if report_category == "Estatísticas da visão geral":
+            if report_category == "overview_stats":
                 report_title = "Relatório de estatísticas da visão geral"
                 average_machines = report_machine_total / len(clients) if clients else 0
                 with db() as conn:
@@ -8965,12 +8986,12 @@ def _render_main_page_content():
                     {"title": "Serviços cadastrados", "headers": ["Serviço", "Ocorrências"], "rows": service_rows or [["Nenhum serviço cadastrado", 0]], "chart": build_horizontal_bar_chart(service_rows), "description": "Serviços declarados nos cadastros das máquinas."},
                     {"title": "Acessos cadastrados", "headers": ["Tipo de acesso / serviço", "Acessos"], "rows": access_rows or [["Nenhum acesso cadastrado", 0]], "chart": build_horizontal_bar_chart(access_rows), "description": "Contagem de registros de acesso por tipo/serviço. Senhas não são consultadas nem incluídas."},
                 ]
-            elif report_category == "Geral":
+            elif report_category == "general":
                 report_title = "Relatório geral de clientes"
                 rows = [[company_label(client), client["name"], client["contract_type"] or "—", display_date(client["contract_expiration"]) or "—", client["sla"] or "—", str(machine_counts.get(client["id"], 0)), currency(client["monthly_fee"])] for client in clients]
                 report_summary.append(f"Valor mensal contratado: {currency(monthly_total)}")
                 report_sections = [{"title": "Resumo por cliente", "headers": ["Empresa", "Contato", "Contrato", "Vencimento", "SLA", "Máquinas", "Valor mensal"], "rows": rows}]
-            elif report_category == "Máquinas":
+            elif report_category == "machines":
                 report_title = "Relatório geral de máquinas"
                 machine_rows = [[f"{machine['client_company'] or machine['client_name']}", f"{machine_number_label(machine['client_machine_number'])}", machine["name"], machine["ip_address"] or "—", machine["operating_system"] or "—", machine["services"] or "—", machine_virtualization_summary(machine), machine["notes"] or "—"] for machine in all_report_machines]
                 report_sections = [{"title": "Máquinas de todos os clientes", "headers": ["Empresa", "ID", "Nome", "IP", "Sistema", "Serviços", "Virtualização", "Observações"], "rows": machine_rows}]
@@ -9011,9 +9032,11 @@ def _render_main_page_content():
                 client_labels = client_selector_options(clients)
                 selected_client_label = st.selectbox("Cliente", list(client_labels))
                 client_for_report = next(client for client in clients if int(client["id"]) == client_labels[selected_client_label])
-                individual_type = st.selectbox("Conteúdo", ["Contrato e valores", "Todas as máquinas", "Máquinas específicas", "Completo (contrato, valores e máquinas)", "Estatísticas de sistemas operacionais e serviços", "Somente atividades"])
-                machine_content_types = ("Todas as máquinas", "Máquinas específicas", "Completo (contrato, valores e máquinas)")
-                include_activities = individual_type == "Somente atividades"
+                individual_type = st.selectbox("Conteúdo", ["contract_values", "all_machines", "specific_machines", "complete", "os_stats", "activities_only"],
+                    format_func=label_func({"contract_values": "Contrato e valores", "all_machines": "Todas as máquinas", "specific_machines": "Máquinas específicas",
+                                            "complete": "Completo (contrato, valores e máquinas)", "os_stats": "Estatísticas de sistemas operacionais e serviços", "activities_only": "Somente atividades"}))
+                machine_content_types = ("all_machines", "specific_machines", "complete")
+                include_activities = individual_type == "activities_only"
                 include_machine_accesses = False
                 if individual_type in machine_content_types:
                     include_activities = st.checkbox("Incluir atividades no relatório", value=True, key=f"individual_include_activities_{client_for_report['id']}_{individual_type}")
@@ -9025,30 +9048,30 @@ def _render_main_page_content():
                         )
                     else:
                         st.caption("A inclusão de dados de acesso exige perfil autorizado a visualizar acessos.")
-                machine_related_report = individual_type in machine_content_types or individual_type in ("Estatísticas de sistemas operacionais e serviços", "Somente atividades")
+                machine_related_report = individual_type in machine_content_types or individual_type in ("os_stats", "activities_only")
                 if machine_related_report:
                     client_machine_total = get_machine_count(client_id=client_for_report["id"])
                     client_machines = get_machines(limit=MAX_REPORT_MACHINE_ROWS + 1, client_id=client_for_report["id"])
                     if client_machine_total > MAX_REPORT_MACHINE_ROWS:
                         report_limit_exceeded = True
                         st.warning(f"Este cliente possui {client_machine_total} máquinas; relatórios individuais com dados de máquinas são limitados a {MAX_REPORT_MACHINE_ROWS} registros por PDF.")
-                if individual_type == "Máquinas específicas":
+                if individual_type == "specific_machines":
                     machine_options = {f"{machine_number_label(machine['client_machine_number'])} · {machine['name']} · {machine['operating_system'] or machine['category'] or 'Sistema não informado'}": machine["id"] for machine in client_machines}
                     selected_labels = st.multiselect("Selecione uma ou mais máquinas", list(machine_options))
                     selected_machine_ids = [machine_options[label] for label in selected_labels]
                     client_machines = [machine for machine in client_machines if machine["id"] in selected_machine_ids]
                 if include_activities:
                     activity_date_from, activity_date_to, period_valid, activities_newest_first = show_activity_period("individual")
-                report_title = f"Relatório de {company_label(client_for_report)} — {individual_type}"
+                report_title = f"Relatório de {company_label(client_for_report)} — {label_func({"contract_values": "Contrato e valores", "all_machines": "Todas as máquinas", "specific_machines": "Máquinas específicas", "complete": "Completo (contrato, valores e máquinas)", "os_stats": "Estatísticas de sistemas operacionais e serviços", "activities_only": "Somente atividades"})(individual_type)}"
                 report_summary = [f"Cliente: {company_label(client_for_report)}", f"Contato: {client_for_report['name']}"]
-                if individual_type in ("Contrato e valores", "Completo (contrato, valores e máquinas)"):
+                if individual_type in ("contract_values", "complete"):
                     st.caption("A projeção considera os dias restantes até o vencimento do contrato; sem vencimento, vai até 31/12 do ano corrente. Meses parciais são proporcionais aos dias e contratos vencidos têm projeção zero.")
                     report_sections.append({"title": "Contrato", "headers": ["Tipo", "Vencimento", "SLA"], "rows": [[client_for_report["contract_type"] or "—", display_date(client_for_report["contract_expiration"]) or "—", client_for_report["sla"] or "—"]]})
                     projected, _, cutoff_label = project_contract_value(client_for_report["monthly_fee"], client_for_report["contract_expiration"])
                     report_sections.append({"title": "Valores", "headers": ["Valor mensal", "Projeção estimada", "Projetado até", "Forma de pagamento"], "rows": [[currency(client_for_report["monthly_fee"]), currency(projected), cutoff_label, client_for_report["payment_type"] or "—"]], "description": "Estimativa proporcional aos dias, do dia de emissão até o limite indicado; contratos vencidos têm projeção zero."})
                 if individual_type in machine_content_types:
                     machine_rows = [[f"{machine_number_label(machine['client_machine_number'])}", machine["name"], machine["hostname"] or "—", machine["ip_address"] or "—", machine["operating_system"] or "—", machine["category"] or "—", machine["services"] or "—", machine_virtualization_summary(machine), machine["serial_number"] or "—", machine["notes"] or "—"] for machine in client_machines]
-                    report_sections.append({"title": "Máquinas selecionadas" if individual_type == "Máquinas específicas" else "Máquinas do cliente", "headers": ["ID", "Nome", "Hostname", "IP", "Sistema", "Tipo", "Serviços", "Virtualização", "Nº de série", "Observações"], "rows": machine_rows})
+                    report_sections.append({"title": "Máquinas selecionadas" if individual_type == "specific_machines" else "Máquinas do cliente", "headers": ["ID", "Nome", "Hostname", "IP", "Sistema", "Tipo", "Serviços", "Virtualização", "Nº de série", "Observações"], "rows": machine_rows})
                     if include_machine_accesses:
                         access_rows = build_machine_access_report_rows(client_machines)
                         report_sections.append({
@@ -9057,7 +9080,7 @@ def _render_main_page_content():
                             "rows": access_rows,
                             "description": "As senhas não são consultadas nem incluídas neste relatório.",
                         })
-                elif individual_type == "Estatísticas de sistemas operacionais e serviços":
+                elif individual_type == "os_stats":
                     report_summary.append(f"Máquinas analisadas: {len(client_machines)}")
                     report_sections.extend(build_client_statistics_sections(client_machines))
                 if include_activities:
@@ -9098,14 +9121,14 @@ def _render_main_page_content():
                 safe_name = re.sub(r"[^A-Za-z0-9_-]+", "_", effective_report_title).strip("_").lower() or "relatorio"
                 st.session_state.report_pdf = pdf_bytes
                 st.session_state.report_filename = f"{safe_name}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.pdf"
-                details = {"scope": "general" if report_scope.startswith("Geral") else "individual", "title": effective_report_title, "client_id": client_for_report["id"] if client_for_report else None, "machine_count": sum(len(section["rows"]) for section in report_sections if "Máquinas" in section["title"]), "activity_count": sum(len(section["rows"]) for section in report_sections if "Atividades" in section["title"]), "access_count": sum(len(section["rows"]) for section in report_sections if section["title"].startswith("Acessos cadastrados por máquina")), "accesses_included": include_machine_accesses, "activity_date_from": activity_date_from, "activity_date_to": activity_date_to}
+                details = {"scope": "general" if report_scope == "general" else "individual", "title": effective_report_title, "client_id": client_for_report["id"] if client_for_report else None, "machine_count": sum(len(section["rows"]) for section in report_sections if "Máquinas" in section["title"]), "activity_count": sum(len(section["rows"]) for section in report_sections if "Atividades" in section["title"]), "access_count": sum(len(section["rows"]) for section in report_sections if section["title"].startswith("Acessos cadastrados por máquina")), "accesses_included": include_machine_accesses, "activity_date_from": activity_date_from, "activity_date_to": activity_date_to}
                 audit_event("GENERATE_REPORT", "report", effective_report_title, details)
             except Exception as exc:
                 st.error(f"Não foi possível gerar o relatório: {exc}")
         if st.session_state.get("report_pdf"):
             st.download_button("Baixar relatório PDF", data=st.session_state.report_pdf, file_name=st.session_state.report_filename, mime="application/pdf", key="download_report_pdf")
 
-    elif page == "Visualizar clientes":
+    elif page == NAV_CLIENTS_VIEW:
         if not can_access_module("clients"):
             st.error("Você não tem permissão para visualizar clientes.")
             st.stop()
@@ -9120,7 +9143,7 @@ def _render_main_page_content():
             if acquire_ui_record_lock("client", "__new__"):
                 st.session_state["active_record_edit"] = ("new_client", 0)
                 st.session_state["client_return_to_tiles"] = True
-                st.session_state.current_page = "Cadastrar clientes"
+                st.session_state.current_page = NAV_CLIENTS_CREATE
                 st.rerun(scope="fragment")
             else:
                 st.error("Não foi possível abrir o cadastro agora. Tente novamente.")
@@ -9187,22 +9210,22 @@ def _render_main_page_content():
                                 if acquire_ui_record_lock("client", client["id"]):
                                     st.session_state["active_record_edit"] = ("client", client["id"])
                                     st.session_state["client_return_to_tiles"] = True
-                                    st.session_state.current_page = "Cadastrar clientes"
+                                    st.session_state.current_page = NAV_CLIENTS_CREATE
                                     st.rerun(scope="fragment")
                                 else:
                                     st.error("Este cliente está sendo editado em outra sessão. Tente novamente mais tarde.")
 
-    elif page == "Cadastrar clientes":
+    elif page == NAV_CLIENTS_CREATE:
         active_edit = st.session_state.get("active_record_edit")
         if st.session_state.get("client_return_to_tiles") and active_edit is None:
             st.session_state.pop("client_return_to_tiles", None)
-            st.session_state.current_page = "Visualizar clientes"
+            st.session_state.current_page = NAV_CLIENTS_VIEW
             st.rerun(scope="fragment")
         if not can_edit_module("clients"):
             st.error("Você não tem permissão para cadastrar ou editar clientes.")
             st.stop()
         if not isinstance(active_edit, (tuple, list)) or active_edit[0] not in ("new_client", "client"):
-            st.session_state.current_page = "Visualizar clientes"
+            st.session_state.current_page = NAV_CLIENTS_VIEW
             st.rerun(scope="fragment")
         new_target = ("new_client", 0)
         st.subheader("Cliente · edição" if active_edit[0] == "client" else "Cadastrar cliente")
@@ -9441,7 +9464,7 @@ def _render_main_page_content():
                 if client["notes"]:
                     st.caption(f"Observações ({len(client['notes'])}/{MAX_NOTES})")
 
-    elif page == "Visualizar máquinas":
+    elif page == NAV_MACHINES_VIEW:
         if not can_access_module("machines"):
             st.error("Você não tem permissão para visualizar máquinas.")
             st.stop()
@@ -9455,14 +9478,14 @@ def _render_main_page_content():
             if acquire_ui_record_lock("machine", "__new__"):
                 st.session_state["active_record_edit"] = ("new_machine", 0)
                 st.session_state["machine_return_to_tiles"] = True
-                st.session_state.current_page = "Cadastrar máquinas"
+                st.session_state.current_page = NAV_MACHINES_CREATE
                 st.rerun(scope="fragment")
             else:
                 st.error("Não foi possível abrir o cadastro agora. Tente novamente.")
         if selected_machine_id is None:
             companies = get_companies()
             company_col, size_col, page_col = st.columns([2.2, 1, 1])
-            selected_company = company_col.selectbox("Filtrar por empresa", ["Todas as empresas", *companies], key="machine_view_company_filter") if companies else "Todas as empresas"
+            selected_company = company_col.selectbox("Filtrar por empresa", [FILTER_ALL, *companies], key="machine_view_company_filter", format_func=label_func({}, empty_label=COMPANY_ALL_LABEL)) if companies else FILTER_ALL
             total_view_machines = get_machine_count(selected_company)
             view_page_size = size_col.selectbox("Máquinas por página", [25, 50, 100], index=1, key="machine_view_page_size")
             page_count = max(1, (int(total_view_machines) + int(view_page_size) - 1) // int(view_page_size))
@@ -9525,16 +9548,16 @@ def _render_main_page_content():
                             if acquire_ui_record_lock("machine", machine["id"]):
                                 st.session_state["active_record_edit"] = ("machine", machine["id"])
                                 st.session_state["machine_return_to_tiles"] = True
-                                st.session_state.current_page = "Cadastrar máquinas"
+                                st.session_state.current_page = NAV_MACHINES_CREATE
                                 st.rerun(scope="fragment")
                             else:
                                 st.error("Este registro está sendo editado em outra sessão. Tente novamente mais tarde.")
 
 
-    elif page == "Cadastrar máquinas":
+    elif page == NAV_MACHINES_CREATE:
         if st.session_state.get("machine_return_to_tiles") and st.session_state.get("active_record_edit") is None:
             st.session_state.pop("machine_return_to_tiles", None)
-            st.session_state.current_page = "Visualizar máquinas"
+            st.session_state.current_page = NAV_MACHINES_VIEW
             st.rerun(scope="fragment")
         if not can_edit_module("machines"):
             st.error("Você não tem permissão para cadastrar ou editar máquinas.")
@@ -9744,7 +9767,7 @@ def _render_main_page_content():
             st.caption("Edição da máquina selecionada")
         else:
             companies = get_companies()
-            selected_company = st.selectbox("Filtrar por empresa", ["Todas as empresas", *companies], key="machine_company_filter") if companies else "Todas as empresas"
+            selected_company = st.selectbox("Filtrar por empresa", [FILTER_ALL, *companies], key="machine_company_filter", format_func=label_func({}, empty_label=COMPANY_ALL_LABEL)) if companies else FILTER_ALL
             total_machines = get_machine_count(selected_company)
             edit_page_size, edit_page_number = machine_pagination_controls(total_machines, "machine_edit_list")
             machines = get_machines(selected_company, limit=edit_page_size, offset=(edit_page_number - 1) * edit_page_size)
@@ -10101,7 +10124,7 @@ def _render_main_page_content():
                                     st.session_state.pop("active_machine_activity_edit_id", None)
                                 st.rerun(scope="fragment")
 
-    elif page == "Visualizar acessos":
+    elif page == NAV_ACCESSES_VIEW:
         if not can_access_module("accesses"):
             st.error("Você não tem permissão para visualizar acessos.")
             st.stop()
@@ -10111,17 +10134,17 @@ def _render_main_page_content():
             if acquire_ui_record_lock("access", "__new__"):
                 st.session_state["active_record_edit"] = ("new_access", 0)
                 st.session_state["access_return_to_tiles"] = True
-                st.session_state.current_page = "Cadastrar acessos"
+                st.session_state.current_page = NAV_ACCESSES_CREATE
                 st.rerun(scope="fragment")
             else:
                 st.error("Não foi possível abrir o cadastro agora. Tente novamente.")
         if selected_access_id is None:
             companies = get_companies()
             access_company_col, access_size_col, access_page_col = st.columns([2.2, 1, 1])
-            selected_company = access_company_col.selectbox("Filtrar por empresa", ["Todas as empresas", *companies], key="view_access_company_filter") if companies else "Todas as empresas"
+            selected_company = access_company_col.selectbox("Filtrar por empresa", [FILTER_ALL, *companies], key="view_access_company_filter", format_func=label_func({}, empty_label=COMPANY_ALL_LABEL)) if companies else FILTER_ALL
             access_page_size = access_size_col.selectbox("Acessos por página", [25, 50, 100], index=1, key="view_access_page_size")
         else:
-            selected_company = "Todas as empresas"
+            selected_company = FILTER_ALL
             access_page_size, access_page_number = 1, 1
         access_query = "SELECT a.id,a.machine_id,a.service_name,a.username,a.url,a.notes,m.id AS machine_pk,m.name AS machine_name,m.client_machine_number AS machine_id_display,c.name AS client_name,c.company AS client_company FROM accesses a JOIN machines m ON m.id=a.machine_id JOIN clients c ON c.id=m.client_id"
         with db() as conn:
@@ -10129,7 +10152,7 @@ def _render_main_page_content():
             if selected_access_id is not None:
                 va_conds.append("a.id=%s")
                 va_params.append(int(selected_access_id))
-            if selected_company != "Todas as empresas":
+            if not is_company_all(selected_company):
                 va_conds.append("COALESCE(NULLIF(c.company,''),c.name)=%s")
                 va_params.append(selected_company)
             va_scope, va_scope_params = sql_client_filter("m.client_id", current_user_allowed_client_ids(conn))
@@ -10223,15 +10246,15 @@ def _render_main_page_content():
                                 if acquire_ui_record_lock("access", access["id"]):
                                     st.session_state["active_record_edit"] = ("access", access["id"])
                                     st.session_state["access_return_to_tiles"] = True
-                                    st.session_state.current_page = "Cadastrar acessos"
+                                    st.session_state.current_page = NAV_ACCESSES_CREATE
                                     st.rerun(scope="fragment")
                                 else:
                                     st.error("Este acesso está sendo editado em outra sessão. Tente novamente mais tarde.")
 
-    elif page == "Cadastrar acessos":
+    elif page == NAV_ACCESSES_CREATE:
         if st.session_state.get("access_return_to_tiles") and st.session_state.get("active_record_edit") is None:
             st.session_state.pop("access_return_to_tiles", None)
-            st.session_state.current_page = "Visualizar acessos"
+            st.session_state.current_page = NAV_ACCESSES_VIEW
             st.rerun(scope="fragment")
         if not can_edit_module("accesses"):
             st.error("Você não tem permissão para cadastrar ou editar acessos.")
@@ -10317,13 +10340,13 @@ def _render_main_page_content():
             st.divider()
             st.subheader("Acessos registrados")
             companies = get_companies()
-            selected_company = st.selectbox("Filtrar acessos por empresa", ["Todas as empresas", *companies], key="access_company_filter") if companies else "Todas as empresas"
+            selected_company = st.selectbox("Filtrar acessos por empresa", [FILTER_ALL, *companies], key="access_company_filter", format_func=label_func({}, empty_label=COMPANY_ALL_LABEL)) if companies else FILTER_ALL
         else:
-            selected_company = "Todas as empresas"
+            selected_company = FILTER_ALL
         with db() as conn:
             access_query = "SELECT a.id,a.service_name,a.username,a.url,a.notes,m.id AS machine_pk,m.name AS machine_name,m.client_machine_number AS machine_id_display,c.name AS client_name,c.company AS client_company FROM accesses a JOIN machines m ON m.id=a.machine_id JOIN clients c ON c.id=m.client_id"
             ca_conds, ca_params = [], []
-            if selected_company != "Todas as empresas":
+            if not is_company_all(selected_company):
                 ca_conds.append("COALESCE(NULLIF(c.company,''),c.name)=%s")
                 ca_params.append(selected_company)
             current_access_edit = st.session_state.get("active_record_edit")

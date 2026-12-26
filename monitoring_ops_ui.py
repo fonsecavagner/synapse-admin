@@ -18,6 +18,10 @@ O módulo recebe ``st`` e as conexões prontas; a lógica de dados fica em
 ``monitoring_operations.py`` para ser testada sem Streamlit.
 """
 from __future__ import annotations
+from ui_labels import (MAINT_SCOPE_CLIENT, MAINT_SCOPE_HOST, MAINT_SCOPE_TAG, MAINT_SCOPE_OPTIONS, MAINT_SCOPE_LABELS, maintenance_scope_code,
+    MAINT_KIND_ONCE, MAINT_KIND_RECURRING, MAINT_KIND_OPTIONS, MAINT_KIND_LABELS, maintenance_kind_code,
+    MAINT_SNMP_ALL, MAINT_SNMP_SPECIFIC, MAINT_SNMP_SCOPE_OPTIONS, MAINT_SNMP_SCOPE_LABELS, maintenance_snmp_scope_code,
+    SLA_PERIOD_CURRENT_MONTH, SLA_PERIOD_PREVIOUS_MONTH, SLA_PERIOD_LAST_30, SLA_PERIOD_OPTIONS, SLA_PERIOD_LABELS, label_func)
 
 import html
 import io
@@ -675,7 +679,7 @@ def render_maintenance_tab(
                 for k in (*_maint_form_keys, "mon_maint_ds2", "mon_maint_de2"):
                     st.session_state.pop(k, None)
                 st.session_state.update({
-                    "mon_maint_name": "", "mon_maint_scope": "Cliente", "mon_maint_kind": "Pontual",
+                    "mon_maint_name": "", "mon_maint_scope": MAINT_SCOPE_CLIENT, "mon_maint_kind": MAINT_KIND_ONCE,
                     "mon_maint_suppress": True, "mon_maint_sla": True, "mon_maint_collect": True,
                 })
             with st.expander("Nova janela de manutenção", expanded=not active_rows, key="mon_exp_maint_new", on_change="rerun") as _exp_m:
@@ -684,13 +688,13 @@ def render_maintenance_tab(
                     n1, n2, n3 = st.columns([2, 1.2, 1.4], vertical_alignment="bottom")
                     m_name = n1.text_input("Nome da janela", key="mon_maint_name", max_chars=120,
                                            placeholder="Ex.: Atualização do firewall · sábado")
-                    scope = n2.selectbox("Escopo", ["Cliente", "Host", "Rótulo (tag)"], key="mon_maint_scope")
-                    kind = n3.selectbox("Tipo", ["Pontual", "Recorrente"], key="mon_maint_kind")
+                    scope = maintenance_scope_code(n2.selectbox("Escopo", list(MAINT_SCOPE_OPTIONS), key="mon_maint_scope", format_func=label_func(MAINT_SCOPE_LABELS)))
+                    kind = maintenance_kind_code(n3.selectbox("Tipo", list(MAINT_KIND_OPTIONS), key="mon_maint_kind", format_func=label_func(MAINT_KIND_LABELS)))
                     scope_client: dict[str, Any] | None = None
                     if scope in ("Cliente", "Host") and client_names:
                         s_client = st.selectbox("Cliente", list(client_names.values()), key="mon_maint_client")
                         scope_client = next((c for c in scoped_clients if client_selector_label(c) == s_client), None)
-                    elif scope == "Rótulo (tag)":
+                    elif scope == MAINT_SCOPE_TAG:
                         st.caption("O rótulo vale para os hosts (agente ou SNMP) de todos os clientes do filtro atual que tiverem esse rótulo.")
                     machine_id = 0
                     snmp_targets: list[str] = []
@@ -748,17 +752,17 @@ def render_maintenance_tab(
                                 machine_id = int(h_pick) if str(h_pick).lstrip("-").isdigit() else h_ids[0]
                                 s1, s2 = st.columns([1.2, 3.8], vertical_alignment="bottom")
                                 snmp_scope = s1.selectbox(
-                                    "Alvos SNMP deste host", ["Todos os alvos SNMP coletados", "Alvos SNMP específicos"],
-                                    key="mon_maint_snmp_scope",
+                                    "Alvos SNMP deste host", list(MAINT_SNMP_SCOPE_OPTIONS),
+                                    key="mon_maint_snmp_scope", format_func=label_func(MAINT_SNMP_SCOPE_LABELS),
                                     help="A janela sempre cobre os itens do agente do coletor; aqui você escolhe se vale para todos os alvos SNMP ou só alguns.",
                                 )
-                                if snmp_scope == "Todos os alvos SNMP coletados":
+                                if snmp_scope == MAINT_SNMP_ALL:
                                     snmp_targets = [ops.ALL_SNMP_TARGETS]
                                 else:
                                     picked = s2.multiselect("Alvos SNMP", snmp_by_collector.get(machine_id, []),
                                                             key="mon_maint_snmp_targets", placeholder="Escolha os alvos")
                                     snmp_targets = [str(t) for t in picked]
-                    if scope == "Rótulo (tag)":
+                    if scope == MAINT_SCOPE_TAG:
                         known_tags = _known_host_tags(db_ctx, list(host_names))
                         custom_tag_label = "Outro rótulo (digitar)"
                         options = ["— Escolher rótulo —", *known_tags, custom_tag_label] if known_tags else [custom_tag_label]
@@ -768,7 +772,7 @@ def render_maintenance_tab(
                             tag = st.text_input("Rótulo (ex.: os:windows, site:matriz)", key="mon_maint_tag", max_chars=100).strip()
                         elif t_choice != options[0]:
                             tag = t_choice
-                    if kind == "Pontual":
+                    if kind == MAINT_KIND_ONCE:
                         d1, d2, d3, d4 = st.columns(4, vertical_alignment="bottom")
                         today = server_now().date()
                         start_date = d1.date_input("Início · data", value=today, key="mon_maint_start")
@@ -814,16 +818,16 @@ def render_maintenance_tab(
                             local_tz = _now_local().tzinfo
                             raw: dict[str, Any] = {
                                 "name": m_name, "client_id": int(scope_client.get("id") or 0) if scope_client else None,
-                                "machine_id": machine_id or None, "tag": tag if scope == "Rótulo (tag)" else "",
-                                "snmp_targets": snmp_targets if scope == "Host" else [],
-                                "scope_kind": target_kind if scope == "Host" else "host",
-                                "kind": "once" if kind == "Pontual" else "recurring",
+                                "machine_id": machine_id or None, "tag": tag if scope == MAINT_SCOPE_TAG else "",
+                                "snmp_targets": snmp_targets if scope == MAINT_SCOPE_HOST else [],
+                                "scope_kind": target_kind if scope == MAINT_SCOPE_HOST else "host",
+                                "kind": kind,
                                 "suppress_notifications": suppress, "exclude_sla": exclude_sla, "collect_data": collect,
                             }
-                            if scope == "Host" and target_kind == TARGET_KIND_COLLECTOR \
-                                    and st.session_state.get("mon_maint_snmp_scope") == "Alvos SNMP específicos" and not snmp_targets:
+                            if scope == MAINT_SCOPE_HOST and target_kind == TARGET_KIND_COLLECTOR \
+                                    and maintenance_snmp_scope_code(st.session_state.get("mon_maint_snmp_scope")) == MAINT_SNMP_SPECIFIC and not snmp_targets:
                                 raise ValueError("Escolha pelo menos um alvo SNMP (ou 'Todos os alvos SNMP coletados').")
-                            if kind == "Pontual":
+                            if kind == MAINT_KIND_ONCE:
                                 raw["starts_at"] = ops.utc_stamp(datetime.combine(start_date, start_time, tzinfo=local_tz))
                                 raw["ends_at"] = ops.utc_stamp(datetime.combine(end_date, end_time, tzinfo=local_tz))
                             else:
@@ -1445,19 +1449,20 @@ def render_sla_report(st: Any, *, db_ctx: Any, db_path: str, scoped_enriched: li
         prev = cursor - timedelta(days=1)
         cursor = datetime(prev.year, prev.month, 1)
     c1, c2, c3 = st.columns([1.6, 1, 1.2], vertical_alignment="bottom")
-    period_label = c1.selectbox("Período", ["Mês atual", "Mês anterior", "Últimos 30 dias"] + [m.strftime("%m/%Y") for m in months],
-                                key="mon_sla_period", persist_state="page")
+    period_label = c1.selectbox("Período", list(SLA_PERIOD_OPTIONS) + [m.strftime("%m/%Y") for m in months],
+                                key="mon_sla_period", persist_state="page",
+                                format_func=label_func({**SLA_PERIOD_LABELS, **{m.strftime("%m/%Y"): m.strftime("%m/%Y") for m in months}}))
     target = c2.number_input("Meta (%)", min_value=90.0, max_value=100.0, value=99.5, step=0.1, key="mon_sla_target")
     generate = c3.button("Gerar PDF do SLA", key="mon_sla_pdf", width="stretch")
-    if period_label == "Mês atual":
+    if period_label == SLA_PERIOD_CURRENT_MONTH:
         start = datetime(now.year, now.month, 1, tzinfo=now.tzinfo).astimezone(UTC)
         end = now.astimezone(UTC)
-    elif period_label == "Mês anterior":
+    elif period_label == SLA_PERIOD_PREVIOUS_MONTH:
         first = datetime(now.year, now.month, 1)
         prev = first - timedelta(days=1)
         start = datetime(prev.year, prev.month, 1, tzinfo=now.tzinfo).astimezone(UTC)
         end = first.astimezone(now.tzinfo).astimezone(UTC)
-    elif period_label == "Últimos 30 dias":
+    elif period_label == SLA_PERIOD_LAST_30:
         end = now.astimezone(UTC)
         start = end - timedelta(days=30)
     else:

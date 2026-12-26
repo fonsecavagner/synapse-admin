@@ -97,7 +97,7 @@ def test_template_flag_is_saved_only_after_permission_and_scope_checks(monkeypat
 def test_crm_navigation_uses_one_route_and_initial_schema_has_template_table():
     root = Path(__file__).resolve().parents[1]
     source = (root / "app.py").read_text(encoding="utf-8")
-    assert 'allowed_pages.append("CRM")' in source
+    assert 'allowed_pages.append(NAV_CRM)' in source
     assert 'allowed_pages.append("Propostas")' not in source
     assert 'crm_tabs = st.tabs(available_crm_tabs)' in source
     assert 'CREATE TABLE IF NOT EXISTS proposal_templates' in source

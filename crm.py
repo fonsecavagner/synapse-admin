@@ -286,16 +286,18 @@ def render_crm_page(st, db, user, clients, company_label, audit_event, now, curr
         column.metric(stage, count, currency(amount / 100) if amount else None)
     st.caption(f"Previsão ponderada de oportunidades abertas: {currency(weighted_cents / 100)}. Estimativa comercial; não é lançamento financeiro.")
 
-    archive_filter = st.selectbox("Oportunidades", ["Ativas", "Arquivadas", "Todas"], key="crm_archive_filter")
-    stage_filter = st.selectbox("Filtrar etapa", ["Todas", *CRM_STAGES], key="crm_stage_filter")
+    archive_filter = st.selectbox("Oportunidades", ["active", "archived", "all"], key="crm_archive_filter",
+                                  format_func=lambda v: {"active": "Ativas", "archived": "Arquivadas", "all": "Todas"}[v])
+    stage_filter = st.selectbox("Filtrar etapa", ["", *CRM_STAGES], key="crm_stage_filter",
+                                format_func=lambda v: v or "Todas")
     search_query = st.text_input("Buscar por oportunidade, empresa ou contato", max_chars=200, key="crm_search")
     where_parts = []
     query_params = []
-    if archive_filter == "Ativas":
+    if archive_filter == "active":
         where_parts.append("o.is_archived=0")
-    elif archive_filter == "Arquivadas":
+    elif archive_filter == "archived":
         where_parts.append("o.is_archived=1")
-    if stage_filter != "Todas":
+    if stage_filter:
         where_parts.append("o.stage=%s")
         query_params.append(stage_filter)
     if search_query.strip():
