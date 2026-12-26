@@ -211,8 +211,13 @@ def ensure_operations_schema(tconn: Any) -> None:
 # ---------------------------------------------------------------------------
 
 def _decode_alerts(raw: Any) -> list[dict[str, Any]]:
+    """Alertas a partir de lista, JSON ou do registro ``latest`` (campo ``alerts_json``)."""
+    if isinstance(raw, dict):
+        raw = raw.get("alerts_json")
     if isinstance(raw, list):
         return [a for a in raw if isinstance(a, dict)]
+    if isinstance(raw, (bytes, bytearray)):
+        raw = raw.decode("utf-8", "ignore")
     try:
         parsed = json.loads(raw or "[]")
     except (TypeError, ValueError):
@@ -1033,42 +1038,73 @@ def availability_from_events(
     }
 
 
+SQL_IN_CHUNK = 500
+
+
 def load_item_availability(tconn: Any, machine_id: int, start: datetime, end: datetime) -> list[dict[str, Any]]:
     """Disponibilidade por serviço monitorado da máquina a partir de monitoring_service_events."""
+    return load_item_availability_many(tconn, [int(machine_id)], start, end).get(int(machine_id), [])
+
+
+def load_item_availability_many(
+    tconn: Any, machine_ids: list[int], start: datetime, end: datetime,
+) -> dict[int, list[dict[str, Any]]]:
+    """Mesma regra de ``load_item_availability`` para várias máquinas com 2 consultas."""
+    ids = sorted({int(m) for m in machine_ids if m})
+    if not ids:
+        return {}
+    if len(ids) > SQL_IN_CHUNK:
+        merged: dict[int, list[dict[str, Any]]] = {}
+        for offset in range(0, len(ids), SQL_IN_CHUNK):
+            merged.update(load_item_availability_many(tconn, ids[offset:offset + SQL_IN_CHUNK], start, end))
+        return merged
+    placeholders = ",".join("%s" for _ in ids)
     rows = tconn.execute(
-        "SELECT service_name,previous_status,new_status,created_at FROM monitoring_service_events "
-        "WHERE machine_id=%s AND created_at>=%s ORDER BY created_at",
-        (int(machine_id), utc_stamp(start - timedelta(days=365))),
+        "SELECT machine_id,service_name,previous_status,new_status,created_at FROM monitoring_service_events "
+        f"WHERE machine_id IN ({placeholders}) AND created_at>=%s ORDER BY created_at",
+        (*ids, utc_stamp(start - timedelta(days=365))),
     ).fetchall()
     latest_rows = tconn.execute(
-        "SELECT service_name,status,updated_at FROM monitoring_service_latest WHERE machine_id=%s", (int(machine_id),)
+        "SELECT machine_id,service_name,status,updated_at FROM monitoring_service_latest "
+        f"WHERE machine_id IN ({placeholders})",
+        tuple(ids),
     ).fetchall()
-    by_service: dict[str, list[tuple[datetime, str]]] = {}
+    events_by_machine: dict[int, dict[str, list[tuple[datetime, str]]]] = {}
     for row in rows:
         r = dict(row)
         ts = parse_stamp(r["created_at"])
         if ts is None:
             continue
+        by_service = events_by_machine.setdefault(int(r["machine_id"]), {})
         by_service.setdefault(str(r["service_name"]), []).append((ts, str(r["new_status"]).upper()))
-    result = []
+    results: dict[int, list[dict[str, Any]]] = {mid: [] for mid in ids}
     for row in latest_rows:
-        r = dict(row)
-        name = str(r["service_name"])
-        events = by_service.get(name, [])
-        if not events:
-            last = parse_stamp(r["updated_at"])
-            events = [(last, str(r["status"]).upper())] if last else []
-        if not events:
-            continue
-        # Só conta o tempo a partir da primeira observação do item no período:
-        # itens novos não ganham disponibilidade de OK retroativa.
-        eff_start = max(start, events[0][0])
-        stats = availability_from_events(events, eff_start, end, initial=events[0][1])
-        stats["service_name"] = name
-        stats["current"] = str(r["status"]).upper()
-        result.append(stats)
-    result.sort(key=lambda item: item["availability"])
-    return result
+        _availability_for_item(dict(row), events_by_machine.get(int(row["machine_id"]), {}), start, end,
+                               results[int(row["machine_id"])])
+    for items in results.values():
+        items.sort(key=lambda item: item["availability"])
+    return results
+
+
+def _availability_for_item(
+    r: dict[str, Any], by_service: dict[str, list[tuple[datetime, str]]], start: datetime, end: datetime,
+    result: list[dict[str, Any]],
+) -> None:
+    """Acumula a disponibilidade de um item em ``result`` (ver ``load_item_availability_many``)."""
+    name = str(r["service_name"])
+    events = by_service.get(name, [])
+    if not events:
+        last = parse_stamp(r["updated_at"])
+        events = [(last, str(r["status"]).upper())] if last else []
+    if not events:
+        return
+    # Só conta o tempo a partir da primeira observação do item no período:
+    # itens novos não ganham disponibilidade de OK retroativa.
+    eff_start = max(start, events[0][0])
+    stats = availability_from_events(events, eff_start, end, initial=events[0][1])
+    stats["service_name"] = name
+    stats["current"] = str(r["status"]).upper()
+    result.append(stats)
 
 
 def host_availability_from_counts(
@@ -1076,14 +1112,29 @@ def host_availability_from_counts(
 ) -> dict[str, Any] | None:
     """Aproximação de disponibilidade do host pelas contagens de itens por coleta:
     host é CRIT se todos os itens estão CRIT, WARN se algum está WARN/CRIT."""
+    return host_availability_from_counts_many(tconn, [int(machine_id)], start, end).get(int(machine_id))
+
+
+def host_availability_from_counts_many(
+    tconn: Any, machine_ids: list[int], start: datetime, end: datetime,
+) -> dict[int, dict[str, Any]]:
+    """``host_availability_from_counts`` para várias máquinas em uma consulta."""
+    ids = sorted({int(m) for m in machine_ids if m})
+    if not ids:
+        return {}
+    if len(ids) > SQL_IN_CHUNK:
+        merged_avail: dict[int, dict[str, Any]] = {}
+        for offset in range(0, len(ids), SQL_IN_CHUNK):
+            merged_avail.update(host_availability_from_counts_many(tconn, ids[offset:offset + SQL_IN_CHUNK], start, end))
+        return merged_avail
+    placeholders = ",".join("%s" for _ in ids)
     rows = tconn.execute(
-        "SELECT collected_at,ok_count,warn_count,crit_count,unknown_count,total_count FROM monitoring_service_count_samples "
-        "WHERE machine_id=%s AND collected_at>=%s AND collected_at<=%s ORDER BY collected_at",
-        (int(machine_id), utc_stamp(start), utc_stamp(end)),
+        "SELECT machine_id,collected_at,ok_count,warn_count,crit_count,unknown_count,total_count "
+        f"FROM monitoring_service_count_samples WHERE machine_id IN ({placeholders}) "
+        "AND collected_at>=%s AND collected_at<=%s ORDER BY collected_at",
+        (*ids, utc_stamp(start), utc_stamp(end)),
     ).fetchall()
-    if not rows:
-        return _host_availability_from_telemetry(tconn, machine_id, start, end)
-    events = []
+    events_by_machine: dict[int, list[tuple[datetime, str]]] = {}
     for row in rows:
         r = dict(row)
         total = max(1, int(r["total_count"] or 0))
@@ -1091,8 +1142,14 @@ def host_availability_from_counts(
         state = "CRIT" if crit >= total else ("WARN" if crit + warn > 0 else "OK")
         ts = parse_stamp(r["collected_at"])
         if ts:
-            events.append((ts, state))
-    return availability_from_events(events, start, end, initial="OK")
+            events_by_machine.setdefault(int(r["machine_id"]), []).append((ts, state))
+    results: dict[int, dict[str, Any] | None] = {}
+    for mid in ids:
+        if events_by_machine.get(mid):
+            results[mid] = availability_from_events(events_by_machine[mid], start, end, initial="OK")
+        else:
+            results[mid] = _host_availability_from_telemetry(tconn, mid, start, end)
+    return results
 
 
 def _host_availability_from_telemetry(

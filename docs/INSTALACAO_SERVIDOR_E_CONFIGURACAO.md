@@ -256,6 +256,10 @@ Após ativar o HTTPS e autenticar como administrador, siga esta ordem para deixa
    - Para perfis comuns, defina tempo máximo de inatividade (5 a 35 minutos), permissões por módulo, permissões especiais (revelar senhas, excluir registros, registrar atividade por chamado, administrar chamados), escopo restrito de clientes (se aplicável) e Chat ID Telegram individual. O Visualizador de painéis acessa somente os dois painéis de monitoração; **Não deslogar por ociosidade** vem marcado por padrão e pode ser desmarcado para aplicar o limite da conta.
 10. Em **Configurações → Backup e restauração**, informe uma senha de criptografia para novos backups automáticos. A senha fica cifrada nas configurações. Uma troca afeta arquivos futuros; para restaurar backups existentes, use a senha da criação correspondente. Deixe os dois campos vazios para manter a senha atual.
 
+## Notas da versão 1.6.31
+
+A tabela `telemetry.monitoring_behavior_rules` (regras de comportamento) é criada automaticamente no primeiro acesso ao módulo de Monitoração; nenhum comando manual é necessário. A primeira inicialização após a atualização cria alguns índices adicionais (por data de coleta/criação) para a limpeza por retenção — em bases grandes, o PostgreSQL pode levar alguns minutos criando-os em segundo plano de acesso, sem bloquear leituras. A retenção agora apaga em lotes de 50 mil linhas por tabela por execução, mantendo transações curtas. Nenhum ajuste é necessário nos agentes.
+
 ## Notas da versão 1.6.30
 
 A migração de `telemetry.monitoring_dashboards.dashboard_type` (do valor legado para `'map'`) e a criação das tabelas de operações de monitoração (`monitoring_problems`, reconhecimentos, janelas de manutenção, dependências, regras de limiar, gráficos salvos) são automáticas no primeiro acesso ao módulo de Monitoração. Os agentes devem ser atualizados para 1.6.7 (aba **Agentes**, Monitoração → Administração) para habilitar os checks nativos. Para os novos modelos REST/DNS/PowerShell/Graph, crie no host o arquivo protegido indicado no modelo (por exemplo `chmod 600 /etc/synapse-agent/fortigate.env`) com as variáveis `SYNAPSE_*_ENV` usadas pelos limiares.

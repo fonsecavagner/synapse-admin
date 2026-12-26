@@ -1294,9 +1294,13 @@ def compute_sla_rows(db_path: str, enriched: list[dict[str, Any]], *, start: dat
     rows = []
     with open_telemetry_db(db_path) as tconn:
         maint_list = [dict(r) for r in tconn.execute("SELECT * FROM monitoring_maintenance WHERE status='active'").fetchall()]
+        behavior_rules = _sla_behavior_rules(tconn)
+        machine_ids = [int(m.get("machine_id") or 0) for m in enriched]
+        hosts_avail = ops.host_availability_from_counts_many(tconn, machine_ids, start, end)
+        items_avail = ops.load_item_availability_many(tconn, machine_ids, start, end)
         for machine in enriched:
             mid = int(machine.get("machine_id") or 0)
-            host = ops.host_availability_from_counts(tconn, mid, start, end)
+            host = hosts_avail.get(mid)
             if host:
                 intervals = _maintenance_intervals(maint_list, machine, tags.get(mid, []), start, end)
                 if intervals:
@@ -1304,11 +1308,39 @@ def compute_sla_rows(db_path: str, enriched: list[dict[str, Any]], *, start: dat
                     total = max(1.0, (end - start).total_seconds() - maint_s)
                     host["availability"] = round(100.0 * host["seconds"]["OK"] / total, 3)
                     host["maintenance_seconds"] = round(maint_s)
-            items = ops.load_item_availability(tconn, mid, start, end)
+            items = _sla_items_allowed(items_avail.get(mid, []), behavior_rules, machine, tags.get(mid, []))
             rows.append({"machine_id": mid, "client_id": int(machine.get("client_id") or 0),
                          "client": str(machine.get("client_label") or ""), "host": str(machine.get("machine_name") or ""),
                          "host_availability": host, "items": items})
     return rows
+
+
+def _sla_behavior_rules(tconn: Any) -> list[dict[str, Any]]:
+    try:
+        from monitoring_behavior_rules import load_behavior_rules
+        return [r for r in load_behavior_rules(tconn)
+                if "include_in_sla" in (json.loads(r.get("actions_json") or "{}") or {})]
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _sla_items_allowed(items: list[dict[str, Any]], rules: list[dict[str, Any]], machine: dict[str, Any],
+                       tags: list[str]) -> list[dict[str, Any]]:
+    """Remove do SLA os itens marcados com "Fora do SLA" pelas regras de comportamento."""
+    if not rules:
+        return items
+    from monitoring_behavior_rules import item_kind, resolve_behavior
+    host = {"machine_id": int(machine.get("machine_id") or 0), "client_id": int(machine.get("client_id") or 0),
+            "host_name": str(machine.get("machine_name") or ""), "hostname": "", "category": "",
+            "operating_system": "", "tags": list(tags or []), "target_kind": "machine"}
+    kept = []
+    for item in items:
+        name = str(item.get("service_name") or item.get("name") or item.get("label") or "")
+        result = resolve_behavior(rules, {**host, "item_name": name, "item_kind": item_kind("", name, "machine"), "state": ""})
+        if result.get("include_in_sla") is False:
+            continue
+        kept.append(item)
+    return kept
 
 
 def _out_of_target_seconds(host: dict[str, Any] | None) -> float:

@@ -985,6 +985,18 @@ def ensure_telemetry_schema(tconn: Any) -> None:
     """)
     tconn.execute("CREATE INDEX IF NOT EXISTS idx_monitoring_service_events_target ON monitoring_service_events(machine_id,service_name,created_at)")
     tconn.execute("CREATE INDEX IF NOT EXISTS idx_monitoring_service_events_client_time ON monitoring_service_events(client_id,created_at DESC)")
+    # Índices por data de corte: a retenção (prune_old_telemetry) apaga por
+    # collected_at/created_at; sem eles cada limpeza varria a tabela inteira.
+    for statement in (
+        "CREATE INDEX IF NOT EXISTS idx_telemetry_samples_time ON telemetry_samples(collected_at)",
+        "CREATE INDEX IF NOT EXISTS idx_snmp_samples_time ON snmp_samples(collected_at)",
+        "CREATE INDEX IF NOT EXISTS idx_telemetry_events_time ON telemetry_events(created_at)",
+        "CREATE INDEX IF NOT EXISTS idx_security_alert_events_time ON security_alert_events(created_at)",
+        "CREATE INDEX IF NOT EXISTS idx_service_count_samples_time ON monitoring_service_count_samples(collected_at)",
+        "CREATE INDEX IF NOT EXISTS idx_monitoring_service_events_time ON monitoring_service_events(created_at)",
+        "CREATE INDEX IF NOT EXISTS idx_monitoring_service_events_machine_time ON monitoring_service_events(machine_id, created_at)",
+    ):
+        tconn.execute(statement)
     # Última escolha do filtro global de cliente por usuário (Monitoração e relatórios).
     tconn.execute("""
         CREATE TABLE IF NOT EXISTS monitoring_user_preferences (
@@ -1049,7 +1061,10 @@ def _ensure_telemetry_columns(tconn: Any) -> None:
         "AND table_name IN ('telemetry_samples','telemetry_latest','hardware_inventory','snmp_latest','snmp_samples')"
     ).fetchall()
     for row in rows:
-        table, column = str(row[0]), str(row[1])
+        if hasattr(row, "keys"):
+            table, column = str(row["table_name"]), str(row["column_name"])
+        else:
+            table, column = str(row[0]), str(row[1])
         if (table, column) in wanted:
             tconn.execute(f"ALTER TABLE {table} ALTER COLUMN {column} TYPE BIGINT")
 
@@ -2039,6 +2054,78 @@ def apply_agent_item_rules(payload: dict[str, Any], rules: dict[str, Any] | None
     return result
 
 
+_OVERALL_RANK = {"OK": 0, "INFO": 0, "UNKNOWN": 1, "WARN": 2, "CRIT": 3, "OFFLINE": 4}
+
+AGENT_METRIC_SWITCH_DEFAULTS: dict[str, bool] = {
+    "cpu": True,
+    "ram": True,
+    "disks": True,
+    "tcp": True,
+    "network": True,
+    "services": True,
+    "processes": True,
+    "uptime": True,
+    "load": True,
+}
+MAX_DISABLED_ITEMS = 500
+
+
+def normalize_disabled_item_names(raw: Any) -> list[str]:
+    """Nomes de itens monitorados desligados pelo administrador (qualquer tipo de item)."""
+    if not isinstance(raw, list):
+        return []
+    names: list[str] = []
+    seen: set[str] = set()
+    for raw_name in raw[:MAX_DISABLED_ITEMS * 2]:
+        name = " ".join(str(raw_name or "").split())[:200]
+        key = name.casefold()
+        if name and key not in seen:
+            names.append(name)
+            seen.add(key)
+        if len(names) >= MAX_DISABLED_ITEMS:
+            break
+    return names
+
+
+def alert_disabled_by_item(alert: dict[str, Any], disabled: set[str]) -> bool:
+    """``True`` quando o alerta pertence a um item desligado em 'Habilitar ou desabilitar itens'."""
+    if not disabled or not isinstance(alert, dict):
+        return False
+    code = str(alert.get("code") or "").casefold()
+    for prefix in ("svc_down:", "svc_missing:", "proc_down:"):
+        if code.startswith(prefix) and code[len(prefix):].strip() in disabled:
+            return True
+    item = str(alert.get("item") or "").casefold()
+    if not item:
+        return False
+    if item in disabled:
+        return True
+    for name in disabled:
+        title = name
+        if title.startswith("sca"):
+            # "SCA [perfil]: título" -> "título"; o alerta usa "título (id, severidade)".
+            sep = "]: " if "]: " in title else ": "
+            if sep in title:
+                title = title.split(sep, 1)[1]
+        if title and title != name and item.startswith(title):
+            return True
+    return False
+
+
+def filter_disabled_items(
+    service_states: dict[str, str], alerts: list[dict[str, Any]], monitoring_rules: dict[str, Any],
+) -> tuple[dict[str, str], list[dict[str, Any]], set[str]]:
+    """Remove dos estados e alertas os itens desligados em 'Habilitar ou desabilitar itens'.
+
+    Devolve ``(estados, alertas, chaves desligadas)``; com nada desligado, devolve os mesmos objetos."""
+    disabled = {str(n).casefold() for n in (monitoring_rules.get("disabled_items") or []) if str(n).strip()}
+    if not disabled:
+        return service_states, alerts, disabled
+    states = {n: st for n, st in service_states.items() if str(n).casefold() not in disabled}
+    kept = [a for a in alerts if not alert_disabled_by_item(a, disabled)]
+    return states, kept, disabled
+
+
 def normalize_monitoring_rules(raw: dict[str, Any] | str | None) -> dict[str, Any]:
     data: dict[str, Any] = {}
     if isinstance(raw, str):
@@ -2051,15 +2138,7 @@ def normalize_monitoring_rules(raw: dict[str, Any] | str | None) -> dict[str, An
     elif isinstance(raw, dict):
         data = raw
 
-    default_metrics = {
-        "cpu": True,
-        "ram": True,
-        "disks": True,
-        "tcp": True,
-        "network": True,
-        "services": True,
-        "processes": True,
-    }
+    default_metrics = dict(AGENT_METRIC_SWITCH_DEFAULTS)
     raw_metrics = data.get("metrics") if isinstance(data.get("metrics"), dict) else {}
     metrics = {k: bool(raw_metrics.get(k, v)) for k, v in default_metrics.items()}
 
@@ -2176,6 +2255,7 @@ def normalize_monitoring_rules(raw: dict[str, Any] | str | None) -> dict[str, An
                 seen_disabled_plugins.add(key)
 
     item_rules = normalize_agent_item_rules(data.get("item_rules"))
+    disabled_items = normalize_disabled_item_names(data.get("disabled_items"))
 
     smart_devices = normalize_smart_device_ids(data.get("smart_devices"))
     smart_temp_warn, smart_temp_crit = smart_temperature_thresholds(
@@ -2195,6 +2275,7 @@ def normalize_monitoring_rules(raw: dict[str, Any] | str | None) -> dict[str, An
         "rest_api_checks": rest_api_checks,
         "disabled_plugin_names": disabled_plugin_names,
         "item_rules": item_rules,
+        "disabled_items": disabled_items,
     }
 
 
@@ -3827,14 +3908,52 @@ def _record_ingest_problems(
                 })
         rules = list_threshold_rules(telemetry_conn)
         problems = apply_threshold_rules(problems, rules)
+        problems = _apply_behavior_to_problems(telemetry_conn, main_conn, machine_id, client_id, problems)
         upsert_problems(telemetry_conn, problems, now_iso)
     except Exception:
         logging.getLogger("synapse_telemetry").warning(json.dumps({"event": "record_ingest_problems_failed"}))
 
 
+def _apply_behavior_to_problems(
+    telemetry_conn: Any, main_conn: Any | None, machine_id: int, client_id: int,
+    problems: list[dict[str, Any]], *, target_kind: str = "machine", rules: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """Regras de comportamento sobre a severidade dos problemas gravados.
+
+    Um item rebaixado para OK sai da lista (o próximo upsert o resolve)."""
+    from monitoring_behavior_rules import apply_to_alerts, host_context, load_behavior_rules
+    if rules is None:
+        rules = load_behavior_rules(telemetry_conn)
+    if not rules or not problems:
+        return problems
+    ctx = host_context(main_conn, machine_id, client_id)
+    ctx["target_kind"] = target_kind
+    out: list[dict[str, Any]] = []
+    applied = False
+    for problem in problems:
+        alert = {"code": problem.get("code"), "item": problem.get("label"), "level": problem.get("severity")}
+        adjusted, summary = apply_to_alerts([alert], rules, ctx)
+        if not summary.get("applied"):
+            out.append(problem)
+            continue
+        applied = True
+        if not adjusted or str(adjusted[0].get("level") or "").upper() in ("OK", "INFO"):
+            continue
+        result = dict(problem, severity=str(adjusted[0]["level"]).upper())
+        if adjusted[0].get("behavior_rule"):
+            result["behavior_rule"] = adjusted[0]["behavior_rule"]
+        out.append(result)
+    return out if applied else problems
+
+
 def _record_snmp_problems(telemetry_conn: Any, machine_id: int, client_id: int, results: list[dict[str, Any]], now_iso: str) -> None:
     try:
         from monitoring_operations import snmp_problem_key, upsert_or_resolve
+        try:
+            from monitoring_behavior_rules import load_behavior_rules as _load_br
+            _behavior_rules = _load_br(telemetry_conn)
+        except Exception:  # noqa: BLE001
+            _behavior_rules = []
         for result in results or []:
             tname = str(result.get("name") or "").strip()
             if not tname:
@@ -3851,6 +3970,11 @@ def _record_snmp_problems(telemetry_conn: Any, machine_id: int, client_id: int, 
                     "suggestion": "Verificar UDP/161, community/credenciais v3 e o coletor.", "value": None,
                     "first_seen": now_iso, "last_seen": now_iso,
                 }
+                if _behavior_rules:
+                    adjusted = _apply_behavior_to_problems(
+                        telemetry_conn, None, machine_id, client_id, [entry], target_kind="snmp",
+                        rules=_behavior_rules)
+                    entry = adjusted[0] if adjusted else None
             upsert_or_resolve(telemetry_conn, key, entry, now_iso)
     except Exception:
         pass
@@ -4392,6 +4516,29 @@ def ingest_encrypted_telemetry(
         alerts.extend(_vuln_alerts)
     except _OptionalStepFailed:
         vuln_result = {"states": {}, "alerts": [], "security_events": [], "overall": "OK"}
+    # Itens desligados pelo administrador: saem das estatísticas, do inventário, das
+    # transições (notificações/chamados) e dos problemas, qualquer que seja a origem.
+    service_states, alerts, disabled_item_keys = filter_disabled_items(service_states, alerts, monitoring_rules)
+    # Regras de comportamento (condições → ações): severidade, saúde do host e
+    # permissões de notificação/chamado gravadas em cada alerta.
+    try:
+        from monitoring_behavior_rules import apply_to_alerts, host_context, load_behavior_rules
+        _behavior_rules = load_behavior_rules(telemetry_conn)
+        if _behavior_rules and alerts:
+            _host_ctx = host_context(main_conn, machine_id, client_id)
+            alerts, _behavior_summary = apply_to_alerts(alerts, _behavior_rules, _host_ctx)
+            if _behavior_summary.get("applied") and overall_status not in ("OFFLINE",):
+                _new_overall = str(_behavior_summary.get("overall") or "OK").upper()
+                if _OVERALL_RANK.get(_new_overall, 0) < _OVERALL_RANK.get(overall_status, 0):
+                    overall_status = _new_overall
+    except Exception:  # noqa: BLE001 - regras nunca bloqueiam a coleta
+        pass
+    if disabled_item_keys:
+        if current_is_newer:
+            telemetry_conn.execute(
+                "DELETE FROM monitoring_service_latest WHERE machine_id=%s AND lower(service_name) = ANY(%s)",
+                (machine_id, list(disabled_item_keys)),
+            )
     previous_service_statuses = (
         _load_monitoring_service_statuses(telemetry_conn, machine_id)
         if service_states and current_is_newer else {}
@@ -4922,23 +5069,52 @@ def prune_old_telemetry(
         return 0
     cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
     deleted = 0
-    deleted += telemetry_conn.execute("DELETE FROM telemetry_samples WHERE collected_at < %s", (cutoff,)).rowcount
-    deleted += telemetry_conn.execute("DELETE FROM snmp_samples WHERE collected_at < %s", (cutoff,)).rowcount
-    deleted += telemetry_conn.execute("DELETE FROM telemetry_events WHERE created_at < %s", (cutoff,)).rowcount
-    deleted += telemetry_conn.execute("DELETE FROM monitoring_service_count_samples WHERE collected_at < %s", (cutoff,)).rowcount
+    # Apaga em lotes: transações curtas, sem bloquear a ingestão nem inflar o WAL.
+    for table in ("telemetry_samples", "snmp_samples", "telemetry_events"):
+        deleted += _delete_before(telemetry_conn, table, "collected_at" if table != "telemetry_events" else "created_at", cutoff)
+    deleted += _delete_before(telemetry_conn, "monitoring_service_count_samples", "collected_at", cutoff, chunked=False)
     security_days = telemetry_retention_days(
         os.environ.get("SYNAPSE_SECURITY_EVENT_RETENTION_DAYS") if security_event_retention_days is None else security_event_retention_days,
         default=DEFAULT_SECURITY_EVENT_RETENTION_DAYS,
     )
     if security_days > 0:
         security_cutoff = (datetime.now(timezone.utc) - timedelta(days=security_days)).strftime("%Y-%m-%dT%H:%M:%SZ")
-        deleted += telemetry_conn.execute("DELETE FROM security_alert_events WHERE created_at < %s", (security_cutoff,)).rowcount
-    deleted += telemetry_conn.execute("DELETE FROM monitoring_service_events WHERE created_at < %s", (cutoff,)).rowcount
-    deleted += telemetry_conn.execute("DELETE FROM monitoring_notification_transitions WHERE created_at < %s", (cutoff,)).rowcount
-    deleted += telemetry_conn.execute(
-        "DELETE FROM monitoring_notification_queue WHERE status IN ('sent','skipped') AND created_at < %s", (cutoff,)
-    ).rowcount
+        deleted += _delete_before(telemetry_conn, "security_alert_events", "created_at", security_cutoff)
+    deleted += _delete_before(telemetry_conn, "monitoring_service_events", "created_at", cutoff)
+    deleted += _delete_before(telemetry_conn, "monitoring_notification_transitions", "created_at", cutoff)
+    queue_exists = telemetry_conn.execute("SELECT to_regclass('monitoring_notification_queue') AS reg").fetchone()
+    if queue_exists and (queue_exists["reg"] if hasattr(queue_exists, "keys") else queue_exists[0]):
+        deleted += telemetry_conn.execute(
+            "DELETE FROM monitoring_notification_queue WHERE status IN ('sent','skipped') AND created_at < %s", (cutoff,)
+        ).rowcount
     return deleted
+
+
+PRUNE_CHUNK_ROWS = 50_000
+_PRUNE_TABLES = {"telemetry_samples", "snmp_samples", "telemetry_events", "security_alert_events",
+                 "monitoring_service_events", "monitoring_notification_transitions"}
+
+
+def _delete_before(conn: Any, table: str, column: str, cutoff: str, *, chunked: bool = True) -> int:
+    """Apaga linhas com ``column < cutoff``; tabelas com ``id`` em lotes de ``PRUNE_CHUNK_ROWS``."""
+    if (table not in _PRUNE_TABLES and not (not chunked and table == "monitoring_service_count_samples")) \
+            or column not in ("collected_at", "created_at"):
+        raise ValueError("tabela/coluna não permitidas na retenção")
+    exists = conn.execute("SELECT to_regclass(%s) AS reg", (table,)).fetchone()
+    if exists is None or (exists["reg"] if hasattr(exists, "keys") else exists[0]) is None:
+        return 0  # instalação nova: a tabela ainda não foi criada
+    if not chunked:
+        return conn.execute(f"DELETE FROM {table} WHERE {column} < %s", (cutoff,)).rowcount
+    total = 0
+    for _ in range(200):  # limite por execução: 10 milhões de linhas
+        removed = conn.execute(
+            f"DELETE FROM {table} WHERE id IN (SELECT id FROM {table} WHERE {column} < %s LIMIT %s)",
+            (cutoff, PRUNE_CHUNK_ROWS),
+        ).rowcount
+        total += removed
+        if removed < PRUNE_CHUNK_ROWS:
+            break
+    return total
 
 
 def recompute_latest_overall_status(telemetry_conn: Any, reg: dict[str, Any], *, now: str | None = None) -> tuple[str, str]:

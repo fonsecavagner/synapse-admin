@@ -61,7 +61,7 @@ def test_dashboard_schema_is_part_of_fresh_install_and_has_no_migration_dependen
     assert "ALTER TABLE monitoring_client_dashboard_preferences" not in telemetry_source
     assert "CREATE TABLE IF NOT EXISTS monitoring_service_count_samples" in telemetry_source
     assert "INSERT INTO monitoring_service_count_samples" in telemetry_source
-    assert "DELETE FROM monitoring_service_count_samples WHERE collected_at < %s" in telemetry_source
+    assert '_delete_before(telemetry_conn, "monitoring_service_count_samples", "collected_at", cutoff' in telemetry_source
 
 
 def test_state_count_payloads_expose_accessible_drilldown_for_every_state():
