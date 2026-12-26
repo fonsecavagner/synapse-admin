@@ -216,14 +216,11 @@ def _category_payload_with_drilldown(style: str, counts: dict[str, int], widget_
 
 
 def _decode_alerts(latest: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """Uma única implementação (``monitoring_operations._decode_alerts``)."""
     if not isinstance(latest, dict):
         return []
-    raw = latest.get("alerts_json")
-    try:
-        alerts = json.loads(raw or "[]") if isinstance(raw, (str, bytes, bytearray)) else raw
-    except (TypeError, json.JSONDecodeError):
-        return []
-    return [a for a in alerts if isinstance(a, dict)] if isinstance(alerts, list) else []
+    from monitoring_operations import _decode_alerts as _decode
+    return _decode(latest)
 
 
 def _alert_messages(alerts: list[dict[str, Any]], state: str, item_name: str | None = None) -> list[str]:
@@ -374,13 +371,14 @@ def _agent_metric_rows(machine: dict[str, Any]) -> list[dict[str, Any]]:
             errors = int(iface.get("errin") or 0) + int(iface.get("errout") or 0)
             add(f"Rede · interface {name}", "WARN" if errors else "OK", f"{errors} erro(s) de interface reportados." if errors else "Interface reportada sem erros de entrada/saída.")
 
-    if "uptime_seconds" in payload:
-        uptime = max(0, int(payload.get("uptime_seconds") or 0))
-        add("Uptime", "OK", f"Tempo ligado reportado: {uptime} s; valor informativo, sem limiar de estado configurado.")
-    else:
-        add("Uptime", "UNKNOWN", "Uptime ausente na última telemetria.")
+    if metric_switches.get("uptime", True):
+        if "uptime_seconds" in payload:
+            uptime = max(0, int(payload.get("uptime_seconds") or 0))
+            add("Uptime", "OK", f"Tempo ligado reportado: {uptime} s; valor informativo, sem limiar de estado configurado.")
+        else:
+            add("Uptime", "UNKNOWN", "Uptime ausente na última telemetria.")
 
-    if metric_switches.get("cpu", True):
+    if metric_switches.get("load", True):
         if "load_1m" in cpu:
             add("Load average · 1 min", "OK", f"Load 1m: {float(latest.get('cpu_load_1m') or cpu.get('load_1m') or 0):.2f}; valor informativo, sem limiar de estado configurado.")
         else:

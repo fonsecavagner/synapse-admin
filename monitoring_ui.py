@@ -46,6 +46,7 @@ from monitoring_helpers import format_uptime as _format_uptime, proc_mem_pct as 
 from client_scope import client_selector_label, client_selector_options
 from monitoring_check_ui import render_rest_api_checks_ui
 from monitoring_discovery_ui import discovery_host_pairs, filter_discovered_entities, filter_unmonitored_entities
+from monitoring_behavior_ui import render_behavior_rules_expander
 from monitoring_ops_ui import (
     render_interactive_graph_expander,
     render_maintenance_tab,
@@ -3887,6 +3888,91 @@ def parse_agent_item_rule_rows(
     return result
 
 
+ALL_HOST_ITEMS_COLUMNS = ("Habilitado", "Item monitorado", "Estado atual", "Origem")
+
+
+def _all_host_items_origin(item_name: str) -> str:
+    name = str(item_name or "")
+    if name.startswith("SCA"):
+        return "Avaliação de segurança (SCA)"
+    if name.startswith("VULN"):
+        return "Inventário de vulnerabilidades (CVE)"
+    if name.startswith("SMART ["):
+        return "Disco SMART"
+    if name.startswith("API REST:"):
+        return "Check de API REST"
+    if name.startswith("Synapse: "):
+        return "Check/plugin local"
+    return "Serviço/processo monitorado"
+
+
+def render_all_host_items_editor(st, conn: Any, machine_id: int, disabled_items: list[str]) -> list[str]:
+    """Editor universal: todos os itens monitorados do host com Habilitado/Desabilitado.
+
+    Retorna a lista de nomes desligados (somente leitura no banco; a gravação acontece no
+    botão de salvar do formulário do agente)."""
+    import pandas as pd
+
+    disabled_keys = {str(n).casefold(): str(n) for n in disabled_items if str(n).strip()}
+    records: dict[str, dict[str, Any]] = {}
+    try:
+        has_table = conn.execute("SELECT to_regclass('monitoring_service_latest')").fetchone()
+        rows = conn.execute(
+            "SELECT service_name, status FROM monitoring_service_latest WHERE machine_id=%s ORDER BY lower(service_name) LIMIT 400",
+            (int(machine_id),),
+        ).fetchall() if has_table else []
+    except Exception:  # noqa: BLE001 - tabela ausente ou sem acesso não impede a configuração
+        rows = []
+    for row in rows:
+        name = " ".join(str(row["service_name"] or "").split())[:200]
+        if name:
+            records[name.casefold()] = {"name": name, "status": str(row["status"] or "UNKNOWN").upper()}
+    for key, name in disabled_keys.items():
+        records.setdefault(key, {"name": name, "status": "Desabilitado"})
+    frame_rows = []
+    for key in sorted(records):
+        record = records[key]
+        frame_rows.append({
+            "Habilitado": key not in disabled_keys,
+            "Item monitorado": record["name"],
+            "Estado atual": record["status"],
+            "Origem": _all_host_items_origin(record["name"]),
+        })
+    if not frame_rows:
+        st.caption("Nenhum item monitorado reportado até agora; a lista aparece após a primeira telemetria.")
+        return list(disabled_keys.values())
+    frame = pd.DataFrame(frame_rows, columns=list(ALL_HOST_ITEMS_COLUMNS))
+    edited = st.data_editor(
+        frame,
+        # A chave acompanha a lista: quando entram/saem itens na coleta, o editor é
+        # reconstruído com os valores salvos (sem deslocar marcações entre linhas).
+        key=f"agent_all_items_{machine_id}_{hashlib.sha256('|'.join(sorted(records)).encode('utf-8')).hexdigest()[:10]}",
+        hide_index=True,
+        num_rows="fixed",
+        width="stretch",
+        height=min(420, 62 + 36 * max(1, len(frame_rows))),
+        disabled=["Item monitorado", "Estado atual", "Origem"],
+        column_config={
+            "Habilitado": st.column_config.CheckboxColumn("Habilitado", default=True,
+                                                          help="Desmarcar remove o item da monitoração (alertas, estatísticas, inventário, notificações e chamados)."),
+            "Item monitorado": st.column_config.TextColumn("Item monitorado", width="large"),
+            "Estado atual": st.column_config.TextColumn("Estado atual", width="small"),
+            "Origem": st.column_config.TextColumn("Origem", width="medium"),
+        },
+    )
+    names = [r["Item monitorado"] for r in frame_rows]
+    try:
+        edited_records = list(edited.to_dict("records")) if hasattr(edited, "to_dict") else list(edited)
+    except Exception:  # noqa: BLE001
+        return list(disabled_keys.values())
+    result: list[str] = []
+    for idx, name in enumerate(names):
+        record = edited_records[idx] if idx < len(edited_records) and isinstance(edited_records[idx], dict) else {}
+        if not bool(record.get("Habilitado", True)):
+            result.append(name)
+    return result
+
+
 def render_agent_item_rule_editor(st, machine_id: int, rows: list[dict[str, Any]]) -> Any:
     """Tabela editável (Habilitado / Item / Valor atual / Warn / Crit). Retorna as linhas editadas."""
     import pandas as pd
@@ -6021,6 +6107,16 @@ def render_monitoring_page(
                             st, db_path=db_path, scoped_clients=scoped_clients, user=user,
                             can_edit=bool(can_edit_monitoring or is_admin_user),
                         )
+                _exp_behavior = st.expander(
+                    "Regras de comportamento · severidade, notificações, chamados, SLA e saúde do host",
+                    expanded=False, key="mon_exp_behavior_rules", on_change="rerun")
+                if _exp_behavior.open:
+                    with _exp_behavior:
+                        render_behavior_rules_expander(
+                            st, db_ctx=db_ctx, db_path=db_path, scoped_clients=scoped_clients,
+                            scoped_enriched=scoped_enriched, user=user,
+                            can_edit=bool(can_edit_monitoring or is_admin_user), audit_event=audit_event,
+                        )
                 _exp_8 = st.expander("Descoberta de itens · aprovação e retenção", expanded=False, key="mon_exp_discovery", on_change="rerun")
                 if _exp_8.open:
                     with _exp_8:
@@ -7057,12 +7153,16 @@ def render_monitoring_page(
                             _seen_items.add(_item[0])
                             _unique_items.append(_item)
                         available_items = _unique_items
-                        new_item_rules: dict[str, dict[str, Any]] = {}
+                        # Sem abrir o menu (ou para itens que não aparecem na última coleta), a
+                        # política salva é mantida: salvar sem abrir nunca reabilita um item desligado.
+                        new_item_rules: dict[str, dict[str, Any]] = {k: dict(v) for k, v in item_rules.items()}
                         _exp_5 = st.expander("Habilitar/desabilitar itens e thresholds", expanded=False, key=f"mon_exp_snmp_items_{target_key_tag}", on_change="rerun")
                         if _exp_5.open:
                             with _exp_5:
                                 st.caption("Os thresholds numéricos atuam no status SNMP calculado pelo servidor. Interfaces/contadores sem threshold seguem disponíveis como itens individuais.")
+                                shown_policy_items: set[str] = set()
                                 for item_index, (item_key, item_label, current_value, unit, supports_threshold) in enumerate(available_items):
+                                    shown_policy_items.add(item_key)
                                     old_rule = item_rules.get(item_key, {})
                                     item_tag = f"{target_collector_id}_{target_key_tag}_{item_index}"
                                     row_cols = st.columns([3, 1, 1, 1])
@@ -7081,6 +7181,9 @@ def render_monitoring_page(
                                             crit_value = row_cols[3].number_input("Crit", min_value=0.0, max_value=1e15, value=max(default_warn, default_crit), step=1.0, key=f"snmp_item_crit_{item_tag}", label_visibility="collapsed", persist_state="page")
                                             item_rule.update({"warn": warn_value, "crit": crit_value})
                                     new_item_rules[item_key] = item_rule
+                                for leftover_key in list(new_item_rules):
+                                    if leftover_key not in shown_policy_items:
+                                        new_item_rules[leftover_key] = dict(item_rules.get(leftover_key, new_item_rules[leftover_key]))
 
                         st.markdown("""
                         <style>
@@ -7432,7 +7535,7 @@ def render_monitoring_page(
                                         "assigned": False,
                                     })
                             with st.expander("Habilitar ou desabilitar itens", expanded=False):
-                                st.caption("As opções abaixo controlam os alertas e os itens incluídos na política desta máquina.")
+                                st.caption("As opções abaixo controlam todos os itens monitorados desta máquina: alertas, estatísticas, inventário, notificações e chamados.")
                                 sca_excl_ed = st.checkbox(
                                     "Não considerar resultados SCA na saúde do host",
                                     value=bool(sca_excluded_curr),
@@ -7441,14 +7544,18 @@ def render_monitoring_page(
                                          "SCA/CVE não elevam o estado geral do host (OK/WARN/CRIT) nos painéis, relatórios e "
                                          "histórico. Alertas, notificações e chamados continuam iguais.", persist_state="page",
                                 )
+                                st.markdown("**Itens de sistema (grupos)**")
                                 mc_cols = st.columns(7)
-                                m_cpu = mc_cols[0].checkbox("CPU", value=rules_curr["metrics"]["cpu"], key=f"rm_cpu_{mid}", persist_state="page")
-                                m_ram = mc_cols[1].checkbox("RAM", value=rules_curr["metrics"]["ram"], key=f"rm_ram_{mid}", persist_state="page")
-                                m_dsk = mc_cols[2].checkbox("Discos", value=rules_curr["metrics"]["disks"], key=f"rm_dsk_{mid}", persist_state="page")
-                                m_tcp = mc_cols[3].checkbox("TCP", value=rules_curr["metrics"]["tcp"], key=f"rm_tcp_{mid}", persist_state="page")
-                                m_net = mc_cols[4].checkbox("Rede", value=rules_curr["metrics"]["network"], key=f"rm_net_{mid}", persist_state="page")
-                                m_svc = mc_cols[5].checkbox("Serviços", value=rules_curr["metrics"]["services"], key=f"rm_svc_{mid}", persist_state="page")
-                                m_prc = mc_cols[6].checkbox("Processos", value=rules_curr["metrics"]["processes"], key=f"rm_prc_{mid}", persist_state="page")
+                                mc2_cols = st.columns(7)
+                                m_cpu = mc_cols[0].checkbox("CPU", value=rules_curr["metrics"]["cpu"], key=f"rm_cpu_{mid}", help="Uso de CPU e alertas de CPU.", persist_state="page")
+                                m_ram = mc_cols[1].checkbox("RAM", value=rules_curr["metrics"]["ram"], help="Uso de memória RAM.", key=f"rm_ram_{mid}", persist_state="page")
+                                m_dsk = mc_cols[2].checkbox("Discos", value=rules_curr["metrics"]["disks"], help="Uso de cada disco/partição.", key=f"rm_dsk_{mid}", persist_state="page")
+                                m_tcp = mc_cols[3].checkbox("TCP", value=rules_curr["metrics"]["tcp"], help="Contadores de conexões TCP.", key=f"rm_tcp_{mid}", persist_state="page")
+                                m_net = mc_cols[4].checkbox("Rede", value=rules_curr["metrics"]["network"], help="Tráfego RX/TX e interfaces.", key=f"rm_net_{mid}", persist_state="page")
+                                m_svc = mc_cols[5].checkbox("Serviços", value=rules_curr["metrics"]["services"], help="Serviços obrigatórios/monitorados.", key=f"rm_svc_{mid}", persist_state="page")
+                                m_prc = mc_cols[6].checkbox("Processos", value=rules_curr["metrics"]["processes"], help="Contagem e processos obrigatórios.", key=f"rm_prc_{mid}", persist_state="page")
+                                m_up = mc2_cols[0].checkbox("Uptime", value=rules_curr["metrics"].get("uptime", True), help="Tempo ligado do host.", key=f"rm_up_{mid}", persist_state="page")
+                                m_load = mc2_cols[1].checkbox("Load average", value=rules_curr["metrics"].get("load", True), help="Carga média de 1 minuto.", key=f"rm_load_{mid}", persist_state="page")
                                 new_rest_checks = [dict(group) for group in rules_curr.get("rest_api_checks", [])]
                                 if new_rest_checks:
                                     st.markdown("**Checks de API REST**")
@@ -7479,6 +7586,15 @@ def render_monitoring_page(
                                     plugin["name"] for plugin_key, plugin in plugin_options.items()
                                     if plugin_key not in new_enabled_plugins
                                 ]
+                                st.markdown("**Todos os itens monitorados deste host (qualquer origem)**")
+                                st.caption(
+                                    "Desmarque qualquer item para ele deixar de ser monitorado: sai dos alertas, das estatísticas, do inventário, "
+                                    "das notificações e da abertura de chamados no próximo ciclo. Vale para itens SCA, CVE, SMART, serviços, "
+                                    "processos, plugins locais, API REST e qualquer outro item reportado. Reabilitar volta a contar no próximo ciclo."
+                                )
+                                new_disabled_items = _render_all_host_items_editor(
+                                    st, conn, mid, rules_curr.get("disabled_items") or []
+                                )
                                 st.markdown("**Regras por item monitorado (habilitar/desabilitar e limiares WARN/CRIT)**")
                                 st.caption(
                                     "Cada linha é um item monitorado por este agente. Desmarcar **Habilitado** remove o item dos alertas, "
@@ -7580,7 +7696,9 @@ def render_monitoring_page(
 
                             if st.form_submit_button("Salvar política e regras de monitoramento", type="primary"):
                                 updated_rules = {
-                                    "metrics": {"cpu": m_cpu, "ram": m_ram, "disks": m_dsk, "tcp": m_tcp, "network": m_net, "services": m_svc, "processes": m_prc},
+                                    "metrics": {"cpu": m_cpu, "ram": m_ram, "disks": m_dsk, "tcp": m_tcp, "network": m_net,
+                                                "services": m_svc, "processes": m_prc, "uptime": m_up, "load": m_load},
+                                    "disabled_items": new_disabled_items,
                                     "service_rules": new_svc_rules,
                                     "disk_rules": new_disk_rules,
                                     "process_rules": rules_curr["process_rules"],

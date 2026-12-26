@@ -604,6 +604,7 @@ def _dispatch_external_alerts_async(database_path: str, fernet: Fernet, result: 
                     target_kind = str(kwargs.get("target_kind") or "machine")
                     rule_allows_ticket = bool(
                         bridge_policy.get("enabled")
+                        and outcome.get("behavior_ticket_allowed", True) is not False
                         and outcome.get("auto_ticket")
                         and target_kind in set(bridge_policy.get("target_kinds") or [])
                     )

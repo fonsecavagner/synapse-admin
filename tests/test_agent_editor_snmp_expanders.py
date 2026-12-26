@@ -102,8 +102,10 @@ def test_snmp_item_widget_keys_are_unique_per_target():
     src = (ROOT / "monitoring_ui.py").read_text(encoding="utf-8")
     assert 'target_key_tag = hashlib.sha256(f"{target_name}|{target_host}".encode("utf-8")).hexdigest()[:10]' in src
     assert "item_tag = f\"{target_collector_id}_{target_key_tag}_{item_index}\"" in src
-    assert "_seen_items: set[str] = set()" in src
-    block = src[src.index("new_item_rules: dict[str, dict[str, Any]] = {}"):src.index('st.markdown("""\n                        <style>', src.index("new_item_rules: dict[str, dict[str, Any]] = {}"))]
+    assert "shown_policy_items: set[str] = set()" in src
+    # Salvar sem abrir o menu (ou itens fora da última coleta) mantém a política salva.
+    assert "new_item_rules: dict[str, dict[str, Any]] = {k: dict(v) for k, v in item_rules.items()}" in src
+    block = src[src.index("new_item_rules: dict[str, dict[str, Any]] = {k: dict(v) for k, v in item_rules.items()}"):src.index('st.markdown("""\n                        <style>', src.index("new_item_rules: dict[str, dict[str, Any]] = {k: dict(v) for k, v in item_rules.items()}"))]
     assert "snmp_item_" in block
     assert "{target_collector_id}_{digest}" not in block
     assert block.count("{item_tag}") == 4

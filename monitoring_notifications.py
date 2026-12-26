@@ -8,6 +8,7 @@ import json
 import hashlib
 import re
 import secrets
+import threading
 
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -637,7 +638,35 @@ def _host_event_is_only_muted_services(cfg: dict[str, Any], machine_id: int, ale
     return all(resolve_notification_rule(cfg, machine_id=machine_id, target_kind="service", target_name=name, service_name=name).get("muted") for name in names)
 
 
+_NOTIFICATION_SCHEMA_READY: set[str] = set()
+_NOTIFICATION_SCHEMA_LOCK = threading.Lock()
+
+
+def _schema_key(conn: Any) -> str:
+    """Chave do banco (nomes das tabelas são do search_path da conexão)."""
+    try:
+        info = conn.info
+        return f"{info.host}:{info.port}/{info.dbname}"
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _ensure_notification_tables(conn: Any) -> None:
+    """Cria/atualiza as tabelas uma vez por processo e banco (evita DDL a cada envio)."""
+    key = _schema_key(conn)
+    if key is None:  # conexão sem metadados: cria sempre, sem cache
+        _create_notification_tables(conn)
+        return
+    if key in _NOTIFICATION_SCHEMA_READY:
+        return
+    with _NOTIFICATION_SCHEMA_LOCK:
+        if key in _NOTIFICATION_SCHEMA_READY:
+            return
+        _create_notification_tables(conn)
+        _NOTIFICATION_SCHEMA_READY.add(key)
+
+
+def _create_notification_tables(conn: Any) -> None:
     execute_ddl_script(conn,
         """
         CREATE TABLE IF NOT EXISTS monitoring_notification_queue (
@@ -664,6 +693,10 @@ def _ensure_notification_tables(conn: Any) -> None:
         );
         CREATE INDEX IF NOT EXISTS idx_monitoring_notification_transitions_target
             ON monitoring_notification_transitions(machine_id,target_kind,target_name,created_at);
+        CREATE INDEX IF NOT EXISTS idx_monitoring_notification_transitions_time
+            ON monitoring_notification_transitions(created_at);
+        CREATE INDEX IF NOT EXISTS idx_monitoring_notification_queue_status_time
+            ON monitoring_notification_queue(status,created_at);
         ALTER TABLE monitoring_notification_queue ADD COLUMN IF NOT EXISTS notification_host_id INTEGER NOT NULL DEFAULT 0;
         ALTER TABLE monitoring_notification_queue ADD COLUMN IF NOT EXISTS occurrence_count INTEGER NOT NULL DEFAULT 1;
         ALTER TABLE monitoring_notification_queue ADD COLUMN IF NOT EXISTS claimed_at TEXT NOT NULL DEFAULT '';
@@ -1059,6 +1092,45 @@ def _is_acknowledged_security_alert(
         return False
 
 
+def _apply_behavior_to_notification(
+    result: dict[str, Any], *, telemetry_conn: Any, main_conn: Any, host_id: int, client_id: Any,
+    target_kind: str, target_name: str, service_name: str, new_status: str, alerts: Any, force_test: bool,
+) -> bool:
+    """Aplica as regras de comportamento ao envio. Retorna ``True`` quando o envio é suprimido.
+
+    Regras com "Não notificar" ou "Não abrir chamado" valem para o alvo/estado atual,
+    independentemente da regra de notificação escolhida. Falha nas regras nunca impede
+    a notificação (comportamento padrão mantido)."""
+    behavior: dict[str, Any] = {}
+    if not force_test and telemetry_conn is not None:
+        try:
+            from monitoring_behavior_rules import host_context, item_kind, load_behavior_rules, resolve_behavior
+            behavior_rules = load_behavior_rules(telemetry_conn)
+            if behavior_rules:
+                behavior = resolve_behavior(behavior_rules, {
+                    **host_context(main_conn, int(host_id or 0), int(client_id or 0)),
+                    "target_kind": str(target_kind),
+                    "item_name": str(service_name or target_name),
+                    "item_kind": item_kind("", service_name or target_name, target_kind),
+                    "state": str(new_status or "").upper(),
+                })
+        except Exception:  # noqa: BLE001 - regras nunca impedem a notificação por falha própria
+            behavior = {}
+    if behavior.get("open_tickets") is False:
+        result["behavior_ticket_allowed"] = False
+        result["auto_ticket"] = False
+    if behavior.get("notify") is False:
+        result["skipped"] = True
+        result["suppressed_behavior_rule"] = (behavior.get("matched_rules") or [""])[0]
+        return True
+    flagged = [a for a in (alerts or []) if isinstance(a, dict)]
+    if flagged and all(alert.get("behavior_notify") is False for alert in flagged):
+        result["skipped"] = True
+        result["suppressed_behavior_rule"] = "alerta"
+        return True
+    return False
+
+
 def dispatch_monitoring_alerts(
     main_conn: Any,
     telemetry_conn: Any | None,
@@ -1162,6 +1234,14 @@ def dispatch_monitoring_alerts(
     )
     result["notification_rule_id"] = str(policy.get("id") or "default")
     result["auto_ticket"] = bool(policy.get("auto_ticket", False))
+    # Regras de comportamento (condições → ações): podem silenciar ou bloquear chamados
+    # para este alvo/estado, independentemente da regra de notificação escolhida.
+    if _apply_behavior_to_notification(
+            result, telemetry_conn=telemetry_conn, main_conn=main_conn,
+            host_id=int(notification_host_id or machine_id), client_id=client_id, target_kind=target_kind,
+            target_name=target_name, service_name=service_name, new_status=new_status,
+            alerts=alerts, force_test=force_test):
+        return result
     transition_is_flapping = False
     if not force_test:
         if telemetry_conn is not None and previous_status and str(previous_status).upper() != str(new_status).upper():
