@@ -101,6 +101,31 @@ def _int_list(raw: Any, limit: int = 500) -> list[int]:
     return out
 
 
+def snmp_target_key(collector_machine_id: Any, target_name: Any) -> str:
+    """Chave estável de um alvo SNMP: ``<id do coletor>|<nome do alvo>``."""
+    mid = _as_int(collector_machine_id)
+    name = _clean(target_name, 200)
+    return f"{mid}|{name}" if mid and name and "|" not in name else ""
+
+
+def _snmp_target_list(raw: Any) -> list[str]:
+    if not isinstance(raw, (list, tuple, set)):
+        return []
+    out: list[str] = []
+    for value in raw:
+        text = _clean(value, 260)
+        if "|" in text:
+            mid, _, name = text.partition("|")
+            text = snmp_target_key(mid, name)
+        else:
+            text = ""
+        if text and text not in out:
+            out.append(text)
+        if len(out) >= 500:
+            break
+    return out
+
+
 def _valid_regex(pattern: str) -> str:
     pattern = pattern[:_PATTERN_MAX]
     if not pattern:
@@ -117,6 +142,7 @@ def normalize_conditions(raw: Any) -> dict[str, Any]:
     return {
         "client_ids": _int_list(data.get("client_ids")),
         "machine_ids": _int_list(data.get("machine_ids")),
+        "snmp_targets": _snmp_target_list(data.get("snmp_targets")),
         "host_tags": _str_list(data.get("host_tags")),
         "categories": _str_list(data.get("categories")),
         "os_pattern": _valid_regex(_clean(data.get("os_pattern"))),
@@ -127,6 +153,7 @@ def normalize_conditions(raw: Any) -> dict[str, Any]:
         # Exceções (como "exceto hosts"): a regra não vale para quem casar aqui.
         "except_client_ids": _int_list(data.get("except_client_ids")),
         "except_machine_ids": _int_list(data.get("except_machine_ids")),
+        "except_snmp_targets": _snmp_target_list(data.get("except_snmp_targets")),
         "except_host_tags": _str_list(data.get("except_host_tags")),
         "except_host_pattern": _valid_regex(_clean(data.get("except_host_pattern"))),
         "except_item_pattern": _valid_regex(_clean(data.get("except_item_pattern"))),
@@ -231,6 +258,8 @@ def rule_matches(rule: dict[str, Any], ctx: dict[str, Any]) -> bool:
         return False
     if cond.get("machine_ids") and _as_int(ctx.get("machine_id")) not in cond["machine_ids"]:
         return False
+    if cond.get("snmp_targets") and str(ctx.get("snmp_target") or "") not in cond["snmp_targets"]:
+        return False
     if cond.get("host_tags"):
         tags = {str(t).casefold() for t in (ctx.get("tags") or [])}
         if not tags & {t.casefold() for t in cond["host_tags"]}:
@@ -258,6 +287,8 @@ def rule_matches(rule: dict[str, Any], ctx: dict[str, Any]) -> bool:
     if cond.get("except_client_ids") and _as_int(ctx.get("client_id")) in cond["except_client_ids"]:
         return False
     if cond.get("except_machine_ids") and _as_int(ctx.get("machine_id")) in cond["except_machine_ids"]:
+        return False
+    if cond.get("except_snmp_targets") and str(ctx.get("snmp_target") or "") in cond["except_snmp_targets"]:
         return False
     if cond.get("except_host_tags"):
         tags = {str(t).casefold() for t in (ctx.get("tags") or [])}
@@ -312,8 +343,13 @@ def resolve_behavior(rules: list[dict[str, Any]], ctx: dict[str, Any]) -> dict[s
 def alert_context(alert: dict[str, Any], host: dict[str, Any]) -> dict[str, Any]:
     code = str(alert.get("code") or "")
     label = str(alert.get("item") or alert.get("label") or "")
+    # Itens de alvos SNMP carregam o nome do alvo; a chave usa o host coletor.
+    snmp_target = str(host.get("snmp_target") or "")
+    if not snmp_target and str(alert.get("snmp_target_name") or "").strip():
+        snmp_target = snmp_target_key(host.get("machine_id") or alert.get("machine_id"), alert.get("snmp_target_name"))
     return {
         **host,
+        "snmp_target": snmp_target,
         "code": code, "item_name": label,
         "item_kind": item_kind(code, label, host.get("target_kind")),
         "state": str(alert.get("level") or alert.get("severity") or "").upper(),
@@ -524,6 +560,9 @@ def summarize_conditions(cond: Any, labeler=None) -> str:
         parts.append("Clientes: " + (labeler(cond["client_ids"]) if labeler else f"{len(cond['client_ids'])}"))
     if cond.get("machine_ids"):
         parts.append(f"{len(cond['machine_ids'])} host(s)")
+    if cond.get("snmp_targets"):
+        names = [key.partition("|")[2] for key in cond["snmp_targets"]]
+        parts.append(f"{len(names)} alvo(s) SNMP: " + ", ".join(names[:3]) + ("…" if len(names) > 3 else ""))
     if cond.get("host_tags"):
         parts.append("Rótulos: " + ", ".join(cond["host_tags"][:4]))
     if cond.get("categories"):
@@ -543,6 +582,8 @@ def summarize_conditions(cond: Any, labeler=None) -> str:
         excepts.append(f"{len(cond['except_client_ids'])} cliente(s)")
     if cond.get("except_machine_ids"):
         excepts.append(f"{len(cond['except_machine_ids'])} host(s)")
+    if cond.get("except_snmp_targets"):
+        excepts.append(f"{len(cond['except_snmp_targets'])} alvo(s) SNMP")
     if cond.get("except_host_tags"):
         excepts.append("rótulos " + ", ".join(cond["except_host_tags"][:3]))
     if cond.get("except_host_pattern"):

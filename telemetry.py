@@ -3917,6 +3917,7 @@ def _record_ingest_problems(
 def _apply_behavior_to_problems(
     telemetry_conn: Any, main_conn: Any | None, machine_id: int, client_id: int,
     problems: list[dict[str, Any]], *, target_kind: str = "machine", rules: list[dict[str, Any]] | None = None,
+    snmp_target: str = "",
 ) -> list[dict[str, Any]]:
     """Regras de comportamento sobre a severidade dos problemas gravados.
 
@@ -3928,6 +3929,9 @@ def _apply_behavior_to_problems(
         return problems
     ctx = host_context(main_conn, machine_id, client_id)
     ctx["target_kind"] = target_kind
+    if snmp_target:
+        from monitoring_behavior_rules import snmp_target_key
+        ctx["snmp_target"] = snmp_target_key(machine_id, snmp_target)
     out: list[dict[str, Any]] = []
     applied = False
     for problem in problems:
@@ -3973,7 +3977,7 @@ def _record_snmp_problems(telemetry_conn: Any, machine_id: int, client_id: int, 
                 if _behavior_rules:
                     adjusted = _apply_behavior_to_problems(
                         telemetry_conn, None, machine_id, client_id, [entry], target_kind="snmp",
-                        rules=_behavior_rules)
+                        rules=_behavior_rules, snmp_target=tname)
                     entry = adjusted[0] if adjusted else None
             upsert_or_resolve(telemetry_conn, key, entry, now_iso)
     except Exception:

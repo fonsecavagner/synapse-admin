@@ -4,6 +4,8 @@
 from cryptography.fernet import Fernet
 from pathlib import Path
 
+from source_guard import squash_source
+
 from telemetry import (
     decrypt_snmp_targets,
     discover_client_monitoring_items,
@@ -177,8 +179,8 @@ def test_disabled_snmp_items_are_removed_from_discovered_catalog():
 
 def test_snmp_target_save_and_remove_buttons_share_bottom_aligned_row():
     root = Path(__file__).resolve().parents[1]
-    source = (root / "monitoring_ui.py").read_text(encoding="utf-8")
-    section_start = source.index('if is_admin_user:\n                            action_cols = st.columns([3.2, 2.2, 1.05, 1.35, 1.5]')
+    source = squash_source((root / "monitoring_ui.py").read_text(encoding="utf-8"))
+    section_start = source.index('if is_admin_user:\naction_cols = st.columns([3.2, 2.2, 1.05, 1.35, 1.5]')
     section = source[section_start:source.index("if save_target:", section_start)]
     assert 'action_cols = st.columns([3.2, 2.2, 1.05, 1.35, 1.5], vertical_alignment="bottom", gap="small")' in section
     assert 'action_cols = st.columns([4.3, 1.05, 1.35, 1.5], vertical_alignment="bottom", gap="small")' in section

@@ -1463,56 +1463,73 @@ def render_sla_report(st: Any, *, db_ctx: Any, db_path: str, scoped_enriched: li
 # ---------------------------------------------------------------------------
 
 def render_native_checks_catalog_expander(st: Any, *, db_path: str, scoped_enriched: list[dict[str, Any]],
-                                          user: dict[str, Any], can_edit: bool, audit_event: Any = None) -> None:
+                                          user: dict[str, Any], can_edit: bool, audit_event: Any = None,
+                                          inline: bool = False) -> None:
+    """Catálogo de checks nativos do agente.
+
+    ``inline=True`` renderiza o conteúdo diretamente na sub-aba "Checks nativos do agente"
+    (dentro de Modelos prontos Synapse), sem expander aninhado e sem repetir a explicação.
+    """
     from telemetry import open_telemetry_db
 
-    st.caption(
-        "Checks embutidos no agente (sem script externo) configurados pela web e entregues pela política cifrada "
-        "na próxima telemetria: idade do último backup, validade de certificados TLS, ping multi-alvo (perda/latência) e "
-        "listas de serviços obrigatórios. Resultados aparecem como 'Synapse: Backup/Certificado/Ping/Serviços: <nome>'."
-    )
+    if not inline:
+        st.caption(
+            "Checks embutidos no agente (sem script externo) configurados pela web e entregues pela política cifrada "
+            "na próxima telemetria: idade do último backup, validade de certificados TLS, ping multi-alvo (perda/latência) e "
+            "listas de serviços obrigatórios. Resultados aparecem como 'Synapse: Backup/Certificado/Ping/Serviços: <nome>'."
+        )
     if not scoped_enriched:
         st.info("Nenhuma máquina com agente no filtro atual.")
         return
     machine_options = {_machine_label(m): m for m in scoped_enriched}
-    m1, m2 = st.columns([2.6, 2], vertical_alignment="bottom")
-    chosen = m1.selectbox("Máquina", list(machine_options), key="mon_nat_machine", persist_state="page")
+    kind_labels = {k: v["label"] for k, v in ops.NATIVE_CHECK_KINDS.items()}
+    sel1, sel2 = st.columns([2.6, 2], vertical_alignment="bottom")
+    chosen = sel1.selectbox("Máquina com agente", list(machine_options), key="mon_nat_machine", persist_state="page")
     item = machine_options[chosen]
     mid, cid = int(item["machine_id"]), int(item["client_id"])
-    kind_labels = {k: v["label"] for k, v in ops.NATIVE_CHECK_KINDS.items()}
     with open_telemetry_db(db_path) as tconn:
         checks = ops.list_native_checks(tconn, mid)
+    sel2.caption("")
+    active = sum(1 for c in checks if int(c["enabled"]))
+    sel2.markdown(f"**{len(checks)}** check(s) · **{active}** ativo(s) · limite de 16 por máquina")
+
     if checks:
-        st.dataframe([{"Tipo": kind_labels.get(c["kind"], c["kind"]), "Nome": c["spec"].get("name"),
-                       "Alvo": c["spec"].get("target") or c["spec"].get("host") or ", ".join(c["spec"].get("services") or []),
-                       "Ativo": "Sim" if int(c["enabled"]) else "Não", "id": c["id"]}
-                      for c in checks], hide_index=True, width="stretch")
+        rows = [{"Tipo": kind_labels.get(c["kind"], c["kind"]), "Nome": c["spec"].get("name"),
+                 "Alvo": c["spec"].get("target") or c["spec"].get("host") or ", ".join(c["spec"].get("services") or []),
+                 "Ativo": "Sim" if int(c["enabled"]) else "Não"} for c in checks]
+        st.dataframe(rows, hide_index=True, width="stretch")
         if can_edit:
-            cc1, cc2, cc3 = st.columns([3, 1.2, 1.2], vertical_alignment="bottom")
             c_labels = {int(c["id"]): f"{kind_labels.get(c['kind'])} · {c['spec'].get('name')}" for c in checks}
+            cc1, cc2, cc3 = st.columns([3, 1.2, 1.6], vertical_alignment="bottom")
             pick = cc1.selectbox("Gerenciar check", list(c_labels), format_func=lambda i: c_labels[i], key="mon_nat_manage")
             row = next(c for c in checks if int(c["id"]) == int(pick))
-            if cc2.toggle("Ativo", value=bool(int(row["enabled"])), key=f"mon_nat_toggle_{pick}"):
+            cc2.caption("Ativo")
+            if cc2.toggle("Ativo", value=bool(int(row["enabled"])), key=f"mon_nat_toggle_{pick}",
+                          label_visibility="collapsed"):
                 if not int(row["enabled"]):
                     ops.set_native_check_enabled(tconn, int(pick), True)
                     st.rerun()
             elif int(row["enabled"]):
                 ops.set_native_check_enabled(tconn, int(pick), False)
                 st.rerun()
+            cc3.caption("Ação")
             if cc3.button("Excluir check", key="mon_nat_del", width="stretch"):
                 ops.delete_native_check(tconn, int(pick))
                 if audit_event:
                     audit_event("DELETE_NATIVE_CHECK", "agent_registration", mid, {"kind": row["kind"], "name": row["spec"].get("name")})
+                st.success("Check excluído; o agente deixa de executá-lo na próxima telemetria.")
                 st.rerun()
     else:
         st.caption("Nenhum check nativo configurado para esta máquina.")
     if not can_edit:
         return
-    _native_form(st, db_path=db_path, machine=item, kind_labels=kind_labels, user=user, audit_event=audit_event)
+    _native_form(st, db_path=db_path, machine=item, kind_labels=kind_labels, user=user,
+                 audit_event=audit_event, inline=inline)
 
 
 def _native_form(st: Any, *, db_path: str, machine: dict[str, Any], kind_labels: dict[str, str],
-                 user: dict[str, Any], audit_event: Any) -> None:
+                 user: dict[str, Any], audit_event: Any, inline: bool = False) -> None:
+    import contextlib
     from telemetry import open_telemetry_db
 
     keys = [f"mon_nat_{k}" for k in ("name", "target", "bkind", "path", "wh", "ch", "sni", "wd", "cd", "host",
@@ -1520,81 +1537,98 @@ def _native_form(st: Any, *, db_path: str, machine: dict[str, Any], kind_labels:
     if st.session_state.pop("mon_nat_cancelled", False):
         for k in keys:
             st.session_state.pop(k, None)
-    with st.expander("Adicionar check nativo a esta máquina", expanded=not st.session_state.get("mon_nat_has", False),
-                     key=f"mon_exp_native_{machine['machine_id']}", on_change="rerun") as exp:
-        if not exp.open:
-            return
-        with st.form("mon_nat_form", clear_on_submit=False, border=False):
-            f1, f2 = st.columns([2.4, 1.4], vertical_alignment="bottom")
-            kind = f1.selectbox("Tipo de check", list(kind_labels), format_func=lambda k: kind_labels[k], key="mon_nat_kind")
-            name = f2.text_input("Nome do check", max_chars=120, key="mon_nat_name", placeholder="Ex.: Backup diário ERP")
-            raw: dict[str, Any] = {"name": name}
-            if kind == "backup":
-                b1, b2 = st.columns([1.4, 2.6], vertical_alignment="bottom")
-                bkind = b1.selectbox("Origem do backup", ["systemd_unit", "windows_task", "veeam", "path"], key="mon_nat_bkind",
-                                     format_func=lambda v: {"systemd_unit": "Timer/unidade systemd", "windows_task": "Tarefa agendada do Windows",
-                                                            "veeam": "Emprego Veeam", "path": "Diretório de destino"}[v])
-                if bkind == "path":
-                    b2.text_input("Diretório de backup", key="mon_nat_path", max_chars=400)
+
+    def _fields(fs: Any) -> None:
+        # No modo inline (sub-aba) o formulário vai direto para a página.
+        with (fs if fs is not st else contextlib.nullcontext()):
+            with fs.form("mon_nat_form", clear_on_submit=False, border=False):
+                f1, f2 = st.columns([2.4, 1.4], vertical_alignment="bottom")
+                kind = f1.selectbox("Tipo de check", list(kind_labels), format_func=lambda k: kind_labels[k], key="mon_nat_kind")
+                name = f2.text_input("Nome do check", max_chars=120, key="mon_nat_name", placeholder="Ex.: Backup diário ERP")
+                if kind == "backup":
+                    b1, b2 = st.columns([1.4, 2.6], vertical_alignment="bottom")
+                    b1.selectbox("Origem do backup", ["systemd_unit", "windows_task", "veeam", "path"], key="mon_nat_bkind",
+                                 format_func=lambda v: {"systemd_unit": "Timer/unidade systemd", "windows_task": "Tarefa agendada do Windows",
+                                                        "veeam": "Emprego Veeam", "path": "Diretório de destino"}[v])
+                    if st.session_state.get("mon_nat_bkind") == "path":
+                        b2.text_input("Diretório de backup", key="mon_nat_path", max_chars=400)
+                    else:
+                        b2.text_input("Unidade / tarefa / emprego", key="mon_nat_target", max_chars=160)
+                    h1, h2 = st.columns(2, vertical_alignment="bottom")
+                    h1.number_input("WARN · horas sem backup", min_value=1.0, max_value=8760.0, value=26.0, key="mon_nat_wh")
+                    h2.number_input("CRIT · horas sem backup", min_value=2.0, max_value=9600.0, value=48.0, key="mon_nat_ch")
+                elif kind == "certificates":
+                    c1, c2 = st.columns(2, vertical_alignment="bottom")
+                    c1.text_input("Host:porta ou arquivo .pem", key="mon_nat_target", max_chars=255, placeholder="exemplo.com:443")
+                    c2.text_input("Nome do servidor (SNI, opcional)", key="mon_nat_sni", max_chars=255)
+                    h1, h2 = st.columns(2, vertical_alignment="bottom")
+                    h1.number_input("WARN · dias para expirar", min_value=1.0, max_value=3650.0, value=14.0, key="mon_nat_wd")
+                    h2.number_input("CRIT · dias para expirar", min_value=0.0, max_value=3650.0, value=7.0, key="mon_nat_cd")
+                elif kind == "ping":
+                    p1, p2, p3, p4 = st.columns([2, 1, 1, 1], vertical_alignment="bottom")
+                    p1.text_input("Destino (host ou IP)", key="mon_nat_host", max_chars=255)
+                    p2.number_input("Porta TCP (0 = ICMP)", min_value=0, max_value=65535, value=0, step=1, key="mon_nat_port")
+                    p3.number_input("Pacotes", min_value=1, max_value=10, value=4, step=1, key="mon_nat_count")
+                    p4.number_input("Timeout (ms)", min_value=200, max_value=10000, value=2000, step=100, key="mon_nat_timeout")
+                    t1, t2, t3, t4 = st.columns(4, vertical_alignment="bottom")
+                    t1.number_input("WARN · perda %", min_value=0.0, max_value=100.0, value=20.0, key="mon_nat_wl")
+                    t2.number_input("CRIT · perda %", min_value=0.0, max_value=100.0, value=50.0, key="mon_nat_cl")
+                    t3.number_input("WARN · RTT ms", min_value=1.0, max_value=600000.0, value=150.0, key="mon_nat_wr")
+                    t4.number_input("CRIT · RTT ms", min_value=1.0, max_value=600000.0, value=400.0, key="mon_nat_cr")
                 else:
-                    b2.text_input("Unidade / tarefa / emprego", key="mon_nat_target", max_chars=160)
-                h1, h2 = st.columns(2, vertical_alignment="bottom")
-                h1.number_input("WARN · horas sem backup", min_value=1.0, max_value=8760.0, value=26.0, key="mon_nat_wh")
-                h2.number_input("CRIT · horas sem backup", min_value=2.0, max_value=9600.0, value=48.0, key="mon_nat_ch")
-            elif kind == "certificates":
-                c1, c2 = st.columns(2, vertical_alignment="bottom")
-                c1.text_input("Host:porta ou arquivo .pem", key="mon_nat_target", max_chars=255, placeholder="exemplo.com:443")
-                c2.text_input("Nome do servidor (SNI, opcional)", key="mon_nat_sni", max_chars=255)
-                h1, h2 = st.columns(2, vertical_alignment="bottom")
-                h1.number_input("WARN · dias para expirar", min_value=1.0, max_value=3650.0, value=14.0, key="mon_nat_wd")
-                h2.number_input("CRIT · dias para expirar", min_value=0.0, max_value=3650.0, value=7.0, key="mon_nat_cd")
-            elif kind == "ping":
-                p1, p2, p3, p4 = st.columns([2, 1, 1, 1], vertical_alignment="bottom")
-                p1.text_input("Destino (host ou IP)", key="mon_nat_host", max_chars=255)
-                p2.number_input("Porta TCP (0 = ICMP)", min_value=0, max_value=65535, value=0, step=1, key="mon_nat_port")
-                p3.number_input("Pacotes", min_value=1, max_value=10, value=4, step=1, key="mon_nat_count")
-                p4.number_input("Timeout (ms)", min_value=200, max_value=10000, value=2000, step=100, key="mon_nat_timeout")
-                t1, t2, t3, t4 = st.columns(4, vertical_alignment="bottom")
-                t1.number_input("WARN · perda %", min_value=0.0, max_value=100.0, value=20.0, key="mon_nat_wl")
-                t2.number_input("CRIT · perda %", min_value=0.0, max_value=100.0, value=50.0, key="mon_nat_cl")
-                t3.number_input("WARN · RTT ms", min_value=1.0, max_value=600000.0, value=150.0, key="mon_nat_wr")
-                t4.number_input("CRIT · RTT ms", min_value=1.0, max_value=600000.0, value=400.0, key="mon_nat_cr")
-            else:
-                s1, s2 = st.columns([1.2, 3], vertical_alignment="bottom")
-                os_name = s1.selectbox("Sistema", ["", "linux", "windows", "bsd"], key="mon_nat_os",
-                                       format_func=lambda v: {"": "Automático", "linux": "Linux", "windows": "Windows", "bsd": "BSD"}[v])
-                services = s2.text_input("Serviços (separados por vírgula)", key="mon_nat_services", max_chars=3000,
-                                         placeholder="sshd, crond, docker")
-            b1, b2 = st.columns(2, vertical_alignment="center")
-            save = b1.form_submit_button("Adicionar check", type="primary", width="stretch")
-            cancel = b2.form_submit_button("Cancelar", width="stretch")
+                    s1, s2 = st.columns([1.2, 3], vertical_alignment="bottom")
+                    s1.selectbox("Sistema", ["", "linux", "windows", "bsd"], key="mon_nat_os",
+                                 format_func=lambda v: {"": "Automático", "linux": "Linux", "windows": "Windows", "bsd": "BSD"}[v])
+                    s2.text_input("Serviços (separados por vírgula)", key="mon_nat_services", max_chars=3000,
+                                  placeholder="sshd, crond, docker")
+                b1, b2, _b3 = st.columns([1, 1, 4], vertical_alignment="bottom")
+                save = b1.form_submit_button("Adicionar check", type="primary", width="stretch")
+                cancel = b2.form_submit_button("Cancelar", width="stretch")
+        return kind, name, save, cancel
+
+    def _after(kind: str, raw: dict[str, Any], save: bool, cancel: bool) -> None:
         if cancel:
             st.session_state["mon_nat_cancelled"] = True
             st.rerun()
-        if save:
-            raw.update({
-                "kind": st.session_state.get("mon_nat_bkind"), "target": st.session_state.get("mon_nat_target"),
-                "path": st.session_state.get("mon_nat_path"), "warn_hours": st.session_state.get("mon_nat_wh"),
-                "crit_hours": st.session_state.get("mon_nat_ch"), "server_name": st.session_state.get("mon_nat_sni"),
-                "warn_days": st.session_state.get("mon_nat_wd"), "crit_days": st.session_state.get("mon_nat_cd"),
-                "host": st.session_state.get("mon_nat_host"), "port": st.session_state.get("mon_nat_port"),
-                "count": st.session_state.get("mon_nat_count"), "timeout_ms": st.session_state.get("mon_nat_timeout"),
-                "warn_loss": st.session_state.get("mon_nat_wl"), "crit_loss": st.session_state.get("mon_nat_cl"),
-                "warn_rtt_ms": st.session_state.get("mon_nat_wr"), "crit_rtt_ms": st.session_state.get("mon_nat_cr"),
-                "os": st.session_state.get("mon_nat_os"),
-                "services": [s.strip() for s in str(st.session_state.get("mon_nat_services") or "").replace(";", ",").split(",") if s.strip()],
-            })
-            try:
-                with open_telemetry_db(db_path) as tconn:
-                    check_id = ops.save_native_check(tconn, machine_id=int(machine["machine_id"]),
-                                                     client_id=int(machine["client_id"]), kind=kind, spec=raw,
-                                                     created_by=str(user.get("username") or "admin"))
-                if audit_event:
-                    audit_event("CREATE_NATIVE_CHECK", "agent_registration", int(machine["machine_id"]),
-                                {"kind": kind, "name": raw.get("name")})
-                for k in keys:
-                    st.session_state.pop(k, None)
-                st.success(f"Check nativo #{check_id} adicionado; o agente o recebe na próxima telemetria.")
-                st.rerun()
-            except ValueError as exc:
-                st.error(str(exc))
+        if not save:
+            return
+        raw.update({
+            "kind": st.session_state.get("mon_nat_bkind"), "target": st.session_state.get("mon_nat_target"),
+            "path": st.session_state.get("mon_nat_path"), "warn_hours": st.session_state.get("mon_nat_wh"),
+            "crit_hours": st.session_state.get("mon_nat_ch"), "server_name": st.session_state.get("mon_nat_sni"),
+            "warn_days": st.session_state.get("mon_nat_wd"), "crit_days": st.session_state.get("mon_nat_cd"),
+            "host": st.session_state.get("mon_nat_host"), "port": st.session_state.get("mon_nat_port"),
+            "count": st.session_state.get("mon_nat_count"), "timeout_ms": st.session_state.get("mon_nat_timeout"),
+            "warn_loss": st.session_state.get("mon_nat_wl"), "crit_loss": st.session_state.get("mon_nat_cl"),
+            "warn_rtt_ms": st.session_state.get("mon_nat_wr"), "crit_rtt_ms": st.session_state.get("mon_nat_cr"),
+            "os": st.session_state.get("mon_nat_os"),
+            "services": [s.strip() for s in str(st.session_state.get("mon_nat_services") or "").replace(";", ",").split(",") if s.strip()],
+        })
+        try:
+            with open_telemetry_db(db_path) as tconn:
+                check_id = ops.save_native_check(tconn, machine_id=int(machine["machine_id"]),
+                                                 client_id=int(machine["client_id"]), kind=kind, spec=raw,
+                                                 created_by=str(user.get("username") or "admin"))
+            if audit_event:
+                audit_event("CREATE_NATIVE_CHECK", "agent_registration", int(machine["machine_id"]),
+                            {"kind": kind, "name": raw.get("name")})
+            for k in keys:
+                st.session_state.pop(k, None)
+            st.success(f"Check nativo #{check_id} adicionado; o agente o recebe na próxima telemetria.")
+            st.rerun()
+        except ValueError as exc:
+            st.error(str(exc))
+
+    def _render(fields_st: Any) -> None:
+        st.session_state["mon_nat_has"] = True
+        kind, _name, save, cancel = _fields(fields_st)
+        _after(kind, {"name": st.session_state.get("mon_nat_name")}, save, cancel)
+
+    if inline:
+        st.markdown("#### Adicionar check nativo a esta máquina")
+        _render(st)
+        return
+    with st.expander("Adicionar check nativo a esta máquina", expanded=not st.session_state.get("mon_nat_has", False),
+                     key=f"mon_exp_native_{machine['machine_id']}", on_change="rerun") as exp:
+        if exp.open:
+            _render(exp)

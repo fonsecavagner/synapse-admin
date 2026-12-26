@@ -464,6 +464,29 @@ Em **Configurações → Email do sistema** havia duas seções de configuraçã
 - **Concluir edição:** libera o bloqueio, limpa o formulário, fecha o chamado e volta à lista com o aviso *Edição concluída, bloqueio liberado e formulário limpo.*
 - **Como funciona:** `reset_ticket_activity_form(tid)` incrementa uma geração (`ticket_activity_gen_{tid}`) usada nas chaves dos widgets. Só apagar as chaves não bastava, porque no rerun do fragmento o navegador reenvia o valor antigo dos campos; com chaves novas os widgets nascem vazios sem o erro `cannot be modified after the widget is instantiated`.
 
+## Versão 1.6.32 · Regras com SNMP, Administração em subabas e checks nativos em Modelos prontos
+
+**Regras de comportamento: hosts SNMP e filtro por cliente.** O campo **Hosts (agente ou SNMP)** agora lista também os **alvos SNMP** (`s:<id do coletor>|<nome do alvo>`), com rótulo *Cliente · Alvo (IP) · SNMP*. A lista e a legenda (*N host(s) disponível(is): X com agente, Y SNMP*) são limitadas aos clientes escolhidos na regra; ao trocar **Clientes**, hosts fora desses clientes saem das seleções de *Hosts* e *Exceto hosts* antes de os menus serem desenhados (o formulário deixou de usar `st.form`, então as listas dependentes se atualizam a cada interação sem perder o que foi digitado). Novas condições `snmp_targets` e `except_snmp_targets` no motor (`rule_matches`), chave estável via `snmp_target_key`; a ingestão de agentes (`_apply_behavior_to_problems`), os problemas SNMP (`_record_snmp_problems`), os alertas por item (`alert_context`) e o envio de notificações passam o alvo SNMP no contexto, então tratar como OK, rebaixar, silenciar, bloquear chamado, tirar do SLA e da saúde do host funcionam por alvo individual.
+
+**"Exceto clientes" coerente com "Clientes":** sem cliente escolhido (Select all = todos) aparecem todos os clientes; com **um único cliente**, a caixa fica desabilitada com ajuda (*Indisponível com um único cliente selecionado*); com **mais de um**, só os clientes escolhidos aparecem, e exceções de clientes fora da lista são descartadas.
+
+**Checks nativos incorporados a Modelos prontos Synapse.** O menu **Catálogo de checks nativos · backup, certificados, ping e listas de serviços** foi removido da aba. Ele virou a subaba **Checks nativos do agente** em *Modelos prontos Synapse*, ao lado de *Modelos prontos*, *Criar / editar script*, *Monitoramento API REST* e *Atribuir aos agentes e gerenciar*. `render_native_checks_catalog_expander(..., inline=True)` desenha a tela sem expander aninhado: resumo (*N checks · N ativos · limite de 16 por máquina*), tabela, gestão (*Ativo* / *Excluir check* com rótulos alinhados) e o formulário *Adicionar check nativo a esta máquina* direto na página, com **Adicionar check** e **Cancelar** na mesma linha (antes eram 2 botões lado a lado sem alinhamento com os campos). O menu antigo **Descoberta de serviços · aprovação** também foi removido: o conteúdo está em *Descoberta de itens · aprovação e retenção*.
+
+**Aba Administração reorganizada.** A subaba **Agentes, chaves e SNMP** tinha cerca de 15 menus empilhados na mesma página. Agora tem quatro subabas carregadas só quando abertas (`st.tabs(..., key="mon_admin_group_tabs", on_change="rerun")` + `_tab_is_open`), cada uma com uma linha explicando o conteúdo:
+
+| Subaba | Menus |
+|---|---|
+| **Agentes e SNMP** | Exibir ou ocultar máquinas nos painéis · Parear agente ou SNMP · Biblioteca de MIBs · Modelos prontos Synapse (5 subabas) · Agentes configurados, SNMP e chaves assimétricas |
+| **Coleta e descoberta** | Descoberta de itens · aprovação e retenção |
+| **Alertas e regras** | Regras de limiar · Regras de comportamento · Alertas por Telegram e E-mail · Regra de notificação por host ou item monitorado |
+| **Segurança (SCA)** | Avaliação de Segurança (SCA · CIS, SSG, STIG e vulnerabilidades) |
+
+Menos código roda por interação (só a subaba aberta) e a carga de dados de cada grupo (inventário, plugins, MIBs, regras, alertas) acontece apenas quando ele é aberto.
+
+**Banco de dados.** Nova revisão dos índices com a suíte carregada: todos os filtros quentes da monitoração e dos chamados têm índice (`telemetry_samples`/`snmp_samples`/`*_events` por tempo, `(machine_id, collected_at DESC)`, `(client_id, collected_at DESC)`, `monitoring_problems(machine_id|client_id, resolved_at)`, `monitoring_service_latest(machine_id, service_name)`, `monitoring_native_checks(machine_id, enabled)`, `monitoring_behavior_rules(priority, id)`, fila de notificações `(status, created_at)` e `(client_id, created_at)`, chamados `(status|client_id|machine_id, updated_at DESC, id DESC)`). Nenhum índice novo foi necessário nesta versão; a retenção em lotes e o DDL uma vez por processo da 1.6.31 continuam valendo.
+
+**Testes.** `tests/test_monitoring_behavior_rules.py` passou a cobrir `snmp_target_key`, normalização de `snmp_targets`/`except_snmp_targets`, `rule_matches` por alvo SNMP, `alert_context` derivando a chave do coletor, `build_host_options` (agente + SNMP, deduplicação, órfãos ignorados), `_hosts_for_clients` e o formulário no AppTest (hosts filtrados pelo cliente, chaves `_save`/`_cancel`, exceções com 0, 1 e 2 clientes). As guardas de texto que dependiam do recuo antigo passaram a usar `tests/source_guard.py` (`squash_source`), independente de indentação.
+
 ## Versão 1.6.31 · Seleção total de itens e regras de comportamento
 
 **Seleção de itens sem exceção.** Todo item monitorado de um host — por agente ou SNMP — pode ser ligado ou desligado. Além dos serviços, processos, discos, plugins, SCA, CVE e SMART, os **switches Uptime** e **Load average** agora entram em "Habilitar ou desabilitar itens", e o novo editor **Todos os itens monitorados deste host** lista tudo o que o host reporta (agentes, plugins, checks nativos, SCA, SNMP), com colunas *Habilitado*, *Item monitorado*, *Estado atual* e *Origem*. Os nomes desligados ficam guardados (`disabled_items`, até 500 por host) mesmo quando o item some da coleta; ao religar, ele volta a contar nas estatísticas e nos alertas no próximo ciclo. Itens desligados saem do estado do host, do estado dos serviços, das notificações, dos chamados, da descoberta e do SLA. Salvar o editor do agente com os menus fechados não reabilita mais itens (o editor SNMP partia da lista vazia).
@@ -499,7 +522,7 @@ Esta versão implanta o roadmap de melhorias em checks, plugins e interface da M
 
 **Regras de limiar.** Ajuste de severidade por cliente, host ou rótulo, com precedência cliente < host < rótulo < item.
 
-**Descoberta de serviços.** Itens classificados em monitorados, não decididos (novos, recém-instalados, desligados), desaparecidos e desabilitados; aprovação inclui o item na política.
+**Descoberta de serviços (agora dentro de Descoberta de itens).** Itens classificados em monitorados, não decididos (novos, recém-instalados, desligados), desaparecidos e desabilitados; aprovação inclui o item na política.
 
 **Checks nativos (agente 1.6.7).** Backup (idade do último arquivo), Certificados (dias para expirar, SNI), Ping multi-alvo (perda/latência) e Listas de serviços obrigatórios por SO, até 16 por máquina, entregues na política cifrada `server_native_sealed_b64` e sem scripts externos.
 
