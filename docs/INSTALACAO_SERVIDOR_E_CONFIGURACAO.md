@@ -256,6 +256,10 @@ Após ativar o HTTPS e autenticar como administrador, siga esta ordem para deixa
    - Para perfis comuns, defina tempo máximo de inatividade (5 a 35 minutos), permissões por módulo, permissões especiais (revelar senhas, excluir registros, registrar atividade por chamado, administrar chamados), escopo restrito de clientes (se aplicável) e Chat ID Telegram individual. O Visualizador de painéis acessa somente os dois painéis de monitoração; **Não deslogar por ociosidade** vem marcado por padrão e pode ser desmarcado para aplicar o limite da conta.
 10. Em **Configurações → Backup e restauração**, informe uma senha de criptografia para novos backups automáticos. A senha fica cifrada nas configurações. Uma troca afeta arquivos futuros; para restaurar backups existentes, use a senha da criação correspondente. Deixe os dois campos vazios para manter a senha atual.
 
+## Notas da versão 1.6.36
+
+Somente interface: os campos **Filtro de hostname** e **Expressão de hostname** (Monitoração → Visão Geral → **Filtros de hosts**) agora ficam lado a lado, alinhados pela base, em qualquer resolução. Nenhuma ação manual, nenhum dado alterado e os agentes não mudam (1.6.7).
+
 ## Notas da versão 1.6.35
 
 Mudança interna, sem ação manual: o sistema passou a separar o **valor** (código usado pela lógica) do **rótulo** (texto mostrado na tela). Navegação do menu, filtros de empresa, prioridade de chamados, perfil de usuário, eventos do Telegram, modo de tempo da atividade, filtros de relatórios, CRM, filtros de hostname dos dashboards, escopo e tipo das janelas de manutenção, alvos SNMP e período do SLA passam a comparar códigos internos (`ui_labels.py`), definidos em um único lugar. As telas não mudaram. Sessões abertas durante a atualização são convertidas automaticamente (não é preciso sair e entrar de novo). Nenhum dado do banco foi alterado ou migrado. Os agentes não mudam (1.6.7). Um teste automático (`tests/test_label_value_separation.py`) impede que um texto de tela volte a ser usado como valor.

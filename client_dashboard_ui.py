@@ -516,12 +516,12 @@ def render_client_dashboard(
     )
     if not fullscreen_mode:
         with st.expander("Filtros de hosts", expanded=False):
-            fc1, fc2 = st.columns([1, 2])
+            fc1, fc2 = st.columns([1, 2], vertical_alignment="bottom")
             mode_key = f"clientdash_filter_mode_{client_id}"
             if dashboard_filter_code(st.session_state.get(mode_key)) != st.session_state.get(mode_key):
                 st.session_state[mode_key] = dashboard_filter_code(st.session_state.get(mode_key))
-            mode = st.selectbox("Filtro de hostname", list(DASH_FILTER_OPTIONS), key=mode_key, persist_state="page", format_func=label_func(DASH_FILTER_LABELS))
-            pattern = fc2.text_input("Expressão de hostname (ex.: my*)", value="*", key=f"clientdash_filter_pattern_{client_id}", persist_state="page") or "*"
+            mode = fc1.selectbox("Filtro de hostname", list(DASH_FILTER_OPTIONS), key=mode_key, persist_state="page", format_func=label_func(DASH_FILTER_LABELS))
+            pattern = fc2.text_input("Expressão de hostname (ex.: máquina*)", value="*", key=f"clientdash_filter_pattern_{client_id}", persist_state="page") or "*"
             st.caption("Use * e ? como curingas. O filtro é aplicado às máquinas do cliente em todos os painéis.")
     else:
         mode = st.session_state.get(f"clientdash_filter_mode_{client_id}", "Incluir correspondências")

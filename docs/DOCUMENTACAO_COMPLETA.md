@@ -430,6 +430,10 @@ Regras de funcionamento:
 - **Swap em uso** é um item novo, desligado por padrão (Warn 50%, Crit 80%); habilite na tabela para monitorá-la.
 - As regras ficam em `monitoring_rules.item_rules` do host (limites: 2000 itens; valores finitos até 1e15) e são aplicadas no servidor, antes do cálculo de estado, de forma idempotente.
 
+## Versão 1.6.36 · Alinhamento dos filtros de hosts
+
+Na **Monitoração → Visão Geral**, no painel padrão de cada cliente, o expander **Filtros de hosts** passou a alinhar o seletor **Filtro de hostname** e a caixa **Expressão de hostname** pela base (`st.columns(..., vertical_alignment="bottom")`). Antes, o seletor era desenhado fora da coluna, abaixo da caixa de texto e em largura total. Nenhum comportamento mudou: o código do filtro, a persistência na página e o formato "máquina*" continuam iguais. Os agentes não mudam (1.6.7).
+
 ## Versão 1.6.35 · Separação valor × rótulo
 
 Correção preventiva de estabilidade. Até a 1.6.34, alguns trechos comparavam o **texto mostrado na tela** (por exemplo "Todas", "Rótulo (tag)", "Cronômetro", "Visualizador de painéis" ou o nome da página do menu). Se esse texto mudasse, a lógica deixava de funcionar; esse foi o tipo de defeito do botão "Salvar situação", que não alterava o status do chamado. Agora os valores internos ficam em `ui_labels.py` (códigos estáveis) e o texto exibido é resolvido por `format_func`/mapas de rótulo.
