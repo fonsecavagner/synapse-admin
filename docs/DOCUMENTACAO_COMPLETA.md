@@ -430,6 +430,17 @@ Regras de funcionamento:
 - **Swap em uso** é um item novo, desligado por padrão (Warn 50%, Crit 80%); habilite na tabela para monitorá-la.
 - As regras ficam em `monitoring_rules.item_rules` do host (limites: 2000 itens; valores finitos até 1e15) e são aplicadas no servidor, antes do cálculo de estado, de forma idempotente.
 
+## Versão 1.6.39 · Status dos hosts em dashboard e tela cheia da Visão Geral
+
+No **Adicionar painel pronto** dos dashboards personalizados (Monitoração → Dashboards → Modo de edição) há dois modelos novos, que mostram **todos os hosts do cliente num só painel**, somando máquinas com agente e alvos SNMP:
+
+- **Semáforo — Status de todos os hosts do cliente**: um balão colorido por host, com o estado entre parênteses. Ao passar o mouse aparece a origem (agente ou SNMP) e o detalhe (CPU/RAM da máquina ou interfaces UP/DOWN do alvo SNMP).
+- **Tabela — Status de todos os hosts do cliente**: colunas Host, Coleta, Status e Detalhe, com os críticos primeiro e depois atenção, sem dado e OK.
+
+Em ambos, o campo **Hosts exibidos** permite escolher quais hosts entram no painel, um a um (ex.: só "Agente · Desk01" ou só "SNMP · HP-2774"), misturando agente e SNMP. Deixar vazio mostra todos os hosts do cliente; um host cadastrado depois também aparece. O tipo de visualização agora fica fora do formulário, porque dentro dele a tela não se redesenha até o envio e a escolha de hosts não apareceria.
+
+Na **Visão Geral de Clientes em tela cheia**, os cinco indicadores do topo (OK, Atenção, Crítico/offline, Itens críticos e Notificações) não são mais desenhados: eles ficavam sobre a grade de cartões. Fora da tela cheia continuam iguais.
+
 ## Versão 1.6.38 · Edição do layout: segunda correção
 
 Completou a 1.6.37. No **Editar layout** da Visão Geral de Clientes, o cartão solto ficava na posição nova e, cerca de um segundo depois, voltava para a anterior. O aviso de mudança que a grade manda ao servidor chega uma rodada depois: nesse momento o servidor ainda reenviava o arranjo antigo e a grade o aceitava. Agora, enquanto houver mudança local não confirmada, o navegador manda na posição; o servidor só assume o arranjo depois de recebê-lo. Também: **Salvar layout** passa a redesenhar a grade já com o layout salvo (antes mostrava o anterior até recarregar a página) e **Descartar alterações** volta ao que está gravado no banco.

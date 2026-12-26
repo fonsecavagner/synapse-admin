@@ -256,6 +256,10 @@ Após ativar o HTTPS e autenticar como administrador, siga esta ordem para deixa
    - Para perfis comuns, defina tempo máximo de inatividade (5 a 35 minutos), permissões por módulo, permissões especiais (revelar senhas, excluir registros, registrar atividade por chamado, administrar chamados), escopo restrito de clientes (se aplicável) e Chat ID Telegram individual. O Visualizador de painéis acessa somente os dois painéis de monitoração; **Não deslogar por ociosidade** vem marcado por padrão e pode ser desmarcado para aplicar o limite da conta.
 10. Em **Configurações → Backup e restauração**, informe uma senha de criptografia para novos backups automáticos. A senha fica cifrada nas configurações. Uma troca afeta arquivos futuros; para restaurar backups existentes, use a senha da criação correspondente. Deixe os dois campos vazios para manter a senha atual.
 
+## Notas da versão 1.6.39
+
+Somente interface, sem migração e sem ação manual. Dashboards personalizados ganham os modelos "Semáforo — Status de todos os hosts do cliente" e "Tabela — Status de todos os hosts do cliente", com escolha dos hosts (agente ou SNMP). Na Visão Geral em tela cheia, os indicadores do topo deixam de sobrepor os cartões. Os agentes não mudam (1.6.7).
+
 ## Notas da versão 1.6.38
 
 Somente interface, sem migração e sem ação manual. No modo de edição, cartões e marcadores ficam onde foram soltos até **Salvar layout**/**Salvar dashboard**, e a grade já mostra o layout salvo logo após salvar. Os botões Auto-organizar e Guardar rascunho foram removidos. Sair da tela cheia volta à Monitoração (página, aba e rolagem anteriores) sem deixar a área em branco. Os agentes não mudam (1.6.7).

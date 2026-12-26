@@ -2424,6 +2424,61 @@ def _build_widget_render_data(
             rows.append({"cells": [s.get("target_name") or s.get("target_host") or "-", {"text": status, "status": status}, "SNMP via coletor"]})
         return {"kind": "table", "columns": ["Host / dispositivo", "Status", "Coleta"], "rows": rows, "max_rows": 200}
 
+    if wtype in ("hosts_status_lights", "hosts_status_table"):
+        host_filter = {str(k).strip().lower() for k in (widget.get("host_filter") or [])}
+        def _picked(machine_key: str, snmp_key: str) -> bool:
+            return not host_filter or machine_key in host_filter or snmp_key in host_filter
+        host_rows = []
+        for m in client_machines:
+            if not _picked(f"machine:{int(m.get('machine_id') or 0)}", ""):
+                continue
+            status = str(m.get("effective_status") or "PENDING").upper()
+            status = "CRIT" if status == "OFFLINE" else status
+            tl_res = _resolve_machine_traffic_light(m, [], db_path)
+            host_rows.append({
+                "label": str(m.get("machine_name") or "Máquina"),
+                "status": status if status in STATUS_META else "UNKNOWN",
+                "kind": "Agente",
+                "detail": f"{tl_res['item_label']} · CPU {m['latest']['cpu_percent']:.1f}% · RAM {m['latest']['ram_percent']:.1f}%" if m.get("latest") else status,
+                "collected_at": (m.get("latest") or {}).get("collected_at"),
+            })
+        for s in client_snmp:
+            name = str(s.get("target_name") or s.get("target_host") or "-")
+            if not _picked("", f"snmp:{name.strip().lower()}"):
+                continue
+            status = str(s.get("status") or "UNKNOWN").upper()
+            status = "CRIT" if status == "OFFLINE" else status
+            host_rows.append({
+                "label": name,
+                "status": status if status in STATUS_META else "UNKNOWN",
+                "kind": "SNMP",
+                "detail": f"{s.get('target_host') or ''} · IF UP {int(s.get('interfaces_up') or 0)} / DOWN {int(s.get('interfaces_down') or 0)}".strip(" ·"),
+                "collected_at": s.get("collected_at"),
+            })
+        _rank = {"CRIT": 0, "WARN": 1, "UNKNOWN": 2, "PENDING": 3, "REVOKED": 4, "OK": 5}
+        host_rows.sort(key=lambda r: (_rank.get(r["status"], 2), r["label"].casefold()))
+        if not host_rows:
+            return {"kind": "lights", "empty_text": "Nenhum host selecionado ou descoberto neste cliente.", "items": []}
+        if wtype == "hosts_status_lights":
+            return {
+                "kind": "lights",
+                "items": [
+                    {"label": f"{r['label']} · {r['status']}", "color": STATUS_META.get(r["status"], ("", "#94A3B8", ""))[1], "tooltip": f"{r['kind']} · {r['detail']}"}
+                    for r in host_rows[:250]
+                ],
+            }
+        return {
+            "kind": "table",
+            "columns": ["Host", "Coleta", "Status", "Detalhe"],
+            "column_widths": [3, 1.1, 1.1, 4],
+            "nowrap_columns": [1, 2],
+            "rows": [
+                {"cells": [r["label"], r["kind"], {"text": r["status"], "status": r["status"]}, str(r["detail"] or "-")]}
+                for r in host_rows
+            ],
+            "max_rows": 300,
+        }
+
     if wtype == "status_distribution_client":
         counts = {"OK": 0, "WARN": 0, "CRIT": 0, "UNKNOWN": 0}
         for item in client_machines:
@@ -3475,20 +3530,46 @@ def _render_custom_dashboards_tab(
                 for m in client_machines:
                     m_choices[f"ID{int(m['client_machine_number']):04d} · {m['machine_name']}"] = int(m["machine_id"])
                 preset_types = [k for k in WIDGET_TYPES.keys() if k != "custom_metric"]
+                host_scope_types = ("hosts_status_lights", "hosts_status_table", "traffic_light_client", "status_table_client", "traffic_light_snmp")
+                host_options: dict[str, str] = {}
+                for m in client_machines:
+                    host_options[f"machine:{int(m['machine_id'])}"] = f"Agente · {m['machine_name']}"
+                for s in client_snmp:
+                    host_options[f"snmp:{str(s.get('target_name') or '').strip().lower()}"] = f"SNMP · {s.get('target_name')}"
+                # O tipo fica fora do formulário: trocá-lo precisa redesenhar a
+                # tela para exibir a escolha de hosts (dentro de um formulário
+                # nada é reavaliado até o envio).
+                st.selectbox("Tipo de visualização", preset_types, format_func=lambda k: WIDGET_TYPES[k], key=f"w_type_{did}", persist_state="page")
+                w_type = st.session_state.get(f"w_type_{did}", preset_types[0])
+                if w_type not in preset_types:
+                    w_type = preset_types[0]
                 with st.form(f"add_widget_form_{did}"):
                     wc1, wc2, wc3 = st.columns([2, 2, 1.5])
-                    w_type = wc1.selectbox("Tipo de visualização", preset_types, format_func=lambda k: WIDGET_TYPES[k])
-                    w_machine_lbl = wc2.selectbox("Máquina alvo", list(m_choices.keys()))
+                    wc1.markdown("<div style='height:68px'></div>", unsafe_allow_html=True)
+                    host_scope = w_type in host_scope_types
+                    w_machine_lbl = wc2.selectbox("Máquina alvo", list(m_choices.keys()), disabled=host_scope, help="Estes painéis mostram hosts do cliente inteiro." if host_scope else None)
                     w_title = wc3.text_input("Título personalizado (opcional)")
                     snmp_choices = [str(s.get("target_name")) for s in client_snmp]
                     w_snmp_target = st.selectbox("Alvo SNMP (para modelos SNMP)", snmp_choices, disabled=w_type not in ("snmp_status_target", "snmp_interfaces_table")) if snmp_choices else ""
+                    w_hosts: list[str] = []
+                    if w_type == "hosts_status_lights" or w_type == "hosts_status_table":
+                        if host_options:
+                            w_hosts = st.multiselect(
+                                "Hosts exibidos (agentes e SNMP) — vazio = todos os hosts do cliente",
+                                list(host_options), format_func=lambda k: host_options[k], default=[],
+                                key=f"w_hosts_sel_{did}_{w_type}",
+                            )
+                        else:
+                            st.caption("Nenhum host com agente ou SNMP descoberto neste cliente ainda.")
+                    elif w_type in ("traffic_light_client", "status_table_client", "traffic_light_snmp"):
+                        st.caption("Este painel mostra todos os hosts do cliente. Para escolher hosts específicos use “Semáforo — Status de todos os hosts…” ou “Tabela — Status de todos os hosts…”.")
                     wd1, wd2, wd3 = st.columns(3)
-                    w_cols = wd1.slider("Largura inicial (colunas de 12)", 2, 12, 4)
-                    w_rows = wd2.slider("Altura inicial (linhas)", 1, 6, 2)
+                    w_cols = wd1.slider("Largura inicial (colunas de 12)", 2, 12, 6 if w_type == "hosts_status_table" else 4)
+                    w_rows = wd2.slider("Altura inicial (linhas)", 1, 6, 3 if w_type == "hosts_status_table" else 2)
                     w_win = wd3.selectbox("Janela histórica (para lineares)", list(WINDOW_OPTIONS.keys()), index=2)
                     if st.form_submit_button("Adicionar painel", type="primary"):
                         max_y = max((item["y"] + item["h"] for item in layout_items), default=0)
-                        layout_items.append({"id": f"w_{uuid.uuid4().hex[:8]}", "type": w_type, "title": w_title.strip() or WIDGET_TYPES[w_type], "machine_id": m_choices[w_machine_lbl], "snmp_target_name": w_snmp_target if w_type in ("snmp_status_target", "snmp_interfaces_table") else "", "window_hours": WINDOW_OPTIONS[w_win], "x": 0, "y": max_y, "w": int(w_cols), "h": int(w_rows)})
+                        layout_items.append({"id": f"w_{uuid.uuid4().hex[:8]}", "type": w_type, "title": w_title.strip() or (("Status dos hosts (semáforo)" if w_type == "hosts_status_lights" else "Status dos hosts (tabela)") if w_type in ("hosts_status_lights", "hosts_status_table") else WIDGET_TYPES[w_type]), "machine_id": None if host_scope else m_choices[w_machine_lbl], "snmp_target_name": w_snmp_target if w_type in ("snmp_status_target", "snmp_interfaces_table") else "", "window_hours": WINDOW_OPTIONS[w_win], "x": 0, "y": max_y, "w": int(w_cols), "h": int(w_rows), "host_filter": list(w_hosts) if w_type in ("hosts_status_lights", "hosts_status_table") else []})
                         _save_dashboard_draft_changes({"layout": layout_items})
                         st.success("Painel adicionado ao rascunho; ainda não foi salvo permanentemente.")
                         st.rerun()

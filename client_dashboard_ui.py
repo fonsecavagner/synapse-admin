@@ -763,12 +763,15 @@ def render_client_dashboard(
         crit_hosts = host_counts["CRIT"]
         critical_items = service_counts["CRIT"]
         # Indicadores de estado (agentes + alvos SNMP no mesmo critério).
-        kpi_cols = st.columns(5)
-        kpi_cols[0].metric("OK", host_counts["OK"])
-        kpi_cols[1].metric("Atenção", host_counts["WARN"])
-        kpi_cols[2].metric("Crítico / offline", crit_hosts)
-        kpi_cols[3].metric("Itens monitorados críticos", critical_items)
-        kpi_cols[4].metric("Notificações no período", notifications_total)
+        # Na tela cheia a grade ocupa a viewport inteira e ficava por baixo
+        # destes cartões; eles não são desenhados nesse modo.
+        if not fullscreen_mode:
+            kpi_cols = st.columns(5)
+            kpi_cols[0].metric("OK", host_counts["OK"])
+            kpi_cols[1].metric("Atenção", host_counts["WARN"])
+            kpi_cols[2].metric("Crítico / offline", crit_hosts)
+            kpi_cols[3].metric("Itens monitorados críticos", critical_items)
+            kpi_cols[4].metric("Notificações no período", notifications_total)
 
         # Layout: visualização fixa por padrão; arrastar só no modo "Editar layout".
         # Durante a edição o layout fica como rascunho em session_state e só é
@@ -891,10 +894,11 @@ def render_client_dashboard(
         if saved is not None and editing:
             # Apenas rascunho: o banco só muda em "Salvar layout".
             st.session_state[draft_key] = normalize_client_dashboard_layout(saved)
-        st.caption(
-            "Clique em um estado nos gráficos de hosts ou itens monitorados para abrir a tabela com a causa/detalhe. "
-            "Histórico de problemas conta transições de estado; notificações mostram itens enfileirados (não a entrega); "
-            "o total de itens é registrado a cada coleta."
-        )
+        if not fullscreen_mode:
+            st.caption(
+                "Clique em um estado nos gráficos de hosts ou itens monitorados para abrir a tabela com a causa/detalhe. "
+                "Histórico de problemas conta transições de estado; notificações mostram itens enfileirados (não a entrega); "
+                "o total de itens é registrado a cada coleta."
+            )
 
     _dashboard_data_region()

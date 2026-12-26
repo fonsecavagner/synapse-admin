@@ -195,7 +195,8 @@ export default function(component) {
       snmp_target_name: w.snmp_target_name || "",
       unit: w.unit || "",
       warn_threshold: w.warn_threshold ?? null,
-      crit_threshold: w.crit_threshold ?? null
+      crit_threshold: w.crit_threshold ?? null,
+      host_filter: Array.isArray(w.host_filter) ? w.host_filter.map(String) : []
     }));
   }
 
@@ -663,8 +664,17 @@ export default function(component) {
     const table=document.createElement("table"), columns=payload.columns||[], rows=payload.rows||[];
     table.style.cssText="width:100%;border-collapse:collapse;font-size:calc(11px * var(--syn-widget-scale, 1));";
     const head=document.createElement("tr"); columns.forEach(c=>{const th=document.createElement("th");th.textContent=c;th.style.cssText=`text-align:left;color:${palette.muted};padding:4px;border-bottom:1px solid ${palette.border};`;head.appendChild(th);});
+    const colWidths = Array.isArray(payload.column_widths) ? payload.column_widths : [];
+    const nowrapCols = new Set((Array.isArray(payload.nowrap_columns) ? payload.nowrap_columns : []).map(Number));
+    if (colWidths.length === columns.length) {
+      const totalW = colWidths.reduce((a, v) => a + Math.max(0.1, Number(v) || 1), 0);
+      const cg = document.createElement("colgroup");
+      colWidths.forEach(v => { const c = document.createElement("col"); c.style.width = `${(Math.max(0.1, Number(v) || 1) / totalW * 100).toFixed(2)}%`; cg.appendChild(c); });
+      table.appendChild(cg);
+      head.querySelectorAll("th").forEach((th, i) => { if (nowrapCols.has(i)) th.style.whiteSpace = "nowrap"; });
+    }
     const thead=document.createElement("thead");thead.appendChild(head);table.appendChild(thead);const body=document.createElement("tbody");
-    rows.slice(0,Number(payload.max_rows||100)).forEach(r=>{const tr=document.createElement("tr");(r.cells||r).forEach(cell=>{const td=document.createElement("td");td.textContent=String(cell?.text??cell??"-");td.title=String(cell?.title||"");td.style.cssText=`padding:4px;border-bottom:1px solid ${palette.border};overflow-wrap:anywhere;`;if(cell&&typeof cell==="object"&&cell.status){td.style.color=statusColor(cell.status);td.style.fontWeight="700";}if(cell&&typeof cell==="object"&&cell.drilldown)wireStateDrilldown(td,cell.drilldown);tr.appendChild(td);});body.appendChild(tr);});
+    rows.slice(0,Number(payload.max_rows||100)).forEach(r=>{const tr=document.createElement("tr");(r.cells||r).forEach((cell, ci)=>{const td=document.createElement("td");td.textContent=String(cell?.text??cell??"-");td.title=String(cell?.title||cell?.text||cell||"");td.style.cssText=`padding:4px;border-bottom:1px solid ${palette.border};overflow-wrap:anywhere;`;if(nowrapCols.has(ci)) td.style.whiteSpace="nowrap";if(cell&&typeof cell==="object"&&cell.status){td.style.color=statusColor(cell.status);td.style.fontWeight="700";}if(cell&&typeof cell==="object"&&cell.drilldown)wireStateDrilldown(td,cell.drilldown);tr.appendChild(td);});body.appendChild(tr);});
     table.appendChild(body);const sc=document.createElement("div");sc.style.cssText="width:100%;height:100%;overflow:auto;";sc.appendChild(table);container.appendChild(sc);
   }
   function renderPie(container,payload) {

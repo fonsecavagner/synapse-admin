@@ -5227,6 +5227,8 @@ WIDGET_TYPES = {
     "snmp_status_target": "SNMP — Status principal do dispositivo",
     "snmp_interfaces_table": "SNMP — Interfaces, status e tráfego RX/TX",
     "status_table_client": "Tabela — Hosts e status do cliente",
+    "hosts_status_lights": "Semáforo — Status de todos os hosts do cliente (agentes e SNMP, escolhidos)",
+    "hosts_status_table": "Tabela — Status de todos os hosts do cliente (agentes e SNMP, escolhidos)",
     "status_distribution_client": "Pizza — Distribuição dos status do cliente",
     "state_history_machine": "Histórico de estados — Máquina",
     "xy_cpu_ram_machine": "XY — Correlação CPU × RAM da máquina",
@@ -5249,6 +5251,34 @@ def validate_background_image(raw_bytes: bytes) -> tuple[str, str]:
     if mime not in ALLOWED_BG_MIMES:
         raise ValueError("Formato inválido. Envie apenas imagem PNG, JPEG ou WebP.")
     return mime, base64.b64encode(raw_bytes).decode("ascii")
+
+
+def _normalize_widget_host_filter(value: Any) -> list[str]:
+    """Seleção de hosts (agente ou SNMP) de um painel pronto de status.
+
+    Chaves aceitas: "machine:<id>" (agente) e "snmp:<nome casefold>" (alvo SNMP
+    coletado por qualquer agente do cliente). Lista vazia = todos os hosts.
+    """
+    if isinstance(value, str):
+        try:
+            value = json.loads(value or "[]")
+        except json.JSONDecodeError:
+            value = []
+    if not isinstance(value, (list, tuple)):
+        return []
+    result: list[str] = []
+    for entry in list(value)[:400]:
+        key = str(entry or "").strip().lower()[:160]
+        if not key.startswith(("machine:", "snmp:")):
+            continue
+        if key.startswith("machine:"):
+            try:
+                key = f"machine:{int(key.split(':', 1)[1])}"
+            except (TypeError, ValueError):
+                continue
+        if key not in result:
+            result.append(key)
+    return result
 
 
 def normalize_dashboard_layout(raw_layout: list[dict[str, Any]] | str | None) -> list[dict[str, Any]]:
@@ -5299,6 +5329,7 @@ def normalize_dashboard_layout(raw_layout: list[dict[str, Any]] | str | None) ->
                 "unit": str(item.get("unit") or "").strip()[:24],
                 "warn_threshold": float(item["warn_threshold"]) if item.get("warn_threshold") not in (None, "") else None,
                 "crit_threshold": float(item["crit_threshold"]) if item.get("crit_threshold") not in (None, "") else None,
+                "host_filter": _normalize_widget_host_filter(item.get("host_filter")),
             }
         )
     return cleaned
