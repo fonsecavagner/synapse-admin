@@ -258,7 +258,7 @@ Após ativar o HTTPS e autenticar como administrador, siga esta ordem para deixa
 
 ## Notas da versão 1.6.34
 
-Nenhuma ação manual: ao subir a versão, o servidor acrescenta automaticamente as colunas `recurrence` (default `weekly`) e `month_days` à tabela `telemetry.monitoring_maintenance_windows` (`ALTER TABLE ... ADD COLUMN IF NOT EXISTS`). Janelas antigas continuam semanal nos dias da semana já gravados. Os agentes não mudam (1.6.7). Para trocar uma janela existente para diária ou mensal, use o formulário **Nova janela de manutenção** (a antiga pode ser encerrada com **Encerrar agora**).
+Nenhuma ação manual: ao subir a versão, o servidor acrescenta automaticamente as colunas `recurrence` (default `weekly`), `month_days` e `snmp_targets` (default vazio = host inteiro) à tabela `telemetry.monitoring_maintenance_windows` (`ALTER TABLE ... ADD COLUMN IF NOT EXISTS`). Janelas antigas continuam semanal nos dias da semana já gravados. Os agentes não mudam (1.6.7). Para trocar uma janela existente para diária ou mensal, use o formulário **Nova janela de manutenção** (a antiga pode ser encerrada com **Encerrar agora**).
 
 ## Notas da versão 1.6.33
 

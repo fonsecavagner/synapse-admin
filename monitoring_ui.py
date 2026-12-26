@@ -7920,7 +7920,7 @@ def render_monitoring_page(
         render_maintenance_tab(
             st, db_path=db_path, scoped_clients=scoped_clients, scoped_enriched=scoped_enriched,
             user=user, can_edit=bool(can_edit_monitoring or is_admin_user), is_admin=bool(is_admin_user),
-            db_ctx=db_ctx,
+            db_ctx=db_ctx, snmp_rows=snmp_rows,
         )
 
     if show_reports_tab and MON_MAIN_TAB_REPORTS in main_tabs:

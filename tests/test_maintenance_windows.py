@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only; see LICENSE for the full text.
 
 """Janelas de manutenção: recorrência diária/semanal/mensal, virada de meia-noite,
-SLA e supressão de notificações (1.6.33)."""
+SLA, supressão de notificações e escopo por alvo SNMP (1.6.34)."""
 from __future__ import annotations
 
 import os
@@ -97,7 +97,7 @@ def test_schema_migration_adds_recurrence_columns(tconn):
     ops.ensure_operations_schema(tconn)
     cols = {r["column_name"] for r in tconn.execute(
         "SELECT column_name FROM information_schema.columns WHERE table_name='monitoring_maintenance'").fetchall()}
-    assert {"recurrence", "month_days"} <= cols
+    assert {"recurrence", "month_days", "snmp_targets"} <= cols
 
 
 def test_occurrences_for_sla():
@@ -144,5 +144,68 @@ def test_form_is_not_wrapped_in_st_form():
     block = src[src.index("Nova janela de manutenção\", expanded="):src.index("**Dependências (pai → filhos)**")]
     assert "st.form(" not in block
     for key in ("mon_maint_recurrence", "mon_maint_month_days", "mon_maint_last_day", "mon_maint_tag_choice",
-                "mon_maint_host", "mon_maint_save", "mon_maint_cancel"):
+                "mon_maint_host", "mon_maint_save", "mon_maint_cancel", "mon_maint_snmp_scope", "mon_maint_snmp_targets"):
         assert key in block, key
+
+
+def test_snmp_targets_parse_and_format():
+    assert ops.parse_maintenance_snmp_targets("") == []
+    assert ops.parse_maintenance_snmp_targets('["Switch Matriz", "AP Salão"]') == ["Switch Matriz", "AP Salão"]
+    assert ops.parse_maintenance_snmp_targets(["b", "A", "b"]) == ["b", "A"]
+    assert ops.parse_maintenance_snmp_targets("a,b") == ["a", "b"]
+    assert ops.format_maintenance_snmp_targets(["b", "a", "b"]) == '["a", "b"]'
+    item = ops.normalize_maintenance({"name": "SW", "kind": "once", "machine_id": 5, "starts_at": "2026-12-27T22:00",
+                                      "ends_at": "2026-12-27T23:00", "snmp_targets": ["Switch Matriz"]})
+    assert ops.parse_maintenance_snmp_targets(item["snmp_targets"]) == ["Switch Matriz"]
+    # Sem host, alvos SNMP são ignorados.
+    item = ops.normalize_maintenance({"name": "Cliente", "kind": "once", "client_id": 3, "starts_at": "2026-12-27T22:00",
+                                      "ends_at": "2026-12-27T23:00", "snmp_targets": ["x"]})
+    assert item["snmp_targets"] == ""
+
+
+def test_applies_to_specific_and_all_snmp_targets():
+    base = {"machine_id": 7, "client_id": 10, "tag": ""}
+    specific = {**base, "snmp_targets": ops.format_maintenance_snmp_targets(["Switch Matriz"])}
+    assert ops.maintenance_applies_to(specific, client_id=10, machine_id=7, snmp_target_name="switch matriz")
+    assert not ops.maintenance_applies_to(specific, client_id=10, machine_id=7, snmp_target_name="AP Salão")
+    assert not ops.maintenance_applies_to(specific, client_id=10, machine_id=8, snmp_target_name="Switch Matriz")
+    # Itens do próprio agente do coletor continuam cobertos pela janela do host.
+    assert ops.maintenance_applies_to(specific, client_id=10, machine_id=7)
+    every = {**base, "snmp_targets": ops.format_maintenance_snmp_targets([ops.ALL_SNMP_TARGETS])}
+    assert ops.maintenance_applies_to(every, client_id=10, machine_id=7, snmp_target_name="AP Salão")
+    legacy = {**base, "snmp_targets": ""}
+    assert ops.maintenance_applies_to(legacy, client_id=10, machine_id=7, snmp_target_name="qualquer")
+
+
+def test_suppression_reason_snmp_target_scoped(tconn):
+    ops.ensure_operations_schema(tconn)
+    now = datetime.now().astimezone()
+    start = (now - timedelta(minutes=10)).strftime("%H:%M")
+    end = (now + timedelta(minutes=50)).strftime("%H:%M")
+    maint_id = ops.save_maintenance(tconn, {"name": "SW", "kind": "recurring", "machine_id": 7, "client_id": 10,
+                                            "recurrence": "daily", "day_start": start, "day_end": end,
+                                            "snmp_targets": ["Switch Matriz"], "suppress_notifications": True},
+                                    created_by="ana")
+    common = {"machine_id": 7, "client_id": 10, "target_kind": "snmp", "new_status": "CRIT"}
+    assert ops.notification_suppression_reason(None, tconn, target_name="Switch Matriz", **common) == "maintenance"
+    assert ops.notification_suppression_reason(None, tconn, target_name="AP Salão (10.0.0.60)",
+                                               snmp_target_name="AP Salão", **common) == ""
+    # Nome exibido "Alvo (ip)": o escopo usa o nome puro do alvo.
+    assert ops.notification_suppression_reason(None, tconn, target_name="Switch Matriz (10.0.0.50)",
+                                               snmp_target_name="Switch Matriz", **common) == "maintenance"
+    # Item de serviço do agente do coletor (sem alvo SNMP) continua suprimido.
+    assert ops.notification_suppression_reason(None, tconn, target_kind="service", target_name="CPU",
+                                               machine_id=7, client_id=10, new_status="CRIT") == "maintenance"
+    ops.end_maintenance(tconn, maint_id)
+
+
+def test_sla_ignores_target_specific_snmp_window():
+    import monitoring_ops_ui as ui
+    machine = {"machine_id": 7, "client_id": 10}
+    start, end = _local(2026, 12, 21), _local(2026, 12, 28)
+    specific = _window(recurrence="daily", exclude_sla=1, machine_id=7,
+                       snmp_targets=ops.format_maintenance_snmp_targets(["SW1"]))
+    assert ui._maintenance_intervals([specific], machine, [], start, end) == []
+    every = _window(recurrence="daily", exclude_sla=1, machine_id=7,
+                    snmp_targets=ops.format_maintenance_snmp_targets([ops.ALL_SNMP_TARGETS]))
+    assert len(ui._maintenance_intervals([every], machine, [], start, end)) == 7

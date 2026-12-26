@@ -165,6 +165,7 @@ _SCHEMA = (
     "CREATE INDEX IF NOT EXISTS idx_monitoring_maintenance_active ON monitoring_maintenance(status)",
     "ALTER TABLE monitoring_maintenance ADD COLUMN IF NOT EXISTS recurrence TEXT NOT NULL DEFAULT 'weekly'",
     "ALTER TABLE monitoring_maintenance ADD COLUMN IF NOT EXISTS month_days TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE monitoring_maintenance ADD COLUMN IF NOT EXISTS snmp_targets TEXT NOT NULL DEFAULT ''",
     """CREATE TABLE IF NOT EXISTS monitoring_dependencies (
         id BIGSERIAL PRIMARY KEY, name TEXT NOT NULL,
         parent_kind TEXT NOT NULL DEFAULT 'machine', parent_value INTEGER NOT NULL,
@@ -680,6 +681,39 @@ def maintenance_occurrences(maint: dict[str, Any], start: datetime, end: datetim
     return out
 
 
+ALL_SNMP_TARGETS = "*"
+
+
+def parse_maintenance_snmp_targets(raw: Any) -> list[str]:
+    """Lista de alvos SNMP da janela. Vazio = janela vale para o host inteiro (itens do agente e
+    todos os alvos SNMP). ``["*"]`` = todos os alvos SNMP do coletor. Outros valores = nomes."""
+    if not raw:
+        return []
+    if isinstance(raw, (list, tuple, set)):
+        values = [str(v) for v in raw]
+    else:
+        text = str(raw).strip()
+        if not text:
+            return []
+        try:
+            data = json.loads(text)
+            values = [str(v) for v in data] if isinstance(data, list) else [text]
+        except (ValueError, TypeError):
+            values = text.split(",")
+    out: list[str] = []
+    seen: set[str] = set()
+    for v in values:
+        v = _clean(v, 120)
+        if v and v.casefold() not in seen:
+            seen.add(v.casefold())
+            out.append(v)
+    return out[:200]
+
+
+def format_maintenance_snmp_targets(values: Iterable[str]) -> str:
+    return json.dumps(sorted({str(v) for v in values}), ensure_ascii=False)
+
+
 def maintenance_applies_to(maint: dict[str, Any], *, client_id: int, machine_id: int, tags: Iterable[str] = (), snmp_target_name: str = "") -> bool:
     m_client = maint.get("client_id")
     m_machine = maint.get("machine_id")
@@ -687,7 +721,12 @@ def maintenance_applies_to(maint: dict[str, Any], *, client_id: int, machine_id:
     if tag and tag.casefold() not in {str(t).casefold() for t in tags}:
         return False
     if m_machine:
-        return _as_int(m_machine) == int(machine_id)
+        if _as_int(m_machine) != int(machine_id):
+            return False
+        targets = parse_maintenance_snmp_targets(maint.get("snmp_targets"))
+        if targets and snmp_target_name:
+            return ALL_SNMP_TARGETS in targets or str(snmp_target_name).casefold() in {t.casefold() for t in targets}
+        return True
     if m_client:
         return _as_int(m_client) == int(client_id)
     return not tag
@@ -780,10 +819,12 @@ def normalize_maintenance(raw: dict[str, Any]) -> dict[str, Any]:
     client_id = _as_int(raw.get("client_id")) or None
     machine_id = _as_int(raw.get("machine_id")) or None
     tag = _clean(raw.get("tag"), 100)
+    snmp_targets = parse_maintenance_snmp_targets(raw.get("snmp_targets")) if machine_id else []
     if not client_id and not machine_id and not tag:
         raise ValueError("Escolha um cliente, um host ou um rótulo para a manutenção.")
     item = {
         "name": name, "client_id": client_id, "machine_id": machine_id, "tag": tag, "kind": kind,
+        "snmp_targets": format_maintenance_snmp_targets(snmp_targets) if snmp_targets else "",
         "collect_data": 1 if raw.get("collect_data", True) else 0,
         "suppress_notifications": 1 if raw.get("suppress_notifications", True) else 0,
         "exclude_sla": 1 if raw.get("exclude_sla", True) else 0,
@@ -830,7 +871,7 @@ def save_maintenance(tconn: Any, raw: dict[str, Any], *, created_by: str, maint_
     now = utc_stamp()
     for key, default in (("starts_at", ""), ("ends_at", ""), ("weekdays", "1,2,3,4,5,6,7"),
                          ("day_start", "02:00"), ("day_end", "03:00"), ("recurrence", "weekly"),
-                         ("month_days", "")):
+                         ("month_days", ""), ("snmp_targets", "")):
         item.setdefault(key, default)
     if maint_id:
         sets = ", ".join(f"{k}=%s" for k in item)
@@ -1528,7 +1569,8 @@ def notification_suppression_reason(
         item_key = ""
         snmp_name = ""
         if target_kind == "snmp":
-            snmp_name = str(target_name)
+            # O nome exibido vem como "Alvo (ip)"; o nome puro do alvo define o escopo da janela.
+            snmp_name = str(snmp_target_name or target_name).strip()
             snmp_problem_key(machine_id, target_name)
             item_key = "snmp|status"
         elif target_kind in ("service", "item"):
@@ -1551,7 +1593,8 @@ def notification_suppression_reason(
             maint = [dict(r) for r in tconn.execute("SELECT * FROM monitoring_maintenance WHERE status='active'").fetchall()]
             local_now = datetime.now().astimezone()
             mute = [m for m in maint if int(m.get("suppress_notifications") or 0) == 1]
-            if find_maintenance(mute, {"client_id": client_id, "machine_id": machine_id, "tags": tags}, local_now):
+            if find_maintenance(mute, {"client_id": client_id, "machine_id": machine_id, "tags": tags,
+                                       "snmp_target_name": snmp_name}, local_now):
                 return "maintenance"
         # 3. Dependência pai em falha
         if _table_exists(tconn, "monitoring_dependencies"):
