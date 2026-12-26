@@ -256,6 +256,10 @@ Após ativar o HTTPS e autenticar como administrador, siga esta ordem para deixa
    - Para perfis comuns, defina tempo máximo de inatividade (5 a 35 minutos), permissões por módulo, permissões especiais (revelar senhas, excluir registros, registrar atividade por chamado, administrar chamados), escopo restrito de clientes (se aplicável) e Chat ID Telegram individual. O Visualizador de painéis acessa somente os dois painéis de monitoração; **Não deslogar por ociosidade** vem marcado por padrão e pode ser desmarcado para aplicar o limite da conta.
 10. Em **Configurações → Backup e restauração**, informe uma senha de criptografia para novos backups automáticos. A senha fica cifrada nas configurações. Uma troca afeta arquivos futuros; para restaurar backups existentes, use a senha da criação correspondente. Deixe os dois campos vazios para manter a senha atual.
 
+## Notas da versão 1.6.37
+
+Somente interface, sem migração e sem ação manual: no modo de edição, cartões e marcadores só ficam onde foram soltos e nada é gravado até **Salvar layout**/**Salvar dashboard**. Se estiver editando um painel, a atualização automática fica pausada; ela volta ao sair da edição. Os agentes não mudam (1.6.7).
+
 ## Notas da versão 1.6.36
 
 Somente interface: os campos **Filtro de hostname** e **Expressão de hostname** (Monitoração → Visão Geral → **Filtros de hosts**) agora ficam lado a lado, alinhados pela base, em qualquer resolução. Nenhuma ação manual, nenhum dado alterado e os agentes não mudam (1.6.7).

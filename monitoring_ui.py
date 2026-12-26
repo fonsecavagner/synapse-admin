@@ -3500,7 +3500,7 @@ def _render_custom_dashboards_tab(
                 for w in layout_items
             ]
             grid_result = get_dashboard_grid_component()(
-                data={"editable": True, "palette": palette, "widgets": widgets_payload},
+                data={"editable": True, "palette": palette, "widgets": widgets_payload, "dashboard_key": f"dashboard_grid_{did}_edit"},
                 key=f"dashboard_grid_{did}_edit",
                 on_layout_saved_change=lambda: None,
             )
@@ -3516,9 +3516,13 @@ def _render_custom_dashboards_tab(
                 if not _machines_in_allowed_scope(db_ctx, layout_mids, allowed_client_ids):
                     st.error("O layout contém máquinas fora do escopo de clientes autorizado.")
                     st.stop()
+                # Rascunho em session_state (e no componente, que restaura a grade
+                # pelo dashboard_key). Sem st.rerun() e sem gravar o dashboard:
+                # nada muda no layout permanente até "Salvar dashboard".
                 _save_dashboard_draft_changes({"layout": new_layout})
-                st.success("Posições e tamanhos atualizados no rascunho. Use Salvar dashboard para torná-los permanentes.")
-                st.rerun()
+                # Mantém o render atual em sincronia: o próximo rerun (qualquer
+                # widget) recebe o mesmo arranjo e o componente não o desfaz.
+                active_page["layout_json"] = new_layout
         else:
             @st.fragment(run_every=dash_refresh_delta)
             def _live_grid_view():
@@ -3537,7 +3541,7 @@ def _render_custom_dashboards_tab(
                         for w in layout_items
                     ]
                 get_dashboard_grid_component()(
-                    data={"editable": False, "palette": palette, "widgets": widgets_payload, "fullscreen": fullscreen_mode, "fullscreen_full": bool(fullscreen_mode and fs_aspect == "Full"), "fullscreen_aspect_ratio": FULLSCREEN_ASPECT_RATIOS.get(fs_aspect, 16 / 9) if fullscreen_mode else 16 / 9},
+                    data={"editable": False, "palette": palette, "widgets": widgets_payload, "dashboard_key": f"dashboard_grid_{did}_view", "fullscreen": fullscreen_mode, "fullscreen_full": bool(fullscreen_mode and fs_aspect == "Full"), "fullscreen_aspect_ratio": FULLSCREEN_ASPECT_RATIOS.get(fs_aspect, 16 / 9) if fullscreen_mode else 16 / 9},
                     key=f"dashboard_grid_{did}_view",
                     height="stretch" if fullscreen_mode else "content",
                 )
@@ -3623,8 +3627,7 @@ def _render_custom_dashboards_tab(
                     st.error("Os marcadores contêm máquinas fora do escopo de clientes autorizado.")
                     st.stop()
                 _save_dashboard_draft_changes({"markers": saved_markers})
-                st.success("Posições dos marcadores atualizadas no rascunho; use Salvar dashboard para torná-las permanentes.")
-                st.rerun()
+                active_page["markers_json"] = saved_markers
         else:
             @st.fragment(run_every=dash_refresh_delta)
             def _live_map_view():

@@ -430,6 +430,14 @@ Regras de funcionamento:
 - **Swap em uso** é um item novo, desligado por padrão (Warn 50%, Crit 80%); habilite na tabela para monitorá-la.
 - As regras ficam em `monitoring_rules.item_rules` do host (limites: 2000 itens; valores finitos até 1e15) e são aplicadas no servidor, antes do cálculo de estado, de forma idempotente.
 
+## Versão 1.6.37 · Edição do layout sem saltos
+
+No **Editar layout** (Monitoração → Visão Geral → painel padrão do cliente, e também nos dashboards personalizados e nos mapas), arrastar ou redimensionar um cartão passou a ser só uma mudança visual até clicar em **Salvar layout** (ou **Salvar dashboard**). Antes, cada movimento voltava para o Python e, quando a tela se redesenhasse (atualização automática ou outro clique), o cartão pulava de volta e podia empurrar outros.
+
+Agora o componente da grade guarda o arranjo em andamento no próprio navegador (por cliente/dashboard) e só devolve ao servidor depois que o arrasto termina, e nunca no meio de outro. A atualização automática fica pausada durante o modo de edição do painel padrão. O banco só muda em **Salvar layout**; **Descartar alterações** devolve a grade salva. Nos dashboards personalizados, a posição continua no rascunho de edição (com o lock de um editor por vez) e só vai para o dashboard em **Salvar dashboard**. Marcadores dos mapas seguem a mesma regra: sem recarga da página a cada movimento.
+
+Testes: `tests/test_dashboard_layout_edit_draft.py`; suíte com 791 testes aprovados. Agentes inalterados (1.6.7).
+
 ## Versão 1.6.36 · Alinhamento dos filtros de hosts
 
 Na **Monitoração → Visão Geral**, no painel padrão de cada cliente, o expander **Filtros de hosts** passou a alinhar o seletor **Filtro de hostname** e a caixa **Expressão de hostname** pela base (`st.columns(..., vertical_alignment="bottom")`). Antes, o seletor era desenhado fora da coluna, abaixo da caixa de texto e em largura total. Nenhum comportamento mudou: o código do filtro, a persistência na página e o formato "máquina*" continuam iguais. Os agentes não mudam (1.6.7).

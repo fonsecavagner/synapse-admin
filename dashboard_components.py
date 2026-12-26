@@ -201,6 +201,62 @@ export default function(component) {
     }));
   }
 
+  // Rascunho local: durante o modo de edição o navegador guarda a grade em
+  // andamento (sessionStorage) para que uma re-renderização do Streamlit (timer
+  // de atualização, outro clique) não devolva cartões para a posição antiga.
+  // O Python só recebe o rascunho depois que o arrasto/redimensionamento termina.
+  const layoutStoreKey = "synapse-dashboard-layout:" + String(data.dashboard_key || "default");
+  const layoutStore = (() => {
+    try {
+      const win = (parentElement.ownerDocument && parentElement.ownerDocument.defaultView) || window;
+      const store = win.sessionStorage;
+      const probe = "__synapse_probe__";
+      store.setItem(probe, "1"); store.removeItem(probe);
+      return store;
+    } catch (err) { return null; }
+  })();
+  const geometryOf = list => list.map(it => [String(it.id), Math.round(Number(it.x) || 0), Math.round(Number(it.y) || 0), Math.round(Number(it.w) || 0), Math.round(Number(it.h) || 0)]);
+  const geometryKey = list => JSON.stringify(geometryOf(list));
+  function readStoredDraft() {
+    if (!layoutStore) return null;
+    try { const raw = layoutStore.getItem(layoutStoreKey); return raw ? JSON.parse(raw) : null; } catch (err) { return null; }
+  }
+  function writeStoredDraft(baseList) {
+    if (!layoutStore) return;
+    try { layoutStore.setItem(layoutStoreKey, JSON.stringify({ base: geometryKey(baseList || widgets), layout: geometryOf(widgets) })); } catch (err) { /* quota cheia: rascunho só em memória */ }
+  }
+  function clearStoredDraft() {
+    if (!layoutStore) return;
+    try { layoutStore.removeItem(layoutStoreKey); } catch (err) { /* ignorado */ }
+  }
+  const serverLayout = widgets.map(w => ({ ...w }));
+  let storedBase = geometryKey(serverLayout);
+  if (editable) {
+    const stored = readStoredDraft();
+    if (stored && Array.isArray(stored.layout) && stored.base === geometryKey(serverLayout)) {
+      const byId = new Map(stored.layout.map(it => [String(it[0]), it]));
+      widgets.forEach(w => {
+        const it = byId.get(String(w.id));
+        if (!it) return;
+        w.x = Math.max(0, Math.min(cols - 2, Number(it[1]) || 0));
+        w.y = Math.max(0, Number(it[2]) || 0);
+        w.w = Math.max(2, Math.min(cols, Number(it[3]) || w.w));
+        w.h = Math.max(1, Math.min(8, Number(it[4]) || w.h));
+      });
+    }
+    writeStoredDraft(serverLayout);
+  } else {
+    clearStoredDraft();
+  }
+
+  function sendLayoutNow() {
+    if (draftTimer) { clearTimeout(draftTimer); draftTimer = null; }
+    // O Python passa a ter este arranjo como base; o próximo render casa com ele.
+    storedBase = geometryKey(widgets);
+    writeStoredDraft(widgets);
+    setTriggerValue("layout_saved", cleanLayoutSnapshot());
+  }
+
   function markDirty() {
     dirty = true;
     if (dirtyBadge) {
@@ -209,8 +265,13 @@ export default function(component) {
     if (btnSave) {
       btnSave.textContent = "Guardar rascunho *";
     }
+    writeStoredDraft(storedBase);
     if (draftTimer) clearTimeout(draftTimer);
-    draftTimer = setTimeout(() => setTriggerValue("layout_saved", cleanLayoutSnapshot()), 350);
+    draftTimer = setTimeout(() => {
+      draftTimer = null;
+      if (activeInteraction) { markDirty(); return; }  // nunca envia no meio de um arrasto
+      sendLayoutNow();
+    }, 500);
   }
 
   function widgetsOverlap(a, b) {
@@ -284,7 +345,7 @@ export default function(component) {
     btnSave.style.background = palette.accent;
     btnSave.style.color = "#0B1220";
     btnSave.textContent = "Guardar rascunho";
-    btnSave.onclick = () => setTriggerValue("layout_saved", cleanLayoutSnapshot());
+    btnSave.onclick = () => sendLayoutNow();
 
     actions.appendChild(dirtyBadge);
     actions.appendChild(btnCompact);

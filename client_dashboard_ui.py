@@ -639,7 +639,11 @@ def render_client_dashboard(
                 st.success("Personalização dos painéis salva para este cliente.")
 
     # Live data region: only this fragment refreshes; the surrounding monitoring page stays in place.
-    run_every = timedelta(seconds=refresh_seconds) if refresh_seconds else None
+    # Durante o modo de edição a atualização automática fica pausada: uma
+    # re-renderização periódica não deve interromper um arrasto. Ao sair da
+    # edição (Salvar ou Descartar) o fragmento recarrega e o timer volta.
+    editing_layout = bool(can_edit and not fullscreen_mode and st.session_state.get(f"clientdash_edit_layout_{client_id}"))
+    run_every = timedelta(seconds=refresh_seconds) if (refresh_seconds and not editing_layout) else None
 
     @st.fragment(run_every=run_every)
     def _dashboard_data_region():
@@ -860,6 +864,7 @@ def render_client_dashboard(
         widgets_payload = [{**w, "type": "traffic_light_client", "window_hours": window_hours, "data": data_map.get(w["id"], {"kind": "kpi", "value": 0})} for w in render_layout]
         grid_result = get_dashboard_grid_component()(
             data={"editable": bool(editing), "allow_delete": False, "palette": palette, "widgets": widgets_payload,
+                  "dashboard_key": f"client_dashboard_grid_{client_id}",
                   "fullscreen": bool(fullscreen_mode), "fullscreen_full": bool(fullscreen_mode and selected_aspect == "Full"),
                   "fullscreen_aspect_ratio": FULLSCREEN_ASPECT_RATIOS.get(selected_aspect, 16 / 9)},
             key=f"client_dashboard_grid_{client_id}",
