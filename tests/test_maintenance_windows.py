@@ -97,7 +97,7 @@ def test_schema_migration_adds_recurrence_columns(tconn):
     ops.ensure_operations_schema(tconn)
     cols = {r["column_name"] for r in tconn.execute(
         "SELECT column_name FROM information_schema.columns WHERE table_name='monitoring_maintenance'").fetchall()}
-    assert {"recurrence", "month_days", "snmp_targets"} <= cols
+    assert {"recurrence", "month_days", "snmp_targets", "scope_kind"} <= cols
 
 
 def test_occurrences_for_sla():
@@ -144,7 +144,7 @@ def test_form_is_not_wrapped_in_st_form():
     block = src[src.index("Nova janela de manutenção\", expanded="):src.index("**Dependências (pai → filhos)**")]
     assert "st.form(" not in block
     for key in ("mon_maint_recurrence", "mon_maint_month_days", "mon_maint_last_day", "mon_maint_tag_choice",
-                "mon_maint_host", "mon_maint_save", "mon_maint_cancel", "mon_maint_snmp_scope", "mon_maint_snmp_targets"):
+                "mon_maint_agent_host", "mon_maint_save", "mon_maint_cancel", "mon_maint_snmp_scope", "mon_maint_snmp_targets", "mon_maint_target_kind", "mon_maint_snmp_device"):
         assert key in block, key
 
 
@@ -209,3 +209,76 @@ def test_sla_ignores_target_specific_snmp_window():
     every = _window(recurrence="daily", exclude_sla=1, machine_id=7,
                     snmp_targets=ops.format_maintenance_snmp_targets([ops.ALL_SNMP_TARGETS]))
     assert len(ui._maintenance_intervals([every], machine, [], start, end)) == 7
+
+
+def test_scope_kinds_agent_only_collector_and_device():
+    base = {"client_id": 10, "tag": ""}
+    fmt = ops.format_maintenance_snmp_targets
+    agent_only = {**base, "machine_id": 7, "scope_kind": "agent"}
+    assert ops.maintenance_applies_to(agent_only, client_id=10, machine_id=7)
+    assert not ops.maintenance_applies_to(agent_only, client_id=10, machine_id=7, snmp_target_name="SW1")
+    collector_all = {**base, "machine_id": 7, "scope_kind": "collector", "snmp_targets": fmt([ops.ALL_SNMP_TARGETS])}
+    collector_some = {**base, "machine_id": 7, "scope_kind": "collector", "snmp_targets": fmt(["SW1"])}
+    assert ops.maintenance_applies_to(collector_all, client_id=10, machine_id=7, snmp_target_name="SW1")
+    assert ops.maintenance_applies_to(collector_some, client_id=10, machine_id=7)
+    assert ops.maintenance_applies_to(collector_some, client_id=10, machine_id=7, snmp_target_name="SW1")
+    assert not ops.maintenance_applies_to(collector_some, client_id=10, machine_id=7, snmp_target_name="AP1")
+    # Dispositivo SNMP: machine_id é o host do dispositivo (id da máquina SNMP).
+    device = {**base, "machine_id": 42, "scope_kind": "snmp_target", "snmp_targets": fmt(["Switch Matriz"])}
+    assert ops.maintenance_applies_to(device, client_id=10, machine_id=7, snmp_target_name="Switch Matriz", snmp_target_machine_id=42)
+    assert not ops.maintenance_applies_to(device, client_id=10, machine_id=7, snmp_target_name="AP Salão", snmp_target_machine_id=43)
+    assert not ops.maintenance_applies_to(device, client_id=10, machine_id=7)  # itens do agente do coletor não
+    # Sem id do dispositivo conhecido, o nome do alvo identifica a janela.
+    assert ops.maintenance_applies_to(device, client_id=10, machine_id=7, snmp_target_name="switch matriz")
+    assert not ops.maintenance_applies_to(device, client_id=10, machine_id=8, snmp_target_name="Outro")
+
+
+def test_normalize_scope_kind_validation():
+    with pytest.raises(ValueError):
+        ops.normalize_maintenance({"name": "x", "kind": "once", "machine_id": 1, "starts_at": "2026-12-27T22:00",
+                                   "ends_at": "2026-12-27T23:00", "scope_kind": "todos"})
+    with pytest.raises(ValueError):
+        ops.normalize_maintenance({"name": "x", "kind": "once", "machine_id": 1, "starts_at": "2026-12-27T22:00",
+                                   "ends_at": "2026-12-27T23:00", "scope_kind": "snmp_target"})
+    item = ops.normalize_maintenance({"name": "x", "kind": "once", "machine_id": 1, "starts_at": "2026-12-27T22:00",
+                                      "ends_at": "2026-12-27T23:00", "scope_kind": "agent"})
+    assert item["scope_kind"] == "agent"
+    assert ops.normalize_maintenance({"name": "x", "kind": "once", "machine_id": 1, "starts_at": "2026-12-27T22:00",
+                                      "ends_at": "2026-12-27T23:00"})["scope_kind"] == "host"
+
+
+def test_suppression_device_window_saved(tconn):
+    ops.ensure_operations_schema(tconn)
+    now = datetime.now().astimezone()
+    start = (now - timedelta(minutes=10)).strftime("%H:%M")
+    end = (now + timedelta(minutes=50)).strftime("%H:%M")
+    maint_id = ops.save_maintenance(tconn, {"name": "Switch", "kind": "recurring", "client_id": 10, "machine_id": 42,
+                                            "scope_kind": "snmp_target", "snmp_targets": ["Switch Matriz"],
+                                            "recurrence": "daily", "day_start": start, "day_end": end},
+                                    created_by="ana")
+    common = {"client_id": 10, "target_kind": "snmp", "new_status": "CRIT"}
+    # Problema chega com o host coletor (7); a janela foi salva no dispositivo (42).
+    assert ops.notification_suppression_reason(None, tconn, machine_id=7, target_name="Switch Matriz (10.0.0.50)",
+                                               snmp_target_name="Switch Matriz", **common) == "maintenance"
+    assert ops.notification_suppression_reason(None, tconn, machine_id=7, target_name="AP (10.0.0.60)",
+                                               snmp_target_name="AP", **common) == ""
+    assert ops.notification_suppression_reason(None, tconn, machine_id=7, target_kind="service", target_name="CPU",
+                                               client_id=10, new_status="CRIT") == ""
+    ops.delete_maintenance(tconn, maint_id)
+    ui_label = __import__("monitoring_ops_ui")._maintenance_scope_label(
+        {"machine_id": 42, "scope_kind": "snmp_target", "snmp_targets": '["Switch Matriz"]'}, {}, {})
+    assert ui_label == "Dispositivo SNMP · Switch Matriz"
+
+
+def test_suppression_uses_provided_now_for_once_window(tconn):
+    ops.ensure_operations_schema(tconn)
+    maint_id = ops.save_maintenance(tconn, {"name": "Pontual", "kind": "once", "machine_id": 7, "client_id": 10,
+                                            "starts_at": "2030-01-01T22:00:00Z", "ends_at": "2030-01-01T23:00:00Z",
+                                            "scope_kind": "agent"}, created_by="ana")
+    inside = datetime(2030, 1, 1, 22, 30, tzinfo=UTC)
+    outside = datetime(2030, 1, 1, 21, 30, tzinfo=UTC)
+    assert ops.notification_suppression_reason(None, tconn, machine_id=7, client_id=10, target_kind="service",
+                                               target_name="CPU", new_status="CRIT", now=inside) == "maintenance"
+    assert ops.notification_suppression_reason(None, tconn, machine_id=7, client_id=10, target_kind="service",
+                                               target_name="CPU", new_status="CRIT", now=outside) == ""
+    ops.delete_maintenance(tconn, maint_id)

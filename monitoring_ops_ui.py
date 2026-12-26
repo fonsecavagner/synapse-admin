@@ -551,8 +551,13 @@ def render_problems_tab(
 
 def _maintenance_scope_label(maint: dict[str, Any], host_names: dict[int, str], client_names: dict[int, str]) -> str:
     if maint.get("machine_id"):
-        label = f"Host · {host_names.get(int(maint['machine_id']), f'#{maint["machine_id"]}')}"
+        scope_kind = str(maint.get("scope_kind") or "host")
         targets = ops.parse_maintenance_snmp_targets(maint.get("snmp_targets"))
+        if scope_kind == TARGET_KIND_SNMP:
+            return f"Dispositivo SNMP · {', '.join(targets) or host_names.get(int(maint['machine_id']), '')}"
+        label = f"Host · {host_names.get(int(maint['machine_id']), f'#{maint["machine_id"]}')}"
+        if scope_kind == TARGET_KIND_AGENT:
+            return label + " · somente agente"
         if ops.ALL_SNMP_TARGETS in targets:
             label += " · SNMP: todos os alvos"
         elif targets:
@@ -577,6 +582,10 @@ def _maintenance_window_label(maint: dict[str, Any]) -> str:
         return f"Semanal: {days} · {hours}"
     return f"{_fmt_dt(maint.get('starts_at'))} → {_fmt_dt(maint.get('ends_at'))}"
 
+
+TARGET_KIND_AGENT = "agent"
+TARGET_KIND_SNMP = "snmp_target"
+TARGET_KIND_COLLECTOR = "collector"
 
 RECURRENCE_OPTIONS = {"Diária (todos os dias)": "daily", "Semanal (dias da semana)": "weekly",
                       "Mensal (dias do mês)": "monthly"}
@@ -658,10 +667,17 @@ def render_maintenance_tab(
                                 "mon_maint_tag", "mon_maint_tag_choice", "mon_maint_kind", "mon_maint_recurrence",
                                 "mon_maint_start", "mon_maint_end_date", "mon_maint_days", "mon_maint_month_days",
                                 "mon_maint_last_day", "mon_maint_ds", "mon_maint_de", "mon_maint_suppress",
-                                "mon_maint_sla", "mon_maint_collect", "mon_maint_snmp_scope", "mon_maint_snmp_targets")
-            if st.session_state.pop("mon_maint_cancelled", False):
-                for k in _maint_form_keys:
+                                "mon_maint_sla", "mon_maint_collect", "mon_maint_snmp_scope", "mon_maint_snmp_targets",
+                                "mon_maint_target_kind", "mon_maint_snmp_device", "mon_maint_agent_host", "mon_maint_collector_host")
+            # O reset precisa acontecer ANTES de os widgets existirem no ciclo; apagar depois
+            # deixava a tela com o valor antigo enquanto o servidor já usava o padrão.
+            if st.session_state.pop("mon_maint_reset", False):
+                for k in (*_maint_form_keys, "mon_maint_ds2", "mon_maint_de2"):
                     st.session_state.pop(k, None)
+                st.session_state.update({
+                    "mon_maint_name": "", "mon_maint_scope": "Cliente", "mon_maint_kind": "Pontual",
+                    "mon_maint_suppress": True, "mon_maint_sla": True, "mon_maint_collect": True,
+                })
             with st.expander("Nova janela de manutenção", expanded=not active_rows, key="mon_exp_maint_new", on_change="rerun") as _exp_m:
                 # Sem st.form: cada escolha (escopo, tipo, recorrência) redesenha os campos dependentes.
                 if _exp_m.open:
@@ -678,56 +694,70 @@ def render_maintenance_tab(
                         st.caption("O rótulo vale para os hosts (agente ou SNMP) de todos os clientes do filtro atual que tiverem esse rótulo.")
                     machine_id = 0
                     snmp_targets: list[str] = []
+                    target_kind = "agent"
                     tag = ""
                     if scope == "Host":
                         client_id_scope = int(scope_client.get("id") or 0) if scope_client else 0
-                        # Hosts com agente + coletores SNMP (o coletor SNMP também é um host monitorado).
-                        host_client = {int(m.get("machine_id") or 0): int(m.get("client_id") or 0) for m in scoped_enriched}
-                        hosts = {k: v for k, v in host_names.items()}
-                        if snmp_by_collector:
-                            with db_ctx() as main_conn:
-                                for hid in snmp_by_collector:
-                                    if hid in hosts:
-                                        continue
-                                    row = main_conn.execute("SELECT name, client_id FROM machines WHERE id=%s", (hid,)).fetchone()
-                                    if row:
-                                        hosts[hid] = str(row["name"] or f"Host #{hid}")
-                                        host_names.setdefault(hid, hosts[hid])
-                                        host_client[hid] = int(row["client_id"] or 0)
+                        agent_client = {int(m.get("machine_id") or 0): int(m.get("client_id") or 0) for m in scoped_enriched}
+                        agent_hosts = {k: host_names[k] for k in sorted(agent_client)}
                         if client_id_scope:
-                            hosts = {k: v for k, v in hosts.items() if host_client.get(k, 0) == client_id_scope}
-                        if hosts:
-                            h_ids = sorted(hosts)
+                            agent_hosts = {k: v for k, v in agent_hosts.items() if agent_client.get(k) == client_id_scope}
+                        devices = [r for r in (snmp_rows or [])
+                                   if str(r.get("target_name") or "").strip()
+                                   and (not client_id_scope or int(r.get("client_id") or 0) == client_id_scope)]
+                        devices.sort(key=lambda r: (str(r.get("target_name") or "").casefold(), str(r.get("target_host") or "")))
+                        collectors_with_snmp = sorted({int(r.get("collector_machine_id") or 0) for r in devices} & set(agent_hosts))
+                        kind_options = []
+                        if agent_hosts:
+                            kind_options.append((TARGET_KIND_AGENT, "Somente os itens do agente do host"))
+                        if devices:
+                            kind_options.append((TARGET_KIND_SNMP, "Dispositivo SNMP (host coletado via SNMP)"))
+                        if collectors_with_snmp:
+                            kind_options.append((TARGET_KIND_COLLECTOR, "Agente + alvos SNMP do host coletor"))
+                        if not kind_options:
+                            st.warning("Nenhum host com agente ou dispositivo SNMP no cliente escolhido.")
+                        else:
+                            k_cols = st.columns([1, 1], vertical_alignment="bottom")
+                            t_label = k_cols[0].selectbox("Tipo de host", [lbl for _, lbl in kind_options], key="mon_maint_target_kind",
+                                                          help="Escolha se a janela vale para um host com agente, para um dispositivo SNMP ou para o coletor com os alvos SNMP.")
+                            target_kind = dict((lbl, k) for k, lbl in kind_options)[t_label]
 
-                            def _host_label(hid: int) -> str:
-                                parts = [f"{hosts[hid]} · cliente {client_names.get(host_client.get(hid, 0), '—')}"]
+                            def _agent_label(hid: int) -> str:
+                                parts = [f"{agent_hosts[hid]} · cliente {client_names.get(agent_client.get(hid, 0), '—')}"]
                                 n_targets = len(snmp_by_collector.get(hid, []))
                                 if n_targets:
-                                    parts.append(f"SNMP: {n_targets} alvo(s)")
+                                    parts.append(f"coleta {n_targets} alvo(s) SNMP")
                                 return " · ".join(parts)
 
-                            h_pick = st.selectbox("Host", h_ids, key="mon_maint_host", format_func=_host_label,
-                                                  help="Lista hosts com agente e hosts coletores SNMP do cliente.")
-                            try:
-                                machine_id = int(h_pick)
-                            except (TypeError, ValueError):
-                                machine_id = h_ids[0]
-                            collector_targets = snmp_by_collector.get(machine_id, [])
-                            if collector_targets:
-                                s1, s2 = st.columns([1.4, 3.6], vertical_alignment="bottom")
+                            if target_kind == TARGET_KIND_AGENT:
+                                h_ids = sorted(agent_hosts)
+                                h_pick = k_cols[1].selectbox("Host", h_ids, key="mon_maint_agent_host", format_func=_agent_label)
+                                machine_id = int(h_pick) if str(h_pick).lstrip("-").isdigit() else h_ids[0]
+                            elif target_kind == TARGET_KIND_SNMP:
+                                d_idx = k_cols[1].selectbox(
+                                    "Dispositivo SNMP", list(range(len(devices))), key="mon_maint_snmp_device",
+                                    format_func=lambda i: (f"{devices[i].get('target_name')} · {devices[i].get('target_host') or '—'} · "
+                                                           f"coletado por {host_names.get(int(devices[i].get('collector_machine_id') or 0), '—')}"),
+                                )
+                                dev = devices[int(d_idx)]
+                                machine_id = int(dev.get("target_machine_id") or dev.get("collector_machine_id") or 0)
+                                snmp_targets = [str(dev.get("target_name"))]
+                            else:  # TARGET_KIND_COLLECTOR
+                                h_ids = collectors_with_snmp
+                                h_pick = k_cols[1].selectbox("Host coletor", h_ids, key="mon_maint_collector_host", format_func=_agent_label)
+                                machine_id = int(h_pick) if str(h_pick).lstrip("-").isdigit() else h_ids[0]
+                                s1, s2 = st.columns([1.2, 3.8], vertical_alignment="bottom")
                                 snmp_scope = s1.selectbox(
                                     "Alvos SNMP deste host", ["Todos os alvos SNMP coletados", "Alvos SNMP específicos"],
                                     key="mon_maint_snmp_scope",
-                                    help="Escolha se a janela vale para todos os alvos SNMP coletados por este host ou só alguns.",
+                                    help="A janela sempre cobre os itens do agente do coletor; aqui você escolhe se vale para todos os alvos SNMP ou só alguns.",
                                 )
                                 if snmp_scope == "Todos os alvos SNMP coletados":
                                     snmp_targets = [ops.ALL_SNMP_TARGETS]
                                 else:
-                                    picked = s2.multiselect("Alvos SNMP", collector_targets, key="mon_maint_snmp_targets",
-                                                            placeholder="Escolha os alvos")
+                                    picked = s2.multiselect("Alvos SNMP", snmp_by_collector.get(machine_id, []),
+                                                            key="mon_maint_snmp_targets", placeholder="Escolha os alvos")
                                     snmp_targets = [str(t) for t in picked]
-                        else:
-                            st.warning("Nenhum host com agente ou coletor SNMP no cliente escolhido.")
                     if scope == "Rótulo (tag)":
                         known_tags = _known_host_tags(db_ctx, list(host_names))
                         custom_tag_label = "Outro rótulo (digitar)"
@@ -777,7 +807,7 @@ def render_maintenance_tab(
                     save_clicked = b1.button("Agendar manutenção", type="primary", width="stretch", key="mon_maint_save")
                     cancel_clicked = b2.button("Cancelar", width="stretch", key="mon_maint_cancel")
                     if cancel_clicked:
-                        st.session_state["mon_maint_cancelled"] = True
+                        st.session_state["mon_maint_reset"] = True
                         st.rerun()
                     if save_clicked:
                         try:
@@ -786,10 +816,11 @@ def render_maintenance_tab(
                                 "name": m_name, "client_id": int(scope_client.get("id") or 0) if scope_client else None,
                                 "machine_id": machine_id or None, "tag": tag if scope == "Rótulo (tag)" else "",
                                 "snmp_targets": snmp_targets if scope == "Host" else [],
+                                "scope_kind": target_kind if scope == "Host" else "host",
                                 "kind": "once" if kind == "Pontual" else "recurring",
                                 "suppress_notifications": suppress, "exclude_sla": exclude_sla, "collect_data": collect,
                             }
-                            if scope == "Host" and machine_id and snmp_by_collector.get(machine_id) \
+                            if scope == "Host" and target_kind == TARGET_KIND_COLLECTOR \
                                     and st.session_state.get("mon_maint_snmp_scope") == "Alvos SNMP específicos" and not snmp_targets:
                                 raise ValueError("Escolha pelo menos um alvo SNMP (ou 'Todos os alvos SNMP coletados').")
                             if kind == "Pontual":
@@ -802,10 +833,7 @@ def render_maintenance_tab(
                                 raw["day_start"] = day_start.strftime("%H:%M")
                                 raw["day_end"] = day_end.strftime("%H:%M")
                             maint_id = ops.save_maintenance(tconn, raw, created_by=str(user.get("username") or "admin"))
-                            for k in _maint_form_keys:
-                                st.session_state.pop(k, None)
-                            st.session_state.pop("mon_maint_ds2", None)
-                            st.session_state.pop("mon_maint_de2", None)
+                            st.session_state["mon_maint_reset"] = True
                             st.session_state["mon_maint_notice"] = f"Janela de manutenção #{maint_id} agendada."
                             st.rerun()
                         except ValueError as exc:
