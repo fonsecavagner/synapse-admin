@@ -722,11 +722,11 @@ def apply_interface_theme(mode, palette_name):
     button[kind^="primary"]:hover, [data-testid^="stBaseButton-primary"]:hover, [data-testid="stLinkButton"] a[kind="primary"]:hover {{ background:color-mix(in srgb, var(--syn-primary) 85%, #000) !important; border-color:color-mix(in srgb, var(--syn-primary) 85%, #000) !important; color:var(--syn-primary-text) !important; }}
     [data-testid="stAlert"], [data-testid="stAlert"] > div, [data-testid="stAlert"] [role="alert"] {{ background:var(--syn-surface) !important; background-image:none !important; border-color:var(--syn-border) !important; color:var(--syn-text) !important; }}
     [data-testid="stAlert"] *, [data-testid="stAlert"] :is(p,span,div,svg) {{ color:var(--syn-text) !important; fill:currentColor !important; opacity:1 !important; }}
-    /* These tiny activity/fullscreen iframes are script-only and are not UI. */
-    [data-testid="stElementContainer"]:has(iframe[title="Acompanhamento seguro de atividade da sessão"]),
-    [data-testid="stElementContainer"]:has(iframe[title="Controle de tela cheia"]),
-    [data-testid="stLayoutWrapper"]:has(iframe[title="Acompanhamento seguro de atividade da sessão"]),
-    [data-testid="stLayoutWrapper"]:has(iframe[title="Controle de tela cheia"]) {{
+    /* These tiny activity/fullscreen iframes are script-only and are not UI.
+       Use ":has(> ...)" (direct child) only: the plain ":has(iframe)" also
+       matched every ancestor wrapper and hid the whole page. */
+    [data-testid="stElementContainer"]:has(> iframe[title="Acompanhamento seguro de atividade da sessão"]),
+    [data-testid="stElementContainer"]:has(> iframe[title="Controle de tela cheia"]) {{
         display:none !important; flex:none !important; width:0 !important; height:0 !important;
         min-height:0 !important; max-height:0 !important; margin:0 !important; padding:0 !important;
         overflow:hidden !important;

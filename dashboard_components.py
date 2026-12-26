@@ -182,8 +182,6 @@ export default function(component) {
   }
   mount.appendChild(wrap);
 
-  let dirtyBadge = null;
-  let btnSave = null;
   let draftTimer = null;
 
   function cleanLayoutSnapshot() {
@@ -221,57 +219,70 @@ export default function(component) {
     if (!layoutStore) return null;
     try { const raw = layoutStore.getItem(layoutStoreKey); return raw ? JSON.parse(raw) : null; } catch (err) { return null; }
   }
-  function writeStoredDraft(baseList) {
-    if (!layoutStore) return;
-    try { layoutStore.setItem(layoutStoreKey, JSON.stringify({ base: geometryKey(baseList || widgets), layout: geometryOf(widgets) })); } catch (err) { /* quota cheia: rascunho só em memória */ }
-  }
   function clearStoredDraft() {
     if (!layoutStore) return;
     try { layoutStore.removeItem(layoutStoreKey); } catch (err) { /* ignorado */ }
   }
   const serverLayout = widgets.map(w => ({ ...w }));
-  let storedBase = geometryKey(serverLayout);
+  const serverKey = geometryKey(serverLayout);
+  // pendingEdit = há mudanças locais que o Python ainda não confirmou no render.
+  // Enquanto pendente, o navegador manda na posição dos cartões, mesmo que o
+  // Python ainda reenvie o arranjo antigo (o trigger chega uma rodada depois).
+  let pendingEdit = false;
+  let storedBase = serverKey;
+  function writeStoredDraft() {
+    if (!layoutStore) return;
+    try { layoutStore.setItem(layoutStoreKey, JSON.stringify({ base: storedBase, layout: geometryOf(widgets), pending: pendingEdit })); } catch (err) { /* quota cheia: rascunho só em memória */ }
+  }
+  function applyStoredGeometry(list) {
+    const byId = new Map(list.map(it => [String(it[0]), it]));
+    widgets.forEach(w => {
+      const it = byId.get(String(w.id));
+      if (!it) return;
+      w.x = Math.max(0, Math.min(cols - 2, Number(it[1]) || 0));
+      w.y = Math.max(0, Number(it[2]) || 0);
+      w.w = Math.max(2, Math.min(cols, Number(it[3]) || w.w));
+      w.h = Math.max(1, Math.min(8, Number(it[4]) || w.h));
+    });
+  }
   if (editable) {
     const stored = readStoredDraft();
-    if (stored && Array.isArray(stored.layout) && stored.base === geometryKey(serverLayout)) {
-      const byId = new Map(stored.layout.map(it => [String(it[0]), it]));
-      widgets.forEach(w => {
-        const it = byId.get(String(w.id));
-        if (!it) return;
-        w.x = Math.max(0, Math.min(cols - 2, Number(it[1]) || 0));
-        w.y = Math.max(0, Number(it[2]) || 0);
-        w.w = Math.max(2, Math.min(cols, Number(it[3]) || w.w));
-        w.h = Math.max(1, Math.min(8, Number(it[4]) || w.h));
-      });
+    if (stored && Array.isArray(stored.layout)) {
+      const storedKey = JSON.stringify(stored.layout);
+      if (stored.pending === true) {
+        // Mudanças locais ainda não refletidas pelo Python: mantém o que o usuário fez.
+        applyStoredGeometry(stored.layout);
+        pendingEdit = true;
+        storedBase = typeof stored.base === "string" ? stored.base : serverKey;
+      } else if (serverKey === stored.base || serverKey === storedKey) {
+        // Python ainda não incorporou o último envio (mesma base) ou já incorporou.
+        applyStoredGeometry(stored.layout);
+        storedBase = serverKey;
+      }
     }
-    writeStoredDraft(serverLayout);
+    if (serverKey === geometryKey(widgets)) pendingEdit = false;  // Python confirmou
+    writeStoredDraft();
   } else {
     clearStoredDraft();
   }
 
   function sendLayoutNow() {
     if (draftTimer) { clearTimeout(draftTimer); draftTimer = null; }
-    // O Python passa a ter este arranjo como base; o próximo render casa com ele.
-    storedBase = geometryKey(widgets);
-    writeStoredDraft(widgets);
+    pendingEdit = true;
+    writeStoredDraft();
     setTriggerValue("layout_saved", cleanLayoutSnapshot());
   }
 
   function markDirty() {
     dirty = true;
-    if (dirtyBadge) {
-      dirtyBadge.style.display = "inline-flex";
-    }
-    if (btnSave) {
-      btnSave.textContent = "Guardar rascunho *";
-    }
-    writeStoredDraft(storedBase);
+    pendingEdit = true;
+    writeStoredDraft();
     if (draftTimer) clearTimeout(draftTimer);
     draftTimer = setTimeout(() => {
       draftTimer = null;
       if (activeInteraction) { markDirty(); return; }  // nunca envia no meio de um arrasto
       sendLayoutNow();
-    }, 500);
+    }, 400);
   }
 
   function widgetsOverlap(a, b) {
@@ -292,67 +303,6 @@ export default function(component) {
       }
       placed.push(item);
     }
-  }
-
-  function compactLayout() {
-    const ordered = [...widgets].sort((a, b) => (a.y - b.y) || (a.x - b.x));
-    const placed = [];
-    for (const item of ordered) {
-      item.x = Math.max(0, Math.min(cols - item.w, item.x));
-      let ny = 0;
-      while (ny < 120) {
-        const probe = { ...item, y: ny };
-        if (!placed.some(p => widgetsOverlap(p, probe))) break;
-        ny += 1;
-      }
-      item.y = ny;
-      placed.push(item);
-    }
-    markDirty();
-    renderGrid();
-  }
-
-  if (editable) {
-    const tb = document.createElement("div");
-    tb.className = "syn-toolbar";
-    const hint = document.createElement("span");
-    hint.className = "syn-hint";
-    hint.style.color = palette.muted;
-    hint.textContent = "Modo edição: arraste ou redimensione os gráficos. As alterações são guardadas temporariamente; use Salvar dashboard para torná-las permanentes.";
-
-    const actions = document.createElement("div");
-    actions.className = "syn-toolbar-actions";
-
-    dirtyBadge = document.createElement("span");
-    dirtyBadge.className = "syn-dirty";
-    dirtyBadge.style.display = "none";
-    dirtyBadge.style.background = "#F59E0B22";
-    dirtyBadge.style.border = "1px solid #F59E0B";
-    dirtyBadge.style.color = "#F59E0B";
-    dirtyBadge.textContent = "Alterações não salvas";
-
-    const btnCompact = document.createElement("button");
-    btnCompact.type = "button";
-    btnCompact.className = "syn-btn syn-btn-ghost";
-    btnCompact.style.borderColor = palette.border;
-    btnCompact.style.color = palette.text;
-    btnCompact.textContent = "Auto-organizar";
-    btnCompact.onclick = () => compactLayout();
-
-    btnSave = document.createElement("button");
-    btnSave.type = "button";
-    btnSave.className = "syn-btn";
-    btnSave.style.background = palette.accent;
-    btnSave.style.color = "#0B1220";
-    btnSave.textContent = "Guardar rascunho";
-    btnSave.onclick = () => sendLayoutNow();
-
-    actions.appendChild(dirtyBadge);
-    actions.appendChild(btnCompact);
-    actions.appendChild(btnSave);
-    tb.appendChild(hint);
-    tb.appendChild(actions);
-    wrap.appendChild(tb);
   }
 
   const grid = document.createElement("div");
@@ -1365,16 +1315,8 @@ export default function(component) {
     tb.className = "nv-toolbar";
     const hint = document.createElement("span");
     hint.style.cssText = `font-size:12px;color:${palette.muted};`;
-    hint.textContent = "Modo edição de Mapa: arraste os marcadores. As posições são guardadas temporariamente; use Salvar dashboard para torná-las permanentes.";
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "nv-btn";
-    btn.style.background = palette.accent;
-    btn.style.color = "#0B1220";
-    btn.textContent = "Guardar rascunho de posições";
-    btn.onclick = emitMarkerDraft;
+    hint.textContent = "Modo edição de Mapa: arraste os marcadores. Nada é gravado até Salvar dashboard.";
     tb.appendChild(hint);
-    tb.appendChild(btn);
     wrap.appendChild(tb);
   }
 

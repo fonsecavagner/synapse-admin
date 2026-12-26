@@ -430,6 +430,16 @@ Regras de funcionamento:
 - **Swap em uso** é um item novo, desligado por padrão (Warn 50%, Crit 80%); habilite na tabela para monitorá-la.
 - As regras ficam em `monitoring_rules.item_rules` do host (limites: 2000 itens; valores finitos até 1e15) e são aplicadas no servidor, antes do cálculo de estado, de forma idempotente.
 
+## Versão 1.6.38 · Edição do layout: segunda correção
+
+Completou a 1.6.37. No **Editar layout** da Visão Geral de Clientes, o cartão solto ficava na posição nova e, cerca de um segundo depois, voltava para a anterior. O aviso de mudança que a grade manda ao servidor chega uma rodada depois: nesse momento o servidor ainda reenviava o arranjo antigo e a grade o aceitava. Agora, enquanto houver mudança local não confirmada, o navegador manda na posição; o servidor só assume o arranjo depois de recebê-lo. Também: **Salvar layout** passa a redesenhar a grade já com o layout salvo (antes mostrava o anterior até recarregar a página) e **Descartar alterações** volta ao que está gravado no banco.
+
+Os botões **Auto-organizar** e **Guardar rascunho** (grade) e **Guardar rascunho de posições** (mapa) foram removidos, a pedido. Fica só a barra do sistema: **Salvar layout**, **Descartar alterações** (painel padrão) e **Salvar dashboard** (dashboards personalizados).
+
+Corrigido também **Sair da tela cheia**, que deixava a área principal em branco até clicar de novo em Monitoração. A regra de estilo que escondia os iframes auxiliares de tela cheia casava também com todos os contêineres pais e escondia a página inteira; agora ela atinge só o iframe. A saída também faz recarga completa da rota, voltando à página e aba de origem, e restaura a posição de rolagem.
+
+Testes: `tests/test_dashboard_layout_edit_draft.py` (6 testes); suíte com 793 testes aprovados. Agentes inalterados (1.6.7).
+
 ## Versão 1.6.37 · Edição do layout sem saltos
 
 No **Editar layout** (Monitoração → Visão Geral → painel padrão do cliente, e também nos dashboards personalizados e nos mapas), arrastar ou redimensionar um cartão passou a ser só uma mudança visual até clicar em **Salvar layout** (ou **Salvar dashboard**). Antes, cada movimento voltava para o Python e, quando a tela se redesenhasse (atualização automática ou outro clique), o cartão pulava de volta e podia empurrar outros.

@@ -589,9 +589,10 @@ def render_client_dashboard(
         if fs_cols[4].button("Sair da tela cheia", key=f"clientdash_exit_fullscreen_{client_id}", type="primary", width="stretch"):
             st.session_state["dash_fullscreen_active"] = False
             st.session_state["dash_fullscreen_trigger_js"] = "exit"
-            # This control runs inside the main-page fragment. Refreshing the
-            # whole app can leave its body stale while the shell rerenders.
-            st.rerun(scope="fragment")
+            # Sair roda dentro do fragmento aninhado da tela cheia: um rerun de
+            # fragmento só redesenha esse trecho e a página de monitoração fica
+            # vazia. O rerun do app remonta a rota normal (página e aba anteriores).
+            st.rerun(scope="app")
         window_label = st.session_state.get(f"clientdash_window_{client_id}", hours_labels[window_idx])
         refresh_label = st.session_state.get(f"clientdash_refresh_{client_id}", refresh_labels[refresh_idx])
     else:
@@ -647,6 +648,7 @@ def render_client_dashboard(
 
     @st.fragment(run_every=run_every)
     def _dashboard_data_region():
+        nonlocal layout  # Salvar/Descartar layout atualizam a grade sem recarregar a página
         current_hosts = [{
             "name": str(m.get("machine_name") or "Máquina"),
             "status": normalize_state(m.get("effective_status")),
@@ -795,7 +797,11 @@ def render_client_dashboard(
                 if edit_cols[0].button(
                     "Salvar layout", key=f"clientdash_edit_save_{client_id}", type="primary", width="stretch",
                 ):
-                    _save_client_dashboard_layout(db_path, client_id, normalize_client_dashboard_layout(current_layout), int(window_hours), int(refresh_seconds), user)
+                    saved_layout = normalize_client_dashboard_layout(current_layout)
+                    _save_client_dashboard_layout(db_path, client_id, saved_layout, int(window_hours), int(refresh_seconds), user)
+                    # O layout é lido fora deste fragmento; sem isto a grade logo
+                    # após salvar mostraria o arranjo anterior até recarregar a página.
+                    layout = saved_layout
                     st.session_state.pop(draft_key, None)
                     st.session_state[edit_key] = False
                     st.toast("Layout salvo para este cliente.")
@@ -805,6 +811,10 @@ def render_client_dashboard(
                 ):
                     st.session_state.pop(draft_key, None)
                     st.session_state[edit_key] = False
+                    # volta ao layout salvo no banco (não ao que ficou em memória)
+                    with __import__("telemetry").open_telemetry_db(db_path) as tconn:
+                        disc = tconn.execute("SELECT layout_json FROM monitoring_client_dashboard_preferences WHERE client_id=%s", (int(client_id),)).fetchone()
+                    layout = normalize_client_dashboard_layout(disc["layout_json"] if disc else None)
                     st.toast("Alterações do layout descartadas.")
                     st.rerun(scope="fragment")
                 edit_cols[2].caption("Modo de edição: arraste e redimensione os cartões. Nada é gravado até clicar em Salvar layout.")

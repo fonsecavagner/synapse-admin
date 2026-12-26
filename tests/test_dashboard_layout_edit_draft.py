@@ -34,3 +34,18 @@ def test_custom_dashboard_grid_passes_key_and_does_not_rerun_on_drag():
     mblock = src.split('_save_dashboard_draft_changes({"markers": saved_markers})', 1)[1]
     assert 'active_page["markers_json"] = saved_markers' in mblock[:200]
     assert mblock[:200].count("st.rerun()") == 0
+
+
+def test_grid_has_no_auto_arrange_or_draft_buttons():
+    js = _read("dashboard_components.py")
+    assert "Auto-organizar" not in js
+    assert "Guardar rascunho" not in js
+    assert "compactLayout" not in js
+
+
+def test_fullscreen_iframe_rules_do_not_hide_ancestors():
+    # ":has(iframe)" casava com todos os ancestrais e escondia a página ao sair.
+    for name in ("app.py", "monitoring_ui.py"):
+        src = _read(name)
+        assert '[data-testid="stLayoutWrapper"]:has(iframe[title="Controle de tela cheia"])' not in src
+        assert ':has(> iframe[title="Controle de tela cheia"])' in src

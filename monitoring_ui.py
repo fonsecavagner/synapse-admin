@@ -4052,7 +4052,7 @@ def render_monitoring_page(
     if fs_trigger in ("enter", "exit"):
         try:
             _js_html = (
-                "<script>try{const w=window.parent,d=w.document,el=d.documentElement;const top=()=>{try{w.scrollTo(0,0);el.scrollTop=0;if(d.body)d.body.scrollTop=0;for(const s of ['[data-testid=\"stMain\"]','[data-testid=\"stMainBlockContainer\"]','.main .block-container']){const n=d.querySelector(s);if(n)n.scrollTop=0;}}catch(e){}};top();if(el&&el.requestFullscreen&&!d.fullscreenElement){el.requestFullscreen().then(()=>{top();w.requestAnimationFrame(top);w.setTimeout(top,80);}).catch(top);}}catch(e){}</script>"
+                "<script>try{const w=window.parent,d=w.document,el=d.documentElement;try{const m=d.querySelector('[data-testid=\"stMain\"]');w.__synapseFsScroll=m?m.scrollTop:0;}catch(e){}const top=()=>{try{w.scrollTo(0,0);el.scrollTop=0;if(d.body)d.body.scrollTop=0;for(const s of ['[data-testid=\"stMain\"]','[data-testid=\"stMainBlockContainer\"]','.main .block-container']){const n=d.querySelector(s);if(n)n.scrollTop=0;}}catch(e){}};top();if(el&&el.requestFullscreen&&!d.fullscreenElement){el.requestFullscreen().then(()=>{top();w.requestAnimationFrame(top);w.setTimeout(top,80);}).catch(top);}}catch(e){}</script>"
                 if fs_trigger == "enter"
                 else """<script>
                 try {
@@ -4082,6 +4082,10 @@ def render_monitoring_page(
                   const recovery=d.getElementById("synapse-dashboard-fullscreen-recovery");
                   if(recovery) recovery.remove();
                   if(d.fullscreenElement&&d.exitFullscreen) d.exitFullscreen().catch(()=>{});
+                  // Volta à posição de rolagem de antes da tela cheia (ou à página de monitoração).
+                  const back=()=>{try{const m=d.querySelector('[data-testid="stMain"]');if(!m)return false;const y=Number(w.__synapseFsScroll||0);const tabs=d.querySelector('.st-key-monitoring_main_tabs');if(tabs&&tabs.getClientRects().length&&m.scrollTop<10){const r=tabs.getBoundingClientRect();if(r.top>m.getBoundingClientRect().bottom) m.scrollTop=m.scrollTop+r.top-12;else m.scrollTop=y;}else{m.scrollTop=y;}return m.scrollTop>0;}catch(e){return false;}};
+                  w.__synapseFsScroll=0;
+                  w.setTimeout(()=>{if(!back())w.setTimeout(back,400);},150);
                 } catch(e) {}
                 </script>"""
             )
@@ -4185,18 +4189,14 @@ def render_monitoring_page(
                 max-height:none !important; overflow:hidden !important;
             }
             /* Keep utility iframes out of the fullscreen flex layout. */
-            [data-testid="stMainBlockContainer"] [data-testid="stElementContainer"]:has(iframe[title="Acompanhamento seguro de atividade da sessão"]),
-            [data-testid="stMainBlockContainer"] [data-testid="stElementContainer"]:has(iframe[title="Operação segura de sessão"]),
-            [data-testid="stMainBlockContainer"] [data-testid="stElementContainer"]:has(iframe[title="Controle de tela cheia"]),
-            [data-testid="stMainBlockContainer"] [data-testid="stLayoutWrapper"]:has(iframe[title="Acompanhamento seguro de atividade da sessão"]),
-            [data-testid="stMainBlockContainer"] [data-testid="stLayoutWrapper"]:has(iframe[title="Operação segura de sessão"]),
-            [data-testid="stMainBlockContainer"] [data-testid="stLayoutWrapper"]:has(iframe[title="Controle de tela cheia"]) {
+            [data-testid="stMainBlockContainer"] [data-testid="stElementContainer"]:has(> iframe[title="Acompanhamento seguro de atividade da sessão"]),
+            [data-testid="stMainBlockContainer"] [data-testid="stElementContainer"]:has(> iframe[title="Operação segura de sessão"]),
+            [data-testid="stMainBlockContainer"] [data-testid="stElementContainer"]:has(> iframe[title="Controle de tela cheia"]) {
                 display:none !important; flex:none !important; width:0 !important; height:0 !important;
                 min-height:0 !important; max-height:0 !important; margin:0 !important; padding:0 !important;
                 overflow:hidden !important;
             }
-            [data-testid="stMainBlockContainer"] [data-testid="stElementContainer"]:has(iframe[title="Recuperação de tela cheia"]),
-            [data-testid="stMainBlockContainer"] [data-testid="stLayoutWrapper"]:has(iframe[title="Recuperação de tela cheia"]) {
+            [data-testid="stMainBlockContainer"] [data-testid="stElementContainer"]:has(> iframe[title="Recuperação de tela cheia"]) {
                 display:none !important; flex:none !important; width:0 !important; height:0 !important;
                 min-height:0 !important; max-height:0 !important; margin:0 !important; padding:0 !important;
                 overflow:hidden !important;
