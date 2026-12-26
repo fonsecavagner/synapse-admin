@@ -66,10 +66,7 @@ A implementação tem controles incomuns para solução própria: pareamento ind
 
 ## Comparação com produtos — capacidades publicadas, não equivalência de edição/licença
 
-- **Checkmk:** descoberta de serviços automatiza detecção, separa “o que” monitorar de limiares/regras e mantém lista atualizada; permite descoberta em lote e tratar serviços novos/desaparecidos. É uma referência clara para evoluir a descoberta Synapse, que já possui catálogo de itens descobertos, mas o trecho auditado não demonstra aprovação/reconciliação de descoberta equivalente. Fonte oficial: https://docs.checkmk.com/latest/en/wato_services.html
-- **Zabbix:** proxy coleta e armazena dados localmente, envia ao servidor, distribui carga de CPU/I/O e atende redes remotas; proxy é opcional e tem database próprio. Synapse tem agente push e spool (confirmado por `synapse-agent/internal/spool/`), mas não se verificou proxy escalável de polling/buffer configurável por local. Fonte oficial: https://www.zabbix.com/documentation/current/en/manual/concepts/proxy
-- **Nagios Core:** plugin extensível, status e performance data, notificações/dependências/flap detection, checks paralelos e redundância são capacidades divulgadas; também explicita que reporting/dashboards avançados estão em Nagios XI. Synapse já implementa plugins e dados de desempenho, notificações e flapping/dependencies; validar visualização operacional e escalonamento. Fonte oficial: https://www.nagios.org/projects/nagios-core/features/
-- **PRTG:** remote probes distribuem monitoramento por local/rede e carga, puxam configuração do core, seguem monitorando e armazenam buffer local durante desconexão; a documentação especifica aprovação manual do probe, TLS e limite do buffer RAM para classic remote probes. Synapse tem identidade/pareamento seguro e spool de agente, mas a equivalência quanto a buffer durável, operação de probes, HA e recuperação precisa de teste/código mais focado. Fonte oficial: https://www.paessler.com/manuals/prtg/remote_probes_and_multiple_probes
+- **ferramenta de monitoração de mercado:** remote probes distribuem monitoramento por local/rede e carga, puxam configuração do core, seguem monitorando e armazenam buffer local durante desconexão; a documentação especifica aprovação manual do probe, TLS e limite do buffer RAM para classic remote probes. Synapse tem identidade/pareamento seguro e spool de agente, mas a equivalência quanto a buffer durável, operação de probes, HA e recuperação precisa de teste/código mais focado. Fonte oficial: https://www.paessler.com/manuals/prtg/remote_probes_and_multiple_probes
 
 ## Pontos fortes
 
@@ -89,15 +86,12 @@ A implementação tem controles incomuns para solução própria: pareamento ind
 
 ## Fontes oficiais verificadas
 
-1. Checkmk, “Understanding and configuring services” (documentação atual, incluindo bulk discovery): https://docs.checkmk.com/latest/en/wato_services.html — aberta via fetch.
-2. Zabbix, “Proxy” (buffer local, redução de carga, proxy remoto/processos): https://www.zabbix.com/documentation/current/en/manual/concepts/proxy — aberta via fetch.
-3. Nagios Core, “Features” (plugins, alerting, paralelismo, redundância, reporting): https://www.nagios.org/projects/nagios-core/features/ — aberta via fetch.
-4. Paessler PRTG Manual, “Remote Probes and Multiple Probes” (distribuição, buffer, TLS, aprovação): https://www.paessler.com/manuals/prtg/remote_probes_and_multiple_probes — aberta via fetch.
+4. Paessler ferramenta de monitoração de mercado Manual, “Remote Probes and Multiple Probes” (distribuição, buffer, TLS, aprovação): https://www.paessler.com/manuals/prtg/remote_probes_and_multiple_probes — aberta via fetch.
 
 ## Gaps de pesquisa e limitações
 
 - Auditoria estática; não foram executados testes, carga, fuzzing, threat modeling formal, testes de DNS rebinding nem inspeção de deployment/proxy/reverse proxy/ACL.
 - Sem benchmark, não há como prometer ou negar capacidade para 400 hosts: taxa de ingestão estimada acima assume todos em intervalo de 30 s e não considera volume real nem replicação.
 - Limites de históricos/índices e comportamento completo de `telemetry.py`/todos os caminhos de UI requerem avaliação do esquema/runtime em ambiente de teste; banco foi deliberadamente não acessado.
-- A pesquisa comparativa consultou uma fonte primária por produto e compara capacidades publicadas; cobertura pode variar por versão, edição e licença. PRTG/Checkmk têm produtos comerciais e a página Nagios Core destaca diferenciação de XI.
+- A pesquisa comparativa consultou uma fonte primária por produto e compara capacidades publicadas; cobertura pode variar por versão, edição e licença. ferramenta de monitoração de mercado/ferramenta de monitoração de mercado têm produtos comerciais e a página ferramenta de monitoração de mercado destaca diferenciação de XI.
 - Não foi auditado em profundidade atendimento/chamados, CRM/finanças ou núcleo de autenticação, conforme solicitado.

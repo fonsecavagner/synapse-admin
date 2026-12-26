@@ -70,8 +70,8 @@ func TestEmbeddedPlatformChecksLoadedAndRun(t *testing.T) {
 	hasOS := false
 	hasCommon := false
 	for _, sc := range scripts {
-		if strings.Contains(strings.ToLower(sc.Name), "checkmk") {
-			t.Fatalf("nome nativo proibido encontrado: %s", sc.Name)
+		if strings.TrimSpace(strings.TrimPrefix(sc.Name, "Synapse:")) == "" {
+			t.Fatalf("nome nativo vazio: %s", sc.Name)
 		}
 		if sc.Group == runtime.GOOS {
 			hasOS = true

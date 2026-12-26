@@ -4,12 +4,11 @@ Atualizado em 20/12/2026. Este documento registra conceitos de produto observado
 
 ## Conceitos usados como referência
 
-- **Checkmk:** host tags como condições estáveis de regras e descoberta/configuração de itens monitorados. No Synapse, tags de host podem direcionar regras, enquanto o catálogo próprio de itens preserva a coleta já fornecida pelo agente e por SNMP.
-- **Zabbix:** descoberta de entidades, filtros e tratamento cuidadoso de itens que deixam de ser observados. No Synapse, novas entidades ficam pendentes de aprovação; itens desaparecidos tornam-se órfãos e depois retidos, sem apagar registros ou histórico.
-- **Nagios Core:** saída de checks com estado e dados de performance limitados. No Synapse, probes declarativos geram estado estruturado e têm limites de quantidade, timeout e saída.
-- **PRTG:** dependências de alertas, manutenção, limiares e distribuição de carga. No Synapse, regras têm dependências e janela diária de manutenção UTC; checks são concorrentes de forma limitada e o agente envia métricas de carga.
+- **ferramenta de monitoração de mercado:** host tags como condições estáveis de regras e descoberta/configuração de itens monitorados. No Synapse, tags de host podem direcionar regras, enquanto o catálogo próprio de itens preserva a coleta já fornecida pelo agente e por SNMP.
+- **ferramenta de monitoração de mercado:** descoberta de entidades, filtros e tratamento cuidadoso de itens que deixam de ser observados. No Synapse, novas entidades ficam pendentes de aprovação; itens desaparecidos tornam-se órfãos e depois retidos, sem apagar registros ou histórico.
+- **ferramenta de monitoração de mercado:** saída de checks com estado e dados de performance limitados. No Synapse, probes declarativos geram estado estruturado e têm limites de quantidade, timeout e saída.
+- **ferramenta de monitoração de mercado:** dependências de alertas, manutenção, limiares e distribuição de carga. No Synapse, regras têm dependências e janela diária de manutenção UTC; checks são concorrentes de forma limitada e o agente envia métricas de carga.
 
-Fontes públicas: [Checkmk — host tags](https://docs.checkmk.com/latest/en/host_tags.html), [Checkmk — serviços](https://docs.checkmk.com/latest/en/wato_services.html), [Zabbix — low-level discovery](https://www.zabbix.com/documentation/current/en/manual/discovery/low_level_discovery), [Zabbix — correlação de eventos](https://www.zabbix.com/documentation/current/en/manual/events/event_correlation/trigger), [Nagios — plugin API](https://assets.nagios.com/downloads/nagioscore/docs/nagioscore/4/en/pluginapi.html) e [PRTG — manual](https://manuals.paessler.com/prtgmanual.pdf).
 
 ## Capacidades implementadas
 

@@ -91,6 +91,8 @@ func CollectSynapseBuiltinChecks(ctx context.Context) []PluginResult {
 		seen[k] = struct{}{}
 		results = append(results, r)
 	}
+	hash, available := linuxFirewallFingerprint(ctx)
+	augmentSynapsePlatformResults(results, hash, available)
 	return results
 }
 
@@ -229,27 +231,61 @@ func checkNTPSync(ctx context.Context) *PluginResult {
 }
 
 func parseDockerContainerStatusOutput(output string) (running, stopped, unhealthy int) {
+	rows, _, _ := parseDockerContainerDetails(output)
+	for _, row := range rows {
+		if row.state == "running" {
+			running++
+		} else {
+			stopped++
+		}
+		if row.unhealthy {
+			unhealthy++
+		}
+	}
+	return
+}
+
+type dockerContainerDetail struct {
+	name, state           string
+	unhealthy, restarting bool
+	restarts              int
+}
+
+func parseDockerContainerDetails(output string) ([]dockerContainerDetail, map[string]string, error) {
+	rows := make([]dockerContainerDetail, 0)
+	problems := map[string]string{}
 	for _, raw := range strings.Split(strings.TrimSpace(output), "\n") {
 		line := strings.TrimSpace(raw)
 		if line == "" {
 			continue
 		}
-		parts := strings.SplitN(line, "|", 2)
-		state := strings.ToLower(strings.TrimSpace(parts[0]))
+		fields := strings.Split(line, "|")
+		state := strings.ToLower(strings.TrimSpace(fields[0]))
 		detail := ""
-		if len(parts) > 1 {
-			detail = strings.ToLower(parts[1])
+		if len(fields) > 1 {
+			detail = strings.ToLower(fields[1])
 		}
-		if state == "running" {
-			running++
-		} else {
-			stopped++
+		name := "container"
+		if len(fields) > 2 {
+			name = nativeSanitizeName(fields[2])
 		}
-		if strings.Contains(detail, "unhealthy") {
-			unhealthy++
+		restarts := 0
+		if len(fields) > 3 {
+			restarts, _ = strconv.Atoi(strings.TrimSpace(fields[3]))
+		}
+		unhealthy := strings.Contains(detail, "unhealthy")
+		restarting := state == "restarting"
+		row := dockerContainerDetail{name: name, state: state, unhealthy: unhealthy, restarting: restarting, restarts: restarts}
+		rows = append(rows, row)
+		if unhealthy {
+			problems[name] = "unhealthy"
+		} else if restarting {
+			problems[name] = "restarting"
+		} else if restarts >= 5 {
+			problems[name] = fmt.Sprintf("reiniciado %d vezes", restarts)
 		}
 	}
-	return running, stopped, unhealthy
+	return rows, problems, nil
 }
 
 type dockerStatsRow struct {
@@ -306,19 +342,42 @@ func checkDockerContainers(ctx context.Context) []PluginResult {
 	if err != nil {
 		return nil
 	}
-	out, err := runDockerReadCommand(ctx, path, "ps", "-a", "--format", "{{.State}}|{{.Status}}")
+	out, err := runDockerReadCommand(ctx, path, "ps", "-a", "--format", "{{.State}}|{{.Status}}|{{.Names}}|{{.RestartCount}}")
 	if err != nil {
 		return []PluginResult{unavailablePlatformCheck("Synapse: Docker Containers", "Daemon Docker ou listagem read-only indisponível (permissão, timeout ou erro do serviço).")}
 	}
+	rows, problems, _ := parseDockerContainerDetails(out)
 	running, stopped, unhealthy := parseDockerContainerStatusOutput(out)
 	status := "OK"
 	if unhealthy > 0 {
 		status = "CRIT"
+	} else if len(problems) > 0 {
+		status = "WARN"
+	}
+	details := make([]string, 0)
+	metrics := []PluginMetric{{Name: "docker_running", Value: float64(running)}, {Name: "docker_stopped", Value: float64(stopped)}, {Name: "docker_unhealthy", Value: float64(unhealthy)}}
+	for i, row := range rows {
+		problem := problems[row.name]
+		if problem != "" {
+			details = append(details, row.name+": "+problem)
+		}
+		suffix := fmt.Sprintf("container_%d", i+1)
+		bad := 0.0
+		if problem != "" {
+			bad = 1
+		}
+		metrics = append(metrics, PluginMetric{Name: "docker_" + suffix + "_restart_count", Value: float64(row.restarts)}, PluginMetric{Name: "docker_" + suffix + "_problem", Value: bad})
+	}
+	summary := fmt.Sprintf("Rodando: %d · Parados: %d · Unhealthy: %d", running, stopped, unhealthy)
+	if len(rows) == 0 {
+		summary = "Nenhum container encontrado"
+	}
+	if len(details) > 0 {
+		summary += " · " + strings.Join(details, " · ")
 	}
 	containerResult := PluginResult{
 		Name: "Synapse: Docker Containers", Status: status,
-		Summary: fmt.Sprintf("Rodando: %d · Parados: %d · Unhealthy: %d", running, stopped, unhealthy), Source: "builtin_synapse",
-		Metrics: []PluginMetric{{Name: "docker_running", Value: float64(running)}, {Name: "docker_stopped", Value: float64(stopped)}, {Name: "docker_unhealthy", Value: float64(unhealthy)}},
+		Summary: summary, Source: "builtin_synapse", Metrics: metrics,
 	}
 	statsOut, statsErr := runDockerReadCommand(ctx, path, "stats", "--no-stream", "--format", "{{json .}}")
 	if statsErr != nil {

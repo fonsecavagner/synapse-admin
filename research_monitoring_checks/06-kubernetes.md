@@ -1,6 +1,6 @@
 # Checks Kubernetes prioritários para agente Go
 
-Um agente Go de baixo overhead deve usar a API Kubernetes para estado declarativo e watches com cache local; consultar Metrics API somente para CPU/memória recentes. Essa API não substitui histórico de métricas, saúde de host nem observabilidade completa. O template oficial Zabbix exemplifica coleta HTTP da API e kube-state-metrics (KSM), com filtros em clusters grandes. [1] [2] [3]
+Um agente Go de baixo overhead deve usar a API Kubernetes para estado declarativo e watches com cache local; consultar Metrics API somente para CPU/memória recentes. Essa API não substitui histórico de métricas, saúde de host nem observabilidade completa. O template oficial ferramenta de monitoração de mercado exemplifica coleta HTTP da API e kube-state-metrics (KSM), com filtros em clusters grandes. [1] [2] [3]
 
 | Prioridade | Sinal | Método | Risco / ressalva |
 |---|---|---|---|
@@ -18,7 +18,7 @@ Metrics API (`metrics.k8s.io`) fornece CPU e memória recentes de Pods/Nodes por
 
 Um agente central pode cobrir API, workloads, Events e Metrics API sem executar em cada nó. Use agente host/DaemonSet quando precisar de dados locais ausentes na API, como filesystem/inodes, interfaces, runtime ou logs locais. Consultar kubelet remotamente também exige autorização e não torna API server fonte de telemetria host; DaemonSet é um padrão para funções node-local. [2] [14]
 
-Para custo e cardinalidade: faça poucas listas por recurso/namespace e mantenha `watch` a partir do `resourceVersion`; em `410 Gone`, reliste e retome. A janela do histórico é limitada. Aplique seletores/escopo quando possível; evite polling curto, chamadas por objeto, respostas integrais e streams duplicados. Agregue por cluster/namespace/workload/reason; não use UID, Pod efêmero, mensagem de evento ou todos os labels como dimensões permanentes. Use allowlist de labels/annotations. Zabbix recomenda filtragem de namespace/métricas e allowlists KSM em clusters grandes. [1] [3] [15]
+Para custo e cardinalidade: faça poucas listas por recurso/namespace e mantenha `watch` a partir do `resourceVersion`; em `410 Gone`, reliste e retome. A janela do histórico é limitada. Aplique seletores/escopo quando possível; evite polling curto, chamadas por objeto, respostas integrais e streams duplicados. Agregue por cluster/namespace/workload/reason; não use UID, Pod efêmero, mensagem de evento ou todos os labels como dimensões permanentes. Use allowlist de labels/annotations. ferramenta de monitoração de mercado recomenda filtragem de namespace/métricas e allowlists KSM em clusters grandes. [1] [3] [15]
 
 ## Segurança
 
@@ -32,7 +32,6 @@ A documentação não define timeouts, intervalos, cardinalidade ou limiares uni
 
 ## Referências
 
-[1]: https://www.zabbix.com/integrations/kubernetes "Zabbix Kubernetes integration, template 8.0; consultado em 2026-12-20"
 [2]: https://kubernetes.io/docs/concepts/cluster-administration/observability/ "Kubernetes Observability; consultado em 2026-12-20"
 [3]: https://github.com/kubernetes/kube-state-metrics "kubernetes/kube-state-metrics README; consultado em 2026-12-20"
 [4]: https://kubernetes.io/docs/reference/using-api/health-checks/ "Kubernetes API health endpoints; atualizado em 2026-07-03; consultado em 2026-12-20"

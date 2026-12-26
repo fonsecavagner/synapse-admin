@@ -22,9 +22,9 @@ Preferir socket rootless de usuário dedicado, permissões Unix/ACL restritas ao
 
 ## Integração comparável e gaps
 
-Checkmk documenta integração específica `mk_podman.py`, via API/socket Unix ou CLI, com status do host, containers e pods, dados de inspect/stats e piggyback para representar containers como hosts. É evidência de checks operacionais úteis, não prescrição para reutilizar protocolo/semântica de outro runtime. [6] Não foi assumido suporte Podman em checks genéricos de Docker de outras ferramentas. Para Checkmk, os checks devem respeitar a configuração escolhida de rootless/rootful e a disponibilidade de métricas por ambiente.
+ferramenta de monitoração de mercado documenta integração específica `mk_podman.py`, via API/socket Unix ou CLI, com status do host, containers e pods, dados de inspect/stats e piggyback para representar containers como hosts. É evidência de checks operacionais úteis, não prescrição para reutilizar protocolo/semântica de outro runtime. [6] Não foi assumido suporte Podman em checks genéricos de Docker de outras ferramentas. Para ferramenta de monitoração de mercado, os checks devem respeitar a configuração escolhida de rootless/rootful e a disponibilidade de métricas por ambiente.
 
-**Gaps:** a documentação consultada não garante uniformidade de métricas de rede em rootless, nem uma equivalência universal entre estado systemd e estado de container. Endpoints/campos devem ser validados contra a versão instalada do Podman; a documentação API declara versões próprias e mantém também uma camada compatível com Docker, mas este desenho usa Libpod. [1] [2] O artigo Checkmk detalha integração de monitoramento, mas não estabelece que todos os ambientes rootless tenham acesso ao socket sem configuração de identidade/permissões. [6]
+**Gaps:** a documentação consultada não garante uniformidade de métricas de rede em rootless, nem uma equivalência universal entre estado systemd e estado de container. Endpoints/campos devem ser validados contra a versão instalada do Podman; a documentação API declara versões próprias e mantém também uma camada compatível com Docker, mas este desenho usa Libpod. [1] [2] O artigo ferramenta de monitoração de mercado detalha integração de monitoramento, mas não estabelece que todos os ambientes rootless tenham acesso ao socket sem configuração de identidade/permissões. [6]
 
 ## Referências
 
@@ -33,4 +33,3 @@ Checkmk documenta integração específica `mk_podman.py`, via API/socket Unix o
 [3]: https://docs.podman.io/en/latest/markdown/podman-healthcheck.1.html "podman-healthcheck — healthchecks"
 [4]: https://docs.podman.io/en/latest/markdown/podman-stats.1.html "podman-stats — métricas de recursos"
 [5]: https://docs.podman.io/en/latest/markdown/podman-systemd.unit.5.html "podman-systemd.unit — Quadlet"
-[6]: https://docs.checkmk.com/latest/en/monitoring_podman.html "Checkmk — Monitoring Podman"

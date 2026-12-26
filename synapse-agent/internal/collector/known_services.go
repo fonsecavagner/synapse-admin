@@ -35,9 +35,6 @@ var knownServicesCatalog = map[string]KnownServiceSpec{
 	"systemd-resolved": {Label: "systemd-resolved DNS", Category: "Rede/DNS/DHCP"},
 	"networkmanager":   {Label: "NetworkManager", Category: "Rede/DNS/DHCP"},
 	"snmpd":            {Label: "Net-SNMP Daemon", Category: "Monitoramento"},
-	"zabbix-agent":     {Label: "Zabbix Agent", Category: "Monitoramento"},
-	"zabbix-agent2":    {Label: "Zabbix Agent 2", Category: "Monitoramento"},
-	"node_exporter":    {Label: "Prometheus Node Exporter", Category: "Monitoramento"},
 
 	// --- Linux: Web & Proxy ---
 	"nginx":      {Label: "Nginx Web/Proxy", Category: "Web"},

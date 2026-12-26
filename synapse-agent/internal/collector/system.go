@@ -129,6 +129,7 @@ func (c *Collector) Collect(
 	}
 	restAPIResults := CollectRESTAPIChecks(ctx, cfg.ServerRESTAPIChecks)
 	allPlugins = append(allPlugins, restAPIResults...)
+	allPlugins = append(allPlugins, CollectNativeChecks(ctx, cfg.ServerNativeChecks)...)
 	allPlugins = filterDisabledPluginResults(allPlugins, cfg.DisabledPluginNames)
 	if len(allPlugins) > 0 {
 		p.LocalPlugins = allPlugins

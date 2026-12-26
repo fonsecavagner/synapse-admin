@@ -458,7 +458,7 @@ def ensure_monitoring_schema(conn: Any) -> None:
             client_id INTEGER NOT NULL,
             name TEXT NOT NULL,
             page_order INTEGER NOT NULL DEFAULT 0,
-            dashboard_type TEXT NOT NULL DEFAULT 'grid' CHECK(dashboard_type IN ('grid','nagvis')),
+            dashboard_type TEXT NOT NULL DEFAULT 'grid' CHECK(dashboard_type IN ('grid','map')),
             layout_json TEXT NOT NULL DEFAULT '[]',
             rotation_enabled INTEGER NOT NULL DEFAULT 1 CHECK(rotation_enabled IN (0,1)),
             rotation_seconds INTEGER NOT NULL DEFAULT 30,
@@ -1039,6 +1039,7 @@ _TELEMETRY_BIGINT_COLUMNS: tuple[tuple[str, str], ...] = tuple(
 
 def _ensure_telemetry_columns(tconn: Any) -> None:
     """Idempotente: adiciona colunas ausentes e corrige contadores INTEGER→BIGINT."""
+    _ensure_dashboard_type_values(tconn)
     for table, column, ddl in _TELEMETRY_REQUIRED_COLUMNS:
         tconn.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {column} {ddl}")
     wanted = set(_TELEMETRY_BIGINT_COLUMNS)
@@ -1051,6 +1052,26 @@ def _ensure_telemetry_columns(tconn: Any) -> None:
         table, column = str(row[0]), str(row[1])
         if (table, column) in wanted:
             tconn.execute(f"ALTER TABLE {table} ALTER COLUMN {column} TYPE BIGINT")
+
+
+def _ensure_dashboard_type_values(tconn: Any) -> None:
+    """Migra o tipo de dashboard legado de mapa para o valor atual ('map') e
+    garante a restrição CHECK com os valores grid/map."""
+    try:
+        rows = tconn.execute(
+            "SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint "
+            "WHERE conrelid = to_regclass(current_schema() || '.monitoring_dashboards') AND contype = 'c'"
+        ).fetchall()
+    except Exception:
+        return
+    for row in rows:
+        name, ddl = str(row[0]), str(row[1])
+        if "dashboard_type" in ddl and "'map'" not in ddl:
+            quoted = '"' + name.replace('"', '""') + '"'
+            tconn.execute(f"ALTER TABLE monitoring_dashboards DROP CONSTRAINT {quoted}")
+            tconn.execute("UPDATE monitoring_dashboards SET dashboard_type='map' WHERE dashboard_type NOT IN ('grid','map')")
+            tconn.execute("ALTER TABLE monitoring_dashboards ADD CONSTRAINT monitoring_dashboards_type_chk "
+                          "CHECK (dashboard_type IN ('grid','map'))")
 
 
 def telemetry_retention_days(value: int | str | None, *, default: int) -> int:
@@ -3739,6 +3760,102 @@ def _validate_rest_api_plugin_results(payload: dict[str, Any], monitoring_rules:
     payload["local_plugins"] = sanitized
 
 
+def _native_checks_policy(machine_id: int, telemetry_conn: Any | None) -> dict[str, list[dict[str, Any]]]:
+    """Checks nativos configuráveis (backup, certificados, ping, listas de serviços)."""
+    from monitoring_operations import native_checks_for_policy
+    if telemetry_conn is None:
+        return native_checks_for_policy([])
+    try:
+        rows = telemetry_conn.execute(
+            "SELECT kind,spec_json,enabled FROM monitoring_native_checks WHERE machine_id=%s AND enabled=1 ORDER BY kind,id",
+            (int(machine_id),),
+        ).fetchall()
+        checks = []
+        for row in rows:
+            try:
+                spec = json.loads(row["spec_json"] or "{}")
+            except (TypeError, ValueError):
+                continue
+            checks.append({"kind": row["kind"], "spec": spec, "enabled": True})
+        return native_checks_for_policy(checks)
+    except Exception:
+        return native_checks_for_policy([])
+
+
+def _record_ingest_problems(
+    telemetry_conn: Any, main_conn: Any, machine_id: int, client_id: int,
+    alerts: list[dict[str, Any]], payload: dict[str, Any], now_iso: str,
+) -> None:
+    """Mantém monitoring_problems atualizado a cada telemetria (dependências e tela)."""
+    try:
+        from monitoring_operations import (apply_threshold_rules, item_problem_key, list_threshold_rules,
+                                           map_alert_code, problem_value, upsert_problems)
+        problems: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for alert in alerts or []:
+            level = str(alert.get("level") or "").upper()
+            if level not in ("WARN", "CRIT", "UNKNOWN"):
+                continue
+            mapped = map_alert_code(alert.get("code"))
+            if not mapped:
+                continue
+            key = item_problem_key(machine_id, mapped[0])
+            if key in seen:
+                continue
+            seen.add(key)
+            problems.append({
+                "problem_key": key, "machine_id": int(machine_id), "client_id": int(client_id),
+                "snmp_target_name": "", "item_key": mapped[0], "label": mapped[1], "severity": level,
+                "code": str(alert.get("code") or "")[:200], "detail": str(alert.get("detail") or alert.get("message") or "")[:300],
+                "suggestion": str(alert.get("suggestion") or "")[:400],
+                "value": problem_value(alert.get("code"), alert.get("detail") or alert.get("message")),
+                "first_seen": now_iso, "last_seen": now_iso,
+            })
+        for plugin in (payload.get("local_plugins") or [])[:64]:
+            if not isinstance(plugin, dict):
+                continue
+            pstatus = str(plugin.get("status") or "").upper()
+            name = str(plugin.get("name") or "").strip()[:120]
+            key = item_problem_key(machine_id, f"plugin|{name}")
+            if pstatus in ("WARN", "CRIT") and name and key not in seen:
+                seen.add(key)
+                problems.append({
+                    "problem_key": key, "machine_id": int(machine_id), "client_id": int(client_id),
+                    "snmp_target_name": "", "item_key": f"plugin|{name}", "label": name, "severity": pstatus,
+                    "code": f"plugin_{pstatus.lower()}:{name}"[:200], "detail": str(plugin.get("summary") or "")[:300],
+                    "suggestion": "", "value": None, "first_seen": now_iso, "last_seen": now_iso,
+                })
+        rules = list_threshold_rules(telemetry_conn)
+        problems = apply_threshold_rules(problems, rules)
+        upsert_problems(telemetry_conn, problems, now_iso)
+    except Exception:
+        logging.getLogger("synapse_telemetry").warning(json.dumps({"event": "record_ingest_problems_failed"}))
+
+
+def _record_snmp_problems(telemetry_conn: Any, machine_id: int, client_id: int, results: list[dict[str, Any]], now_iso: str) -> None:
+    try:
+        from monitoring_operations import snmp_problem_key, upsert_or_resolve
+        for result in results or []:
+            tname = str(result.get("name") or "").strip()
+            if not tname:
+                continue
+            status = str(result.get("status") or "OK").upper()
+            key = snmp_problem_key(machine_id, tname)
+            entry = None
+            if status in ("WARN", "CRIT"):
+                entry = {
+                    "problem_key": key, "machine_id": int(machine_id), "client_id": int(client_id),
+                    "snmp_target_name": tname, "item_key": "snmp|status", "label": f"SNMP · {tname}",
+                    "severity": status, "code": "snmp_status",
+                    "detail": str(result.get("error_message") or f"Alvo SNMP em {status}")[:300],
+                    "suggestion": "Verificar UDP/161, community/credenciais v3 e o coletor.", "value": None,
+                    "first_seen": now_iso, "last_seen": now_iso,
+                }
+            upsert_or_resolve(telemetry_conn, key, entry, now_iso)
+    except Exception:
+        pass
+
+
 def _build_agent_policy_reply(
     main_conn: Any,
     fernet: Fernet,
@@ -3749,6 +3866,7 @@ def _build_agent_policy_reply(
     session_key: bytes,
     overall_status: str,
     server_time: str,
+    telemetry_conn: Any | None = None,
 ) -> dict[str, str]:
     """Return an authenticated current policy for both fresh and duplicate samples."""
     machine_id = int(reg["machine_id"])
@@ -3807,6 +3925,7 @@ def _build_agent_policy_reply(
             "remote_plugins": remote_plugins,
             "disabled_plugin_names": machine_rules.get("disabled_plugin_names", []),
             "rest_api_checks": rest_api_checks,
+            "native_checks": _native_checks_policy(machine_id, telemetry_conn),
             "snmp_test_request": snmp_test_request,
             "agent_update": None,
             "sca": _build_sca_reply(main_conn, fernet, reg),
@@ -4053,7 +4172,8 @@ def ingest_encrypted_telemetry(
             (seq, received_at, received_at, int(reg["id"])),
         )
         reply = _build_agent_policy_reply(
-            main_conn, fernet, reg, agent_uuid, key_generation, seq, session_key, "SNMP_TEST_ONLY", received_at
+            main_conn, fernet, reg, agent_uuid, key_generation, seq, session_key, "SNMP_TEST_ONLY", received_at,
+            telemetry_conn,
         )
         return {
             "status": "ok", "snmp_test_only": True, "snmp_test_id": test_id,
@@ -4086,7 +4206,7 @@ def ingest_encrypted_telemetry(
             (seq, seq, received_at, received_at, int(reg["id"])),
         )
         reply = _build_agent_policy_reply(main_conn, fernet, reg, agent_uuid, key_generation, seq, session_key,
-                                          str(receipt["overall_status"]), received_at)
+                                          str(receipt["overall_status"]), received_at, telemetry_conn)
         duplicate_status = str(receipt["overall_status"])
         return {
             "status": "ok", "duplicate": True,
@@ -4144,6 +4264,8 @@ def ingest_encrypted_telemetry(
         payload, thresholds, monitored_services, monitored_processes, monitoring_rules=monitoring_rules
     )
     service_states = derive_monitored_service_states(payload, monitored_services, monitoring_rules, alerts)
+    _record_ingest_problems(telemetry_conn, main_conn, int(reg["machine_id"]), int(reg["client_id"]), alerts, payload, received_at)
+    _record_snmp_problems(telemetry_conn, int(reg["machine_id"]), int(reg["client_id"]), payload.get("snmp_results") or [], received_at)
     smart_messages: dict[str, str] = {}
     if isinstance(payload.get("block_devices"), list):
         payload["block_devices"] = sanitize_block_devices(payload.get("block_devices"))
@@ -4753,6 +4875,7 @@ def ingest_encrypted_telemetry(
             "disabled_plugin_names": monitoring_rules.get("disabled_plugin_names", []),
             "agent_update": agent_update,
             "sca": _build_sca_reply(main_conn, fernet, reg, payload.get("sca")),
+            "native_checks": _native_checks_policy(int(reg["machine_id"]), telemetry_conn),
         },
     }
     reply_nonce = os.urandom(12)
@@ -4910,7 +5033,7 @@ def effective_machine_status(
 
 
 # ---------------------------------------------------------------------------
-# Configurable dashboards (Grafana-style grid & NagVis-style background maps)
+# Configurable dashboards (estilo Grade grid & Mapa-style background maps)
 # ---------------------------------------------------------------------------
 
 WIDGET_TYPES = {
@@ -5646,7 +5769,7 @@ def discover_client_monitoring_items(
     return filtered_items
 
 
-def normalize_nagvis_markers(raw_markers: list[dict[str, Any]] | str | None) -> list[dict[str, Any]]:
+def normalize_map_markers(raw_markers: list[dict[str, Any]] | str | None) -> list[dict[str, Any]]:
     items = raw_markers
     if isinstance(items, str):
         try:
@@ -5740,7 +5863,7 @@ def create_client_dashboard(
     clean_name = str(name or "").strip()[:100]
     if not clean_name:
         raise ValueError("Informe um nome para a página de dashboard.")
-    dtype = "nagvis" if dashboard_type == "nagvis" else "grid"
+    dtype = "map" if dashboard_type == "map" else "grid"
     rot_sec = max(5, min(3600, int(rotation_seconds or 30)))
     next_order = conn.execute(
         "SELECT COALESCE(MAX(page_order), -1) + 1 FROM monitoring_dashboards WHERE client_id=%s",
@@ -5765,7 +5888,7 @@ def create_client_dashboard(
             rot_sec,
             background_image_b64,
             background_image_mime,
-            json.dumps(normalize_nagvis_markers(markers or []), separators=(",", ":")),
+            json.dumps(normalize_map_markers(markers or []), separators=(",", ":")),
             str(created_by)[:100],
             stamp,
             stamp,
@@ -5799,7 +5922,7 @@ def update_client_dashboard(
     new_rot_en = int(bool(rotation_enabled)) if rotation_enabled is not None else int(row["rotation_enabled"])
     new_rot_sec = max(5, min(3600, int(rotation_seconds))) if rotation_seconds is not None else int(row["rotation_seconds"])
     new_layout = json.dumps(normalize_dashboard_layout(layout), separators=(",", ":")) if layout is not None else row["layout_json"]
-    new_markers = json.dumps(normalize_nagvis_markers(markers), separators=(",", ":")) if markers is not None else row["markers_json"]
+    new_markers = json.dumps(normalize_map_markers(markers), separators=(",", ":")) if markers is not None else row["markers_json"]
     new_mime = background_image_mime if background_image_mime is not None else row["background_image_mime"]
     new_b64 = background_image_b64 if background_image_b64 is not None else row["background_image_b64"]
     valid_aspect_ratios = {"16:9", "16:10", "21:9", "Full"}

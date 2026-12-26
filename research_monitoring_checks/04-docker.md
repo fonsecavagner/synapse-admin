@@ -4,7 +4,7 @@ Priorize disponibilidade do daemon, estado/health/restarts e recursos dos contai
 
 | Prioridade | Sinal | Método preferido | Risco / controle |
 |---|---|---|---|
-| P0 | Daemon acessível; info/version e contagens de containers | API: `/_ping`/`/info` e lista de containers. Zabbix separa ping e coleta info. | Timeout curto e alerta por falha persistente; diferenciar daemon fora do ar de coletor sem acesso. Poll a cada 30–60 s é um ponto inicial, com timeout de poucos segundos. [1] [4] |
+| P0 | Daemon acessível; info/version e contagens de containers | API: `/_ping`/`/info` e lista de containers. ferramenta de monitoração de mercado separa ping e coleta info. | Timeout curto e alerta por falha persistente; diferenciar daemon fora do ar de coletor sem acesso. Poll a cada 30–60 s é um ponto inicial, com timeout de poucos segundos. [1] [4] |
 | P0 | Estado, saída não zero, reinícios, OOM e health | API: listagem + inspect por container; healthcheck é estado separado do estado de execução. Eventos `die`, `restart`, `oom` e `health_status` dão detecção imediata. | Alarmar após confirmação/debounce, não em cada transição; health existe somente se imagem/container definiu `HEALTHCHECK`. Limitar amostra de saída de health: Docker guarda texto stdout/stderr, até 4096 bytes. [2] [3] [5] |
 | P1 | CPU, memória/limite, PIDs; opcional I/O e rede | API `GET /containers/{id}/stats` em uma coleta pontual; coletar apenas containers em execução. Alternativa Linux: ler cgroup CPU/memory/io/pids no host. | API retorna fluxo por padrão; usar leitura não-stream (`stream=false`, one-shot) e não abrir polling separado para cada campo. Começar em 30–60 s; cgroup evita chamadas repetidas à API, mas requer mapear ID/caminho e cgroup v1/v2. Não assumir campos idênticos entre versões: cgroup v2 omite alguns. CPU/memória e PIDs bastam no perfil-base; IO/rede sob demanda. [2] [6] |
 | P1 | Limites configurados versus uso | API inspect/HostConfig ou cgroups para comparar uso com quota/limites; monitorar também ausência de limite onde política exige. | Uso alto sem denominador (limite) engana. Docker permite container sem restrições padrão; limites e suportes dependem do kernel. [7] |
@@ -14,7 +14,7 @@ Priorize disponibilidade do daemon, estado/health/restarts e recursos dos contai
 
 ## API, cgroups e custo de coleta
 
-Prefira API para Synapse: evita dependência de caminhos internos e cobre info, inspeção, stats, inventário e eventos. Derive vários campos de um payload; o template oficial Zabbix declara coleta bulk e descoberta filtrável. [1] [4]
+Prefira API para Synapse: evita dependência de caminhos internos e cobre info, inspeção, stats, inventário e eventos. Derive vários campos de um payload; o template oficial ferramenta de monitoração de mercado declara coleta bulk e descoberta filtrável. [1] [4]
 
 Em Linux, cgroups expõem CPU, memória e I/O; a estrutura difere entre v1/v2 e driver, e usa ID longo do container. Restrinja leitura direta. Cgroups não substituem health/estado nem se aplicam universalmente a Windows. Para reduzir overhead, evite requests por campo e streams por container; use coleta pontual, filtros e agregação. [2] [6]
 
@@ -29,7 +29,6 @@ Consultadas em 2026-12-20. As páginas consultadas não exibem data de publicaç
 [1]: https://docs.docker.com/reference/api/engine/version/v1.47.yaml "Docker Engine API v1.47 OpenAPI specification"
 [2]: https://docs.docker.com/reference/api/engine/version/v1.57/operations/ContainerStats/ "Docker Engine API 1.57: Get container stats based on resource usage"
 [3]: https://docs.docker.com/engine/security/protect-access/ "Docker Docs: Protect the Docker daemon socket"
-[4]: https://www.zabbix.com/integrations/docker "Zabbix: Docker integration and official agent 2 template, version 8.0"
 [5]: https://docs.docker.com/reference/dockerfile/#healthcheck "Dockerfile reference: HEALTHCHECK"
 [6]: https://docs.docker.com/engine/containers/runmetrics/ "Docker Engine: Runtime metrics and control groups"
 [7]: https://docs.docker.com/engine/containers/resource_constraints/ "Docker Engine: Resource constraints"

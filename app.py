@@ -688,6 +688,8 @@ def apply_interface_theme(mode, palette_name):
     [data-testid="stMultiSelect"] input {{ color:var(--syn-text) !important; }}
     input::placeholder, textarea::placeholder {{ color:var(--syn-muted) !important; opacity:1; }}
     [data-baseweb="popover"], [data-baseweb="menu"], [role="listbox"], [role="option"], [data-testid="stPopover"] {{ background:var(--syn-surface) !important; color:var(--syn-text) !important; }}
+    [data-testid="stPopoverBody"], [data-testid="stPopoverBody"] :is(p,span,label,div) {{ background:var(--syn-surface) !important; color:var(--syn-text) !important; }}
+    [data-testid="stPopoverBody"] [data-testid="stWidgetLabel"] p, [data-testid="stPopoverBody"] small {{ color:var(--syn-muted) !important; }}
     [role="option"] *, [data-baseweb="menu"] * {{ color:var(--syn-text) !important; }}
     [data-testid="stCheckbox"] label, [data-testid="stRadio"] label, [data-testid="stMultiSelect"] label {{ color:var(--syn-text) !important; }}
     [data-testid="stDataFrame"], [data-testid="stTable"], [data-testid="stDataEditor"] {{ background:var(--syn-surface); color:var(--syn-text); border:1px solid var(--syn-border); border-radius:8px; color-scheme:{'dark' if mode == 'Escuro' else 'light'}; }}
@@ -3337,6 +3339,23 @@ def set_edit_lock_timeout_minutes(minutes: int) -> int:
         {"previous_minutes": previous, "new_minutes": validated},
     )
     return validated
+
+
+_TICKET_ACTIVITY_FORM_KEYS = (
+    "ticket_activity_kind_", "ticket_unified_date_", "ticket_time_mode_", "ticket_unified_start_", "ticket_unified_end_",
+    "ticket_unified_desc_", "ticket_work_mode_", "ticket_work_cause_", "ticket_work_result_", "ticket_unified_confirm_",
+    "ticket_activity_notify_client_", "ticket_activity_client_channels_", "ticket_activity_client_email_",
+)
+
+
+def reset_ticket_activity_form(tid) -> None:
+    """Clear the activity form of a ticket (type, date, time, description, categories and notice)."""
+    for prefix in _TICKET_ACTIVITY_FORM_KEYS:
+        st.session_state.pop(f"{prefix}{tid}", None)
+    st.session_state.pop(f"ticket_stopwatch_{tid}", None)
+    st.session_state.pop(f"ticket_activity_reset_{tid}", None)
+    # Nova geração de chaves: o navegador reenvia o valor antigo dos campos no rerun do fragmento.
+    st.session_state[f"ticket_activity_gen_{tid}"] = int(st.session_state.get(f"ticket_activity_gen_{tid}", 0) or 0) + 1
 
 
 def clear_active_ui_edit_state():
@@ -6686,6 +6705,8 @@ def _render_main_page_content():
                 clear_ticket_selection(st.session_state)
                 st.rerun()
         else:
+            if st.session_state.pop("ticket_edit_finished_notice", None):
+                st.success("Edição concluída, bloqueio liberado e formulário limpo.")
             st.radio("Situação", queue_categories, index=None if "ticket_queue_category" in st.session_state else queue_categories.index(DEFAULT_TICKET_QUEUE_CATEGORY), horizontal=True, key="ticket_queue_category", on_change=_on_ticket_queue_change, label_visibility="collapsed",
                      captions=[None] * len(queue_categories))
             st.caption("Aguardando atendimento reúne chamados nos estados Novo e Em triagem.")
@@ -6896,7 +6917,10 @@ def _render_main_page_content():
                                 release_ui_record_lock("ticket", tid)
                                 st.session_state.pop("active_record_edit", None)
                                 st.session_state.pop("pending_ticket_delete_id", None)
-                                st.rerun(scope="fragment")
+                                reset_ticket_activity_form(tid)
+                                clear_ticket_selection(st.session_state)
+                                st.session_state["ticket_edit_finished_notice"] = "Edição concluída, bloqueio liberado e formulário limpo."
+                                st.rerun()
                         else:
                             st.warning("Este chamado está em edição por outro usuário ou por outra edição aberta. Escreva apenas quando o bloqueio for seu; o envio e as gravações ficam desabilitados até lá.")
                         if current_write_tab == "reply":
@@ -7071,31 +7095,36 @@ def _render_main_page_content():
                                         st.session_state[f"ticket_comment_notice_{tid}"] = ("Nota registrada no chamado. Nenhum aviso foi enviado ao cliente." if clean_comment else "Anexo interno salvo no chamado.")
                                         st.rerun(scope="fragment")
                         elif current_write_tab == "activity":
+                            if st.session_state.pop(f"ticket_activity_reset_{tid}", False):
+                                reset_ticket_activity_form(tid)
+                            activity_gen = int(st.session_state.get(f"ticket_activity_gen_{tid}", 0) or 0)
                             if st.session_state.get(f"ticket_activity_notice_{tid}"):
                                 st.success(st.session_state.pop(f"ticket_activity_notice_{tid}"))
+                            if st.session_state.pop(f"ticket_activity_cancel_notice_{tid}", False):
+                                st.info("Formulário limpo. Nada foi registrado.")
                             machine_option_available = bool(ticket["machine_id"]) and not ticket["activity_id"]
-                            kind_key = f"ticket_activity_kind_{tid}"
+                            kind_key = f"ticket_activity_kind_{tid}_{activity_gen}"
                             kind_options = ["Atividade do chamado", "Atividade de máquina executada"] if machine_option_available else ["Atividade do chamado"]
                             if st.session_state.get(kind_key) not in kind_options:
                                 st.session_state[kind_key] = kind_options[0]
                             top_cols = st.columns([1.3, 1, 1.1])
                             activity_mode = top_cols[0].selectbox("Tipo", kind_options, key=kind_key,
                                                                   help="A atividade de máquina entra no histórico da máquina associada ao chamado.")
-                            activity_day = top_cols[1].date_input("Data da atividade", value=date.today(), key=f"ticket_unified_date_{tid}")
-                            time_mode = top_cols[2].selectbox("Tempo", ["Não informado", "Início e fim", "Cronômetro"], key=f"ticket_time_mode_{tid}",
+                            activity_day = top_cols[1].date_input("Data da atividade", value=date.today(), key=f"ticket_unified_date_{tid}_{activity_gen}")
+                            time_mode = top_cols[2].selectbox("Tempo", ["Não informado", "Início e fim", "Cronômetro"], key=f"ticket_time_mode_{tid}_{activity_gen}",
                                                               help="Sem tempo, a atividade não soma minutos no relatório de tempo de atendimento.")
                             work_start = work_end = None
                             if time_mode == "Início e fim":
                                 time_cols = st.columns(2)
-                                work_start = time_cols[0].time_input("Hora de início", value=None, key=f"ticket_unified_start_{tid}")
-                                work_end = time_cols[1].time_input("Hora de fim", value=None, key=f"ticket_unified_end_{tid}")
+                                work_start = time_cols[0].time_input("Hora de início", value=None, key=f"ticket_unified_start_{tid}_{activity_gen}")
+                                work_end = time_cols[1].time_input("Hora de fim", value=None, key=f"ticket_unified_end_{tid}_{activity_gen}")
                             elif time_mode == "Cronômetro":
                                 _ticket_stopwatch_fragment(tid)
-                            activity_description = st.text_area("Descrição da atividade", max_chars=MAX_ACTIVITY_DESCRIPTION, height=100, key=f"ticket_unified_desc_{tid}")
+                            activity_description = st.text_area("Descrição da atividade", max_chars=MAX_ACTIVITY_DESCRIPTION, height=100, key=f"ticket_unified_desc_{tid}_{activity_gen}")
                             category_cols = st.columns(3)
-                            activity_service_mode = category_cols[0].selectbox("Forma de atendimento", ["Não informado", *SERVICE_MODES], key=f"ticket_work_mode_{tid}")
-                            activity_cause = category_cols[1].selectbox("Causa", ["Não informada", *WORK_CAUSES], key=f"ticket_work_cause_{tid}")
-                            result_widget_key = f"ticket_work_result_{tid}"
+                            activity_service_mode = category_cols[0].selectbox("Forma de atendimento", ["Não informado", *SERVICE_MODES], key=f"ticket_work_mode_{tid}_{activity_gen}")
+                            activity_cause = category_cols[1].selectbox("Causa", ["Não informada", *WORK_CAUSES], key=f"ticket_work_cause_{tid}_{activity_gen}")
+                            result_widget_key = f"ticket_work_result_{tid}_{activity_gen}"
                             result_options = ["Não informado", *WORK_RESULTS]
                             if st.session_state.get(result_widget_key) not in result_options:
                                 st.session_state[result_widget_key] = "Não informado"
@@ -7106,8 +7135,8 @@ def _render_main_page_content():
                             confirm_executed = True
                             if activity_mode == "Atividade de máquina executada":
                                 st.warning("A atividade será registrada no histórico da máquina associada ao chamado.")
-                                confirm_executed = st.checkbox("Confirmo que a atividade foi realmente executada", key=f"ticket_unified_confirm_{tid}")
-                            notify_client = st.checkbox("Notificar o cliente sobre esta atividade", key=f"ticket_activity_notify_client_{tid}",
+                                confirm_executed = st.checkbox("Confirmo que a atividade foi realmente executada", key=f"ticket_unified_confirm_{tid}_{activity_gen}")
+                            notify_client = st.checkbox("Notificar o cliente sobre esta atividade", key=f"ticket_activity_notify_client_{tid}_{activity_gen}",
                                                         help="Desmarcada por padrão. Sem esta marcação, nada é enviado ao cliente.")
                             client_channels_selected: list[str] = []
                             client_email_options: dict[str, str] = {}
@@ -7135,17 +7164,21 @@ def _render_main_page_content():
                                         client_email_options[f"{address} · contato {contact_index}"] = address
                                 client_email_options["Não enviar e-mail"] = ""
                                 notify_cols = st.columns([1, 1.2], vertical_alignment="bottom")
-                                client_channels_selected = notify_cols[0].multiselect("Canais deste aviso", ["E-mail", "Telegram"], default=client_channels_selected_default, key=f"ticket_activity_client_channels_{tid}", placeholder="Selecione os canais")
-                                client_email_label = notify_cols[1].selectbox("E-mail de resposta ao cliente", list(client_email_options), index=0, key=f"ticket_activity_client_email_{tid}",
+                                client_channels_selected = notify_cols[0].multiselect("Canais deste aviso", ["E-mail", "Telegram"], default=client_channels_selected_default, key=f"ticket_activity_client_channels_{tid}_{activity_gen}", placeholder="Selecione os canais")
+                                client_email_label = notify_cols[1].selectbox("E-mail de resposta ao cliente", list(client_email_options), index=0, key=f"ticket_activity_client_email_{tid}_{activity_gen}",
                                                                               help="Por padrão, o e-mail usado para abrir o chamado (solicitante).")
                                 if ticket["ticket_telegram_chat_id"]:
                                     st.caption("Chat Telegram do cliente configurado.")
                                 elif "Telegram" in client_channels_selected:
                                     st.warning("O cliente não tem ID de chat Telegram cadastrado.")
-                            submit_cols = st.columns([2.3, 3], vertical_alignment="center")
+                            submit_cols = st.columns([2.3, 1.3, 3], vertical_alignment="center")
                             submit_activity = submit_cols[0].button("Registrar atividade", type="primary", key=f"ticket_activity_submit_{tid}", width="stretch",
                                                                     disabled=not ticket_lock_owned or ticket["is_archived"] or not activity_entry_allowed)
-                            submit_cols[1].caption("A atividade não altera o status do chamado.")
+                            if submit_cols[1].button("Cancelar", key=f"ticket_activity_cancel_{tid}", width="stretch"):
+                                st.session_state[f"ticket_activity_reset_{tid}"] = True
+                                st.session_state[f"ticket_activity_cancel_notice_{tid}"] = True
+                                st.rerun(scope="fragment")
+                            submit_cols[2].caption("A atividade não altera o status do chamado.")
                             if submit_activity:
                                 if not (can_manage_tickets() or can_log_ticket_activity()):
                                     st.error("Sua permissão para atualizar chamados foi revogada.")
@@ -7220,6 +7253,7 @@ def _render_main_page_content():
                                     st.session_state.pop(f"ticket_stopwatch_{tid}", None)
                                 touch_ui_record_lock("ticket", tid)
                                 st.session_state[f"ticket_activity_notice_{tid}"] = notice
+                                st.session_state[f"ticket_activity_reset_{tid}"] = True
                                 st.rerun(scope="fragment")
                 ticket_files_by_id = {attached_file["id"]: attached_file for attached_file in ticket_file_rows}
                 image_preview_key = f"ticket_attachment_preview_{tid}"

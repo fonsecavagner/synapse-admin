@@ -108,6 +108,7 @@ type ServerPolicy struct {
 		RemotePlugins       []config.RemotePluginSpec `json:"remote_plugins"`
 		DisabledPluginNames []string                  `json:"disabled_plugin_names"`
 		RESTAPIChecks       []config.RESTAPICheckSpec `json:"rest_api_checks"`
+		NativeChecks        config.NativeChecks       `json:"native_checks"`
 		SNMPTestRequest     *SNMPTestRequest          `json:"snmp_test_request"`
 		AgentUpdate         *AgentUpdate              `json:"agent_update"`
 		SCA                 *config.SCAPolicy         `json:"sca"`

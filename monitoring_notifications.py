@@ -893,8 +893,8 @@ def flush_pending_monitoring_notifications(
                 alerts, summary = [], {}
             events.append({**dict(row), "alerts": alerts, "summary": summary})
         # Check the latest persisted state immediately before delivery. A recovery
-        # or any other transition invalidates the old pending state, like delayed
-        # notifications in Checkmk; transport retries never create a new alert.
+        # or any other transition invalidates the old pending state, like a delayed
+        # notification; transport retries never create a new alert.
         current_state = None
         first_event = events[0] if events else None
         if first_event:
@@ -1186,8 +1186,8 @@ def dispatch_monitoring_alerts(
                 now=datetime.now(timezone.utc),
             )
             if cancelled_pending and str(new_status).upper() == "OK":
-                # Checkmk-style delay: do not send a standalone recovery for an
-                # incident whose only notifications were still pending.
+                # Atraso de recuperação: não enviar recuperação isolada para um
+                # incidente cujas notificações ainda estavam pendentes.
                 previously_delivered = False
                 try:
                     _ensure_dispatch_table(telemetry_conn)
@@ -1233,6 +1233,30 @@ def dispatch_monitoring_alerts(
         if transition_is_flapping:
             result["skipped"] = True
             result["suppressed_flapping"] = True
+            return result
+        # Operações (nova aba "Problemas ativos"): reconhecimento, manutenção
+        # programada e dependências pai/filho suprimem o alerta, nunca a coleta.
+        try:
+            from monitoring_operations import notification_suppression_reason, record_suppressed
+            _reason = notification_suppression_reason(
+                main_conn, telemetry_conn, machine_id=int(machine_id), client_id=int(client_id),
+                target_kind=str(target_kind), target_name=str(target_name), service_name=str(service_name or ""),
+                target_item_key=str(target_item_key or ""), snmp_target_name=str(snmp_target_name or ""),
+                new_status=str(new_status),
+            )
+        except Exception:
+            _reason = ""
+        if _reason:
+            result["skipped"] = True
+            if _reason == "ack":
+                result["suppressed_ack"] = True
+            elif _reason == "maintenance":
+                result["suppressed_maintenance_schedule"] = True
+            else:
+                result["suppressed_dependency"] = _reason.split(":", 1)[-1]
+            if telemetry_conn is not None:
+                record_suppressed(telemetry_conn, machine_id=int(machine_id), client_id=int(client_id),
+                                  reason=_reason, detail=str(target_name)[:200])
             return result
         mode = str(policy.get("delivery_mode") or "immediate")
         if not _should_notify_transition(cfg, previous_status, new_status):
