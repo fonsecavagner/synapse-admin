@@ -54,7 +54,6 @@ from monitoring_ops_ui import (
     render_native_checks_catalog_expander,
     render_parameters_expander,
     render_problems_tab,
-    render_service_discovery_expander,
     render_sla_report,
     render_threshold_rules_expander,
 )
@@ -5441,6 +5440,8 @@ def render_monitoring_page(
         if MON_ADMIN_TAB_AGENTS in admin_tabs and _tab_is_open(admin_tabs[MON_ADMIN_TAB_AGENTS]):
             api_base_hint = (public_app_url.rstrip("/") if public_app_url else "https://SEU_SERVIDOR_SYNAPSE:8766")
             agent_release = load_agent_release()
+            with db_ctx() as conn:
+                monitored_inventory = list_monitored_machines(conn, allowed_client_ids=allowed_client_ids)
             # Subabas da Administração: evita renderizar tudo de uma vez e agrupa menus por assunto.
             mon_adm_groups = dict(zip(
                 MON_ADMIN_GROUPS,
@@ -6747,7 +6748,7 @@ def render_monitoring_page(
                                         "das notificações e da abertura de chamados no próximo ciclo. Vale para itens SCA, CVE, SMART, serviços, "
                                         "processos, plugins locais, API REST e qualquer outro item reportado. Reabilitar volta a contar no próximo ciclo."
                                     )
-                                    new_disabled_items = _render_all_host_items_editor(
+                                    new_disabled_items = render_all_host_items_editor(
                                         st, conn, mid, rules_curr.get("disabled_items") or []
                                     )
                                     st.markdown("**Regras por item monitorado (habilitar/desabilitar e limiares WARN/CRIT)**")

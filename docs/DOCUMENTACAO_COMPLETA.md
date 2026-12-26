@@ -522,7 +522,7 @@ Esta versão implanta o roadmap de melhorias em checks, plugins e interface da M
 
 **Regras de limiar.** Ajuste de severidade por cliente, host ou rótulo, com precedência cliente < host < rótulo < item.
 
-**Descoberta de serviços (agora dentro de Descoberta de itens).** Itens classificados em monitorados, não decididos (novos, recém-instalados, desligados), desaparecidos e desabilitados; aprovação inclui o item na política.
+**Descoberta de itens.** Itens classificados em monitorados, não decididos (novos, recém-instalados, desligados), desaparecidos e desabilitados; aprovação inclui o item na política.
 
 **Checks nativos (agente 1.6.7).** Backup (idade do último arquivo), Certificados (dias para expirar, SNI), Ping multi-alvo (perda/latência) e Listas de serviços obrigatórios por SO, até 16 por máquina, entregues na política cifrada `server_native_sealed_b64` e sem scripts externos.
 
