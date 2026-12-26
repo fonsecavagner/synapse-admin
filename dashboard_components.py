@@ -591,7 +591,14 @@ export default function(component) {
       return;
     }
     const box = document.createElement("div");
-    box.style.cssText = "display:flex;flex-wrap:wrap;gap:calc(6px * var(--syn-widget-scale, 1));align-content:flex-start;";
+    const gridLayout = Boolean(payload.grid);
+    const colMin = Math.max(120, Math.min(480, Number(payload.column_min_px) || 210));
+    // Grid adaptativo: o navegador calcula quantas colunas cabem na largura do
+    // cartão e os hosts se distribuem em linhas e colunas; redimensionar o
+    // cartão reorganiza automaticamente.
+    box.style.cssText = gridLayout
+      ? `display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,${colMin}px),1fr));grid-auto-rows:minmax(calc(30px * var(--syn-widget-scale, 1)),auto);gap:calc(6px * var(--syn-widget-scale, 1));width:100%;height:100%;min-height:0;align-content:start;overflow:auto;box-sizing:border-box;`
+      : "display:flex;flex-wrap:wrap;gap:calc(6px * var(--syn-widget-scale, 1));align-content:flex-start;";
     for (const it of items) {
       const color = it.color || "#94A3B8";
       const pill = document.createElement("span");
@@ -605,7 +612,13 @@ export default function(component) {
       dot.className = "syn-dot";
       dot.style.background = color;
       pill.appendChild(dot);
-      pill.appendChild(document.createTextNode(it.label || ""));
+      const lbl = document.createElement("span");
+      lbl.textContent = it.label || "";
+      if (gridLayout) {
+        pill.style.cssText += "display:flex;justify-content:flex-start;margin:0;height:100%;min-width:0;white-space:nowrap;";
+        lbl.style.cssText = "overflow:hidden;text-overflow:ellipsis;min-width:0;";
+      }
+      pill.appendChild(lbl);
       box.appendChild(pill);
     }
     container.appendChild(box);

@@ -435,6 +435,7 @@ Regras de funcionamento:
 No **Adicionar painel pronto** dos dashboards personalizados (Monitoração → Dashboards → Modo de edição) há dois modelos novos, que mostram **todos os hosts do cliente num só painel**, somando máquinas com agente e alvos SNMP:
 
 - **Semáforo — Status de todos os hosts do cliente**: um balão colorido por host, com o estado entre parênteses. Ao passar o mouse aparece a origem (agente ou SNMP) e o detalhe (CPU/RAM da máquina ou interfaces UP/DOWN do alvo SNMP).
+- **Semáforo** distribui os hosts em linhas e colunas conforme o tamanho do cartão: um cartão largo mostra várias colunas, um estreito empilha em uma coluna, e redimensionar o cartão reorganiza os balões. Nomes longos são cortados com "…" (o texto completo aparece ao passar o mouse).
 - **Tabela — Status de todos os hosts do cliente**: colunas Host, Coleta, Status e Detalhe, com os críticos primeiro e depois atenção, sem dado e OK.
 
 Em ambos, o campo **Hosts exibidos** permite escolher quais hosts entram no painel, um a um (ex.: só "Agente · Desk01" ou só "SNMP · HP-2774"), misturando agente e SNMP. Deixar vazio mostra todos os hosts do cliente; um host cadastrado depois também aparece. O tipo de visualização agora fica fora do formulário, porque dentro dele a tela não se redesenha até o envio e a escolha de hosts não apareceria.

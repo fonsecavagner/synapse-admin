@@ -79,3 +79,12 @@ def test_overview_kpis_not_rendered_in_fullscreen():
     src = _read("client_dashboard_ui.py")
     kpi_block = src.split("# Indicadores de estado", 1)[1].split("kpi_cols[4].metric", 1)[0]
     assert "if not fullscreen_mode:" in kpi_block
+
+
+def test_lights_widget_uses_adaptive_grid():
+    machines, snmp = _sample_hosts()
+    lights = monitoring_ui._build_widget_render_data({"type": "hosts_status_lights", "host_filter": []}, machines, snmp, None)
+    assert lights.get("grid") is True
+    assert 120 <= lights.get("column_min_px", 0) <= 480
+    js = _read("dashboard_components.py")
+    assert "repeat(auto-fit,minmax(min(100%,${colMin}px),1fr))" in js

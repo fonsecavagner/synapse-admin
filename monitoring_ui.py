@@ -2462,6 +2462,8 @@ def _build_widget_render_data(
         if wtype == "hosts_status_lights":
             return {
                 "kind": "lights",
+                "grid": True,
+                "column_min_px": 230,
                 "items": [
                     {"label": f"{r['label']} · {r['status']}", "color": STATUS_META.get(r["status"], ("", "#94A3B8", ""))[1], "tooltip": f"{r['kind']} · {r['detail']}"}
                     for r in host_rows[:250]
