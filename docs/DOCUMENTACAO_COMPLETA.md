@@ -440,6 +440,8 @@ No **Adicionar painel pronto** dos dashboards personalizados (Monitoração → 
 
 Em ambos, o campo **Hosts exibidos** permite escolher quais hosts entram no painel, um a um (ex.: só "Agente · Desk01" ou só "SNMP · HP-2774"), misturando agente e SNMP. Deixar vazio mostra todos os hosts do cliente; um host cadastrado depois também aparece. O tipo de visualização agora fica fora do formulário, porque dentro dele a tela não se redesenha até o envio e a escolha de hosts não apareceria.
 
+O **PDF do SLA** (Relatórios → SLA → Gerar PDF do SLA) foi refeito: tabela em paisagem A4, com margens de 12 mm, colunas proporcionais à área útil e textos que quebram linha dentro da célula (antes a coluna "Pior item" ultrapassava a margem direita). Cabeçalhos e números centralizados, linhas zebradas e disponibilidade abaixo da meta em vermelho. A nota de rodapé alinhada à tabela.
+
 Na **Visão Geral de Clientes em tela cheia**, os cinco indicadores do topo (OK, Atenção, Crítico/offline, Itens críticos e Notificações) não são mais desenhados: eles ficavam sobre a grade de cartões. Fora da tela cheia continuam iguais.
 
 ## Versão 1.6.38 · Edição do layout: segunda correção

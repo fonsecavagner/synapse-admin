@@ -1399,40 +1399,94 @@ def _out_of_target_seconds(host: dict[str, Any] | None) -> float:
 def build_sla_pdf(rows: list[dict[str, Any]], *, title: str, period: str, target: float,
                   company: str = "", logo_bytes: bytes | None = None) -> bytes:
     from reportlab.lib import colors
+    from reportlab.lib.enums import TA_CENTER, TA_LEFT
     from reportlab.lib.pagesizes import A4, landscape
-    from reportlab.lib.styles import getSampleStyleSheet
-    from reportlab.platypus import Image, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+    from reportlab.lib.styles import ParagraphStyle
+    from reportlab.lib.units import mm
+    from reportlab.platypus import Image, KeepTogether, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
     buf = io.BytesIO()
-    doc = SimpleDocTemplate(buf, pagesize=landscape(A4), title=title)
-    styles = getSampleStyleSheet()
+    page = landscape(A4)
+    margin = 12 * mm
+    doc = SimpleDocTemplate(
+        buf, pagesize=page, title=title, leftMargin=margin, rightMargin=margin,
+        topMargin=10 * mm, bottomMargin=10 * mm,
+    )
+    usable = page[0] - 2 * margin
+    base = ParagraphStyle("sla_base", fontName="Helvetica", fontSize=8.5, leading=10.5, alignment=TA_LEFT, wordWrap="CJK")
+    cell = ParagraphStyle("sla_cell", parent=base)
+    head = ParagraphStyle("sla_head", parent=base, textColor=colors.white, fontName="Helvetica-Bold")
+    num = ParagraphStyle("sla_num", parent=base, alignment=TA_CENTER)
+    num_head = ParagraphStyle("sla_num_head", parent=head, alignment=TA_CENTER)
+    title_style = ParagraphStyle("sla_title", parent=base, fontName="Helvetica-Bold", fontSize=16, leading=19, alignment=TA_CENTER, spaceBefore=4, spaceAfter=2)
+    sub = ParagraphStyle("sla_sub", parent=base, fontSize=9.5, leading=12, alignment=TA_CENTER, textColor=colors.HexColor("#374151"))
+    note = ParagraphStyle("sla_note", parent=base, fontSize=8, leading=10, textColor=colors.HexColor("#4B5563"), spaceBefore=6)
+
     story: list[Any] = []
     if logo_bytes:
         try:
-            story.append(Image(io.BytesIO(logo_bytes), width=110, height=40))
+            from reportlab.lib.utils import ImageReader
+            img = ImageReader(io.BytesIO(logo_bytes))
+            iw, ih = img.getSize()
+            h = 16 * mm
+            w = min(45 * mm, h * iw / max(1, ih))
+            story.append(Image(io.BytesIO(logo_bytes), width=w, height=h, hAlign="CENTER"))
         except Exception:
             pass
-    story.append(Paragraph(html.escape(title), styles["Title"]))
-    story.append(Paragraph(f"Período: {html.escape(period)} · Meta de disponibilidade: {target:.2f}%"
-                           + (f" · {html.escape(company)}" if company else ""), styles["Normal"]))
-    story.append(Spacer(1, 10))
-    data = [["Cliente", "Host", "Disponibilidade", "Fora da meta (WARN+CRIT)", "Manutenção excluída", "Itens abaixo da meta", "Pior item"]]
-    style = [("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1F2937")), ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
-             ("GRID", (0, 0), (-1, -1), 0.3, colors.grey), ("FONTSIZE", (0, 0), (-1, -1), 8)]
+    story.append(Paragraph(html.escape(title), title_style))
+    subtitle = f"Período: {html.escape(period)} · Meta de disponibilidade: {target:.2f}%"
+    if company:
+        subtitle += f" · {html.escape(company)}"
+    story.append(Paragraph(subtitle, sub))
+    story.append(Spacer(1, 6 * mm))
+
+    # Larguras proporcionais à área útil (paisagem A4 sem margens), todas em pt.
+    weights = [2.0, 1.6, 1.2, 1.4, 1.2, 0.9, 3.0]
+    widths = [usable * w / sum(weights) for w in weights]
+    headers = ["Cliente", "Host", "Disponibilidade", "Fora da meta (WARN+CRIT)", "Manutenção excluída", "Itens abaixo da meta", "Pior item"]
+    numeric_cols = {2, 3, 4, 5}
+    data: list[list[Any]] = [[Paragraph(h, num_head if i in numeric_cols else head) for i, h in enumerate(headers)]]
+    below_rows: list[int] = []
     for idx, row in enumerate(rows, start=1):
         host = row.get("host_availability") or {}
-        below = [i for i in row.get("items") or [] if float(i.get("availability") or 0) < target]
-        worst = min(row.get("items") or [{"service_name": "—", "availability": 0}], key=lambda i: float(i.get("availability") or 0)) if row.get("items") else None
+        items = row.get("items") or []
+        below = [i for i in items if float(i.get("availability") or 0) < target]
+        worst = min(items, key=lambda i: float(i.get("availability") or 0)) if items else None
         avail = float(host.get("availability") or 0)
-        data.append([row["client"], row["host"], f"{avail:.2f}%" if host else "sem dados", _humanize(_out_of_target_seconds(host)),
-                     _humanize(host.get("maintenance_seconds") or 0), str(len(below)), f"{worst['service_name']} ({float(worst['availability']):.2f}%)" if worst else "—"])
+        values = [
+            str(row.get("client") or "—"),
+            str(row.get("host") or "—"),
+            f"{avail:.2f}%" if host else "sem dados",
+            _humanize(_out_of_target_seconds(host)) if host else "—",
+            _humanize(host.get("maintenance_seconds") or 0) if host else "—",
+            str(len(below)),
+            f"{worst['service_name']} ({float(worst['availability']):.2f}%)" if worst else "—",
+        ]
+        data.append([Paragraph(html.escape(v), num if i in numeric_cols else cell) for i, v in enumerate(values)])
         if host and avail < target:
-            style.append(("TEXTCOLOR", (2, idx), (2, idx), colors.red))
-    story.append(Table(data, colWidths=[140, 140, 85, 120, 110, 90, 160], repeatRows=1, style=TableStyle(style)))
-    story.append(Spacer(1, 8))
-    story.append(Paragraph("Disponibilidade do host calculada pelas coletas dos itens monitorados (CRIT = todos os itens em crítico; "
-                           "WARN = algum item em atenção). Janelas de manutenção com 'Excluir do SLA' não contam como indisponibilidade.",
-                           styles["Italic"]))
+            below_rows.append(idx)
+
+    style = [
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1F2937")),
+        ("LINEBELOW", (0, 0), (-1, -1), 0.3, colors.HexColor("#D1D5DB")),
+        ("BOX", (0, 0), (-1, -1), 0.5, colors.HexColor("#9CA3AF")),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("TOPPADDING", (0, 0), (-1, -1), 3),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+        ("LEFTPADDING", (0, 0), (-1, -1), 4),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+    ]
+    for idx in range(2, len(data), 2):
+        style.append(("BACKGROUND", (0, idx), (-1, idx), colors.HexColor("#F3F4F6")))
+    for idx in below_rows:
+        style.append(("TEXTCOLOR", (2, idx), (2, idx), colors.HexColor("#B91C1C")))
+    table = Table(data, colWidths=widths, repeatRows=1, style=TableStyle(style))
+    story.append(KeepTogether([table]) if len(data) <= 6 else table)
+    story.append(Paragraph(
+        "Disponibilidade do host calculada pelas coletas dos itens monitorados (CRIT = todos os itens em crítico; "
+        "WARN = algum item em atenção). Janelas de manutenção com 'Excluir do SLA' não contam como indisponibilidade.",
+        note,
+    ))
     doc.build(story)
     return buf.getvalue()
 

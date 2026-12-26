@@ -258,7 +258,7 @@ Após ativar o HTTPS e autenticar como administrador, siga esta ordem para deixa
 
 ## Notas da versão 1.6.39
 
-Somente interface, sem migração e sem ação manual. Dashboards personalizados ganham os modelos "Semáforo — Status de todos os hosts do cliente" e "Tabela — Status de todos os hosts do cliente", com escolha dos hosts (agente ou SNMP). Na Visão Geral em tela cheia, os indicadores do topo deixam de sobrepor os cartões. Os agentes não mudam (1.6.7).
+Somente interface, sem migração e sem ação manual. Dashboards personalizados ganham os modelos "Semáforo — Status de todos os hosts do cliente" e "Tabela — Status de todos os hosts do cliente", com escolha dos hosts (agente ou SNMP). Na Visão Geral em tela cheia, os indicadores do topo deixam de sobrepor os cartões. O PDF do SLA agora cabe na margem da página (tabela em paisagem A4 com colunas proporcionais e quebra de linha). Os agentes não mudam (1.6.7).
 
 ## Notas da versão 1.6.38
 

@@ -88,3 +88,36 @@ def test_lights_widget_uses_adaptive_grid():
     assert 120 <= lights.get("column_min_px", 0) <= 480
     js = _read("dashboard_components.py")
     assert "repeat(auto-fit,minmax(min(100%,${colMin}px),1fr))" in js
+
+
+def test_sla_pdf_table_fits_landscape_margins():
+    import io as _io
+    import monitoring_ops_ui as ops
+    from reportlab.lib.pagesizes import A4, landscape
+    rows = [{"client": "Cliente com nome bem comprido LTDA", "host": "SRV-ARQ-01",
+             "host_availability": {"availability": 85.0, "maintenance_seconds": 0},
+             "items": [{"service_name": "SCA: SSH: autenticação por senha desativada " * 3, "availability": 70.0}]}]
+    pdf = ops.build_sla_pdf(rows, title="Relatório de SLA · Monitoração", period="01/12/2026 – 26/12/2026", target=99.5, company="Empresa")
+    try:
+        from pypdf import PdfReader
+    except ImportError:  # pragma: no cover
+        assert pdf.startswith(b"%PDF")
+        return
+    page = PdfReader(_io.BytesIO(pdf)).pages[0]
+    assert abs(float(page.mediabox.width) - landscape(A4)[0]) < 1
+    # tabela em coluna única: nada além da margem direita (12 mm)
+    xs = []
+    def visit(obj, *_):
+        if hasattr(obj, "get(") and obj.__class__.__name__ in ("LTTextLineHorizontal", "LTChar", "LTTextLineVertical"):
+            xs.append(obj.get("x", 0) + (obj.get("width", 0) if obj.__class__.__name__ != "LTChar" else 0))
+    page.extract_text(visitor_text=lambda t, cm, tm, fd, fs: xs.append(tm[4] + len(t) * fs * 0.6))
+    assert max(xs) <= landscape(A4)[0] - 12 + 1
+
+
+def test_sla_pdf_columns_derived_from_usable_width():
+    src = _read("monitoring_ops_ui.py")
+    block = src.split("def build_sla_pdf(", 1)[1].split("def render_sla_report(", 1)[0]
+    assert "usable = page[0] - 2 * margin" in block
+    assert "widths = [usable * w / sum(weights) for w in weights]" in block
+    assert "wordWrap=\"CJK\"" in block
+    assert "colWidths=[140" not in block  # larguras fixas estouravam a margem
