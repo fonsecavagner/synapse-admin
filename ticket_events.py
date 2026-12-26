@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 import re
-from typing import Callable
+from collections.abc import Callable
 
 from finance_integrations import send_configured_email
 from ticket_notifications import format_ticket_notification, send_telegram_message

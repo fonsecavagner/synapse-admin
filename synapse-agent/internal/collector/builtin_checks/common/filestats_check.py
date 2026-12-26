@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only; see LICENSE for the full text.
 
 # Synapse Builtin Check: Core Dump / Crash Files Watch (Multiplataforma)
-import os, sys
+import os
 dirs = ["/var/crash", "/var/lib/systemd/coredump"] if os.name != "nt" else []
 found = 0
 for d in dirs:

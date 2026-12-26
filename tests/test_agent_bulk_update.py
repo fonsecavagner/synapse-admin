@@ -3,7 +3,7 @@
 
 """Atualização em lote dos agentes (Monitoração → Agentes, Chaves e SNMP)."""
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, UTC
 from pathlib import Path
 import sys
 
@@ -104,7 +104,7 @@ class _Conn:
 
 
 def test_bulk_request_queues_each_agent_and_keeps_failures_isolated():
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     seen = (now - timedelta(seconds=30)).isoformat()
     conn = _Conn({
         1: {"status": "active", "agent_version": "1.2.0", "last_seen_at": seen, "offline_after_seconds": 300},

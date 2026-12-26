@@ -6,8 +6,8 @@ Os valores esperados vêm dos templates, variáveis, CSV e condições dos contr
 Somente os mapeamentos explícitos abaixo são suportados; demais critérios são descartados.
 """
 from __future__ import annotations
-import argparse, csv, json, re, shutil, subprocess, hashlib
-from collections import Counter, defaultdict
+import argparse, csv, json, re, subprocess, hashlib
+from collections import Counter
 from pathlib import Path
 from datetime import date
 import copy
@@ -41,7 +41,7 @@ def load_yaml(text):
     return yaml.safe_load(text)
 
 def template_of(path):
-    t=path.read_text(); m=re.search(r'^template:\s*\n((?:(?: {4}[^\n]*|)\n)*)',t,re.M)
+    t=path.read_text(); m=re.search(r'^template:\s*\n((?:(?: {4}[^\n]*|)\n)*)',t,re.MULTILINE)
     if not m: return None
     try: d=load_yaml(m.group(1)); return d if isinstance(d,dict) and d.get('name') else None
     except yaml.YAMLError: return None
@@ -49,7 +49,7 @@ def template_of(path):
 def rule_yaml_metadata(path):
     t=path.read_text(); out={}
     for key in ['title','severity','references','identifiers']:
-        m=re.search(r'^'+key+r':[ \t]*(.*)\n((?:[ \t]+[^\n]*\n|[ \t]*\n)*)',t,re.M)
+        m=re.search(r'^'+key+r':[ \t]*(.*)\n((?:[ \t]+[^\n]*\n|[ \t]*\n)*)',t,re.MULTILINE)
         if not m: continue
         try:
             d=load_yaml(key+': '+m.group(1)+'\n'+m.group(2)); out.update(d)
@@ -119,7 +119,7 @@ def controls_for(text,reference_type=''):
 
 def read_value_file(path,global_values):
     d=load_yaml(path.read_text())
-    out={k:local_var(k,global_values,'ubuntu2204') for k in d if k.startswith('var_')}
+    {k:local_var(k,global_values,'ubuntu2204') for k in d if k.startswith('var_')}
     # A resolução final é feita por produto na conversão das regras.
     return d
 
@@ -133,7 +133,7 @@ class Converter:
 
     def map_rule(self,name,control,product,control_id='',family='ssg',refs=None):
         meta,tpl,path=self.up.rule(name)
-        reason=None; kind=None; args={}; learn=False; expected=[]
+        reason=None; kind=None; args={}; learn=False; 
         tname=tpl.get('name') if tpl else None
         tv=tpl.get('vars',{}) if tpl else {}
         try:
@@ -177,7 +177,7 @@ class Converter:
                     if not p.startswith('/') or p.endswith('/') or any(x in p+mode for x in ['{','[','*','?','None']): reason='arquivo/diretório com variável ou glob não representável'; return None,reason
                     mode=mode.replace('0o','').lstrip('0') or '000'
                     if not re.fullmatch('[0-7]{3}',mode): reason='modo de arquivo não resolvido'; return None,reason
-                    kind='file_perm'; args={'paths':[{'path':p,'mode':mode,'owner':'root','optional':not p.startswith('/etc/')}]}; expected=[mode]
+                    kind='file_perm'; args={'paths':[{'path':p,'mode':mode,'owner':'root','optional':not p.startswith('/etc/')}]}; 
             elif name.startswith('sysctl_'):
                 # Chave é exatamente o nome da regra (nome oficial SSG, ex. sysctl_kernel_dmesg_restrict).
                 key=str(tv['sysctlvar']) if tv.get('sysctlvar') else name[len('sysctl_'):].replace('_','.')
@@ -185,12 +185,12 @@ class Converter:
                     v=local_var('sysctlval',tv,product)
                 else:
                     text=str(meta.get('description',''))+' '+str(meta.get('title',''))
-                    vals=re.findall(r'kernel value of [\s\S]{0,250}?must be (?:set to|configured to) [\'"`]?(-?\d+)',text,re.I)
-                    if not vals: vals=re.findall(r'must be set to\s*[\'"`]?(-?\d+)',text,re.I)
+                    vals=re.findall(r'kernel value of [\s\S]{0,250}?must be (?:set to|configured to) [\'"`]?(-?\d+)',text,re.IGNORECASE)
+                    if not vals: vals=re.findall(r'must be set to\s*[\'"`]?(-?\d+)',text,re.IGNORECASE)
                     if not vals: reason='sysctl sem variável/template e sem valor explícito verificável'; return None,reason
                     v=vals[0]
                 if not str(v).lstrip('-').isdigit(): reason='sysctl sem valor numérico fixo'; return None,reason
-                kind='sysctl'; args={'values':[{'key':key,'expect':[str(v)]}]}; expected=[str(v)]
+                kind='sysctl'; args={'values':[{'key':key,'expect':[str(v)]}]}; [str(v)]
             elif name in self.up.vars and not self.up.rule_paths[name].is_file(): reason='variável, não regra'; return None,reason
             else:
                 text=(name+' '+str(meta.get('title',''))+' '+control.get('title','')).lower()
@@ -234,7 +234,7 @@ class Converter:
                 if eq: globals[var]=val; continue
                 if var in seen: continue
                 seen.add(var); included.append((c,entry))
-        rules=[]; reasons=Counter(); selected_dropped=0
+        reasons=Counter(); selected_dropped=0
         candidates=[]
         for c,name in included:
             if name not in self.up.rule_paths:
@@ -250,7 +250,7 @@ class Converter:
                     base,prod=k.split('@',1)
                     if prod==product: tpl_product[base]=v
             # Guardar contexto das variáveis de controle, sem inventar valores.
-            for vname in re.findall(r'\{?\$?(var_[a-zA-Z0-9_]+)',str(tpl_product)+' '+name):
+            for _vname in re.findall(r'\{?\$?(var_[a-zA-Z0-9_]+)',str(tpl_product)+' '+name):
                 pass
             r,reason=self.map_rule_with_globals(name,c,product,global_with_product)
             if r: candidates.append((c,r))
@@ -294,14 +294,6 @@ class Converter:
                     else: up.var_cache.pop(k,None)
 
     def windows(self):
-        mappings={
-          'win_defender':{'DisableRealtimeMonitoring','DisableBehaviorMonitoring','DisableScriptScanning','PUAProtection','SignatureAgeDays'},
-          'win_firewall':{'DomainProfile_EnableFirewall','StandardProfile_EnableFirewall','PublicProfile_EnableFirewall'},
-          'win_smb1':{'SMB1'},'win_rdp':{'fDenyTSConnections','UserAuthentication'},'win_guest':{},
-          'win_password_policy':{'MinimumPasswordLength','LockoutDuration','LockoutBadCount','LockoutObservationWindow'},
-          'win_uac':{'EnableLUA','ConsentPromptBehaviorAdmin'},'win_bitlocker':{},'win_local_admins':{},
-          'win_null_sessions':{'RestrictAnonymous','RestrictAnonymousSAM'},'win_llmnr':{'EnableMulticast'},
-          'win_legal_notice':{'LegalNoticeCaption','LegalNoticeText'},'win_dangerous_services':{'TlntSvr','RemoteRegistry'}}
         registry_keys={
          'DisableRealtimeMonitoring':'win_defender','DisableBehaviorMonitoring':'win_defender','DisableScriptScanning':'win_defender',
          'PUAProtection':'win_defender','DomainProfile_EnableFirewall':'win_firewall','StandardProfile_EnableFirewall':'win_firewall',
@@ -469,7 +461,7 @@ def build_report(cv,validation):
     (ROOT/'REPORT.md').write_text('\n'.join(lines)+'\n')
 
 def validate(cv):
-    import sys,importlib.util
+    import importlib.util
     spec=importlib.util.spec_from_file_location('sca_catalog','/tmp/synapse-activity-order-update/sca_catalog.py'); mod=importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
     result={}
     for p in cv.profiles:
@@ -487,7 +479,7 @@ def validate(cv):
 def main():
     ap=argparse.ArgumentParser(); ap.add_argument('--reuse-upstream',action='store_true'); a=ap.parse_args()
     acquire(a.reuse_upstream); Upstream.instance=Upstream(); cv=Converter(Upstream.instance)
-    for product,prefix in PRODUCTS:
+    for product,_prefix in PRODUCTS:
         for kind in ['cis','stig']: cv.convert_profile(product,kind)
     cv.windows()
     for p in cv.profiles:

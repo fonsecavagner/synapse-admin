@@ -15,7 +15,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 AppTest = pytest.importorskip("streamlit.testing.v1").AppTest
 
-from monitoring_ui import _build_agent_editor_machine_entries  # noqa: E402
+from monitoring_ui import _build_agent_editor_machine_entries
 
 AGENTS = [
     {"machine_id": 11, "client_label": "VAF Consultoria", "machine_name": "Desk01", "effective_status": "OK"},
@@ -102,7 +102,7 @@ def test_snmp_item_widget_keys_are_unique_per_target():
     """Vários alvos do mesmo coletor podem ter itens homônimos: as chaves dos widgets
     precisam da identidade do alvo e os itens duplicados são deduplicados."""
     src = squash_source((ROOT / "monitoring_ui.py").read_text(encoding="utf-8"))
-    assert 'target_key_tag = hashlib.sha256(f"{target_name}|{target_host}".encode("utf-8")).hexdigest()[:10]' in src
+    assert 'target_key_tag = hashlib.sha256(f"{target_name}|{target_host}".encode()).hexdigest()[:10]' in src
     assert "item_tag = f\"{target_collector_id}_{target_key_tag}_{item_index}\"" in src
     assert "shown_policy_items: set[str] = set()" in src
     # Salvar sem abrir o menu (ou itens fora da última coleta) mantém a política salva.

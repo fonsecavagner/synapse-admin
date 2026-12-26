@@ -4,7 +4,8 @@
 """Per-user client access scoping helpers for Synapse Admin."""
 from __future__ import annotations
 
-from typing import Iterable, Any
+from typing import Any
+from collections.abc import Iterable
 
 
 def client_selector_label(client) -> str:

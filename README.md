@@ -70,11 +70,11 @@ Regras de notificação escolhem clientes/hosts/tags/items, têm IDs de cinco d�
 
 ## Requisitos e limites importantes
 
-**Servidor:** Python **3.10+**, `venv`, `pip`, PostgreSQL e clientes `pg_dump`/`pg_restore`. OpenSSL é exigido no launcher Linux para validar certificado TLS. Produção deve ter TLS, conexão protegida e permissões de arquivos corretas. Dimensionamento testado com agentes reais: até 50 agentes 2 vCPUs/2–4 GB; 50–200 2–4 vCPUs/4–8 GB; 200–400 4 vCPUs/8–12 GB; 400–800 4–8 vCPUs/12–16 GB; 800–2 000+ 8–16 vCPUs/16–32 GB (SSD). Depois de instalar, rode `scripts/install_protection.sh` (ufw ou iptables, fail2ban, sysctl, systemd) e `scripts/server_security_audit.py`.
+**Servidor:** Python **3.12+**, `venv`, `pip`, PostgreSQL e clientes `pg_dump`/`pg_restore`. OpenSSL é exigido no launcher Linux para validar certificado TLS. Produção deve ter TLS, conexão protegida e permissões de arquivos corretas. Dimensionamento testado com agentes reais: até 50 agentes 2 vCPUs/2–4 GB; 50–200 2–4 vCPUs/4–8 GB; 200–400 4 vCPUs/8–12 GB; 400–800 4–8 vCPUs/12–16 GB; 800–2 000+ 8–16 vCPUs/16–32 GB (SSD). Depois de instalar, rode `scripts/install_protection.sh` (ufw ou iptables, fail2ban, sysctl, systemd) e `scripts/server_security_audit.py`.
 
 **Agentes:** binário compatível com SO/arquitetura, privilégio administrativo para instalação/serviço e relógio sincronizado com diferença máxima de **±5 minutos**. Saída HTTPS da máquina cliente para a API de agentes, sem abrir porta de entrada no cliente. O binário é estático; scripts podem precisar de shell/PowerShell/Python.
 
-Go **1.24+** é necessário apenas para recompilar o agente. O Financeiro não emite NFS-e automaticamente, não cobra e não realiza baixa bancária automática. A conciliação é manual e exige valor exato ao centavo. O antigo menu de checks DNS/TCP/TLS/HTTP/SSH foi removido. Não use banco de produção para testes ou restauração de ensaio.
+Go **1.27.5+** é necessário apenas para recompilar o agente. O Financeiro não emite NFS-e automaticamente, não cobra e não realiza baixa bancária automática. A conciliação é manual e exige valor exato ao centavo. O antigo menu de checks DNS/TCP/TLS/HTTP/SSH foi removido. Não use banco de produção para testes ou restauração de ensaio.
 
 ## Instalação rápida — Linux
 

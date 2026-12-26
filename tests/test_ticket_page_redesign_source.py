@@ -144,7 +144,6 @@ def test_activity_notice_defaults_to_email_of_opening_requester():
 
 
 def test_image_attachments_have_preview_button_verified_by_magic_bytes():
-    import html as html_lib
 
     start = APP.index("IMAGE_PREVIEW_MIMES = frozenset(")
     namespace = {}

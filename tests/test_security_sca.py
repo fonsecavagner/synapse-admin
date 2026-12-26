@@ -269,7 +269,7 @@ def test_machine_details_order_client_machine_sca_rest():
     assert "Detalhes de equipamentos SNMP" not in tab3
     assert 'st.session_state["mon_detail_open_collector"] = int(collector_id)' in source
     assert "mon_detail_snmp_target" not in source.replace('st.session_state.pop("mon_detail_snmp_identity", None)', '')
-    section = source[sca - 160:sca]
+    source[sca - 160:sca]
     # Expander com carregamento por demanda; o painel SCA só roda quando aberto.
     assert re.search(r'_exp_\d+ = st\.expander\(\s*"Resultados da coleta SCA', source) is not None
     assert re.search(r'_exp_\d+ = st\.expander\([\s\S]{0,400}?key=f"mon_exp_sca_\{mid\}", on_change="rerun"\)', source) is not None

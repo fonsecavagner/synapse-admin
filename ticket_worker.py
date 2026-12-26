@@ -18,10 +18,10 @@ from smtp_settings import normalize_accounts_payload, pick_active_smtp_account
 import sys
 import time
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from pathlib import Path
 from threading import Event, Thread
-from typing import Any, Callable
+from typing import Any
 
 from cryptography.fernet import Fernet, InvalidToken
 from dotenv import load_dotenv
@@ -184,7 +184,7 @@ def _mailbox_key(config: dict) -> str:
 
 
 def _now(clock=None) -> str:
-    value = clock() if clock else datetime.now(timezone.utc)
+    value = clock() if clock else datetime.now(UTC)
     if isinstance(value, datetime):
         return value.isoformat()
     return str(value)
@@ -411,7 +411,7 @@ def _create_internal_ticket_alert(path: str, ticket_id: int, dedupe_key: str, ti
                     (account["id"], dedupe_key[:180], title[:200], body[:1000], "Chamados", stamp, stamp[:10]),
                 )
         conn.commit()
-    except Exception as exc:  # noqa: BLE001 - alerta auxiliar não deve derrubar o worker
+    except Exception as exc:
         print(f"Alerta interno do chamado #{ticket_id} não foi gravado ({type(exc).__name__}).", file=sys.stderr)
     finally:
         if conn:

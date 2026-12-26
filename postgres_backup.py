@@ -15,7 +15,7 @@ import shutil
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import Callable
+from collections.abc import Callable
 
 from backup_streaming import MAGIC_POSTGRES, decrypt_file, encrypt_file
 from database import default_database_target, is_postgresql

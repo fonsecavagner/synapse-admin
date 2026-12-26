@@ -16,9 +16,9 @@ import pytest
 psycopg = pytest.importorskip("psycopg")
 cryptography_fernet = pytest.importorskip("cryptography.fernet")
 
-import sca_catalog as catalog  # noqa: E402
-import sca_catalog_store as store  # noqa: E402
-import security_sca as sca  # noqa: E402
+import sca_catalog as catalog
+import sca_catalog_store as store
+import security_sca as sca
 
 ADMIN_DSN = os.environ.get("SYNAPSE_TEST_PG_ADMIN_DSN", "host=/tmp/pgload port=55432 dbname=sca_e2e user=ubuntu")
 

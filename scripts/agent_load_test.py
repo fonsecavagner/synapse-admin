@@ -40,11 +40,11 @@ sys.path.insert(0, str(ROOT))
 
 os.environ.setdefault("DATABASE_URL", "host=/var/run/postgresql dbname=synapse_admin")
 
-import psycopg  # noqa: E402
-from cryptography.fernet import Fernet  # noqa: E402
+import psycopg
+from cryptography.fernet import Fernet
 
-from database import connect  # noqa: E402
-from telemetry import ensure_monitoring_schema, provision_agent_registration  # noqa: E402
+from database import connect
+from telemetry import ensure_monitoring_schema, provision_agent_registration
 
 
 def _fernet() -> Fernet:

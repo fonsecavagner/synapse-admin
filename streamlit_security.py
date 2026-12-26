@@ -21,13 +21,12 @@ falha de forma explícita (RuntimeError) em vez de rodar sem proteção.
 
 from __future__ import annotations
 
-import asyncio
-import ipaddress
 import os
 import ssl
 import threading
 import time
-from typing import Any, Callable, Iterable
+from typing import Any
+from collections.abc import Callable
 
 SENSITIVE_PATHS_PREFIXES = ("/_stcore/host-config",)
 

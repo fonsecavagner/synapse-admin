@@ -7,12 +7,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from client_dashboard import (  # noqa: E402
+from client_dashboard import (
     CLIENT_DASHBOARD_WIDGETS,
     normalize_client_dashboard_layout,
     state_counts,
 )
-from client_dashboard_ui import (  # noqa: E402
+from client_dashboard_ui import (
     _agent_metric_rows,
     _build_state_drilldown_rows,
     _category_payload_with_drilldown,

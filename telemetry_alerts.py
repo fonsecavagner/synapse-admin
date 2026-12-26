@@ -12,7 +12,8 @@ item específico falhou, e não apenas uma mensagem genérica.
 from __future__ import annotations
 
 import math
-from typing import Any, Iterable
+from typing import Any
+from collections.abc import Iterable
 
 RANK = {"OK": 0, "INFO": 0, "UNKNOWN": 0, "WARN": 1, "CRIT": 2, "OFFLINE": 2}
 MAX_TEXT = 400
@@ -97,6 +98,7 @@ def metric_direction(metric: dict[str, Any]) -> str:
     Usa ``dir`` enviado pelo agente; sem ele, aplica a convenção do performance data
     (crit < warn = limiar mínimo). Limiar ``0`` isolado não transforma qualquer valor
     em violação: só é avaliado o limiar efetivamente configurado."""
+    metric = metric if isinstance(metric, dict) else {}
     raw = str(metric.get("dir") or "").strip().lower()
     if raw in ("min", "lower", "<"):
         return "min"

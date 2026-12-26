@@ -4,7 +4,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 from typing import Any
 
@@ -40,7 +39,7 @@ def available_profiles(conn: Any) -> list[dict[str, Any]]:
     """Perfis conhecidos (versão ativa). Usa o banco; se vazio, os embutidos."""
     try:
         profiles = store.list_profiles(conn)
-    except Exception:  # noqa: BLE001
+    except Exception:
         profiles = []
     if profiles:
         return profiles
@@ -101,7 +100,7 @@ def render_profiles_tab(st, *, db_ctx, get_fernet, settings, user, audit_event, 
     try:
         with db_ctx() as conn:
             profiles = available_profiles(conn)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         st.error(f"Não foi possível ler o catálogo: {exc}")
         return
     profiles = [p for p in profiles if p.get("status", "active") == "active"]
@@ -193,7 +192,7 @@ def render_catalog_tab(st, *, db_ctx, get_fernet, settings, user, audit_event, i
             pending = store.pending_profiles(conn) if is_admin else []
             profiles = available_profiles(conn)
             events = store.catalog_events(conn, 20) if is_admin else []
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         st.error(f"Não foi possível ler o catálogo versionado: {exc}")
         return
     st.caption(
@@ -283,7 +282,7 @@ def render_catalog_tab(st, *, db_ctx, get_fernet, settings, user, audit_event, i
                     with db_ctx() as conn:
                         signed_here = store.verify_signature(store._signing_key(conn, get_fernet()), bundle,
                                                              str(bundle.get("signature") or ""))
-                except Exception:  # noqa: BLE001
+                except Exception:
                     signed_here = False
                 _safe_audit(audit_event, "IMPORT_SCA_CATALOG", "sca_catalog_profiles", bundle.get("sha256", "")[:64],
                             {"profiles": [r["profile"] for r in results], "auto": auto_activate, "signed_here": signed_here})
@@ -352,7 +351,7 @@ def render_catalog_tab(st, *, db_ctx, get_fernet, settings, user, audit_event, i
                         extra = f" · {len(upstream.get('update_available') or [])} fonte(s) oficial(is) com versão nova"
                     st.success(f"Verificação concluída: {ok_sources}/{len(report['sources'])} feed(s) ok · "
                                f"{report['pending']} perfil(is) pendente(s){extra}.")
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:
                     st.error(f"Falha ao verificar atualizações: {exc}")
             else:
                 st.success("Feed salvo. O servidor verifica no próximo ciclo de manutenção.")
@@ -367,7 +366,7 @@ def render_catalog_tab(st, *, db_ctx, get_fernet, settings, user, audit_event, i
         try:
             with db_ctx() as conn:
                 upstream_report = store.last_upstream_report(conn)
-        except Exception:  # noqa: BLE001
+        except Exception:
             upstream_report = None
         if upstream_report and upstream_report.get("update_available"):
             st.info("Fontes oficiais com versão mais nova que a do pacote: " + ", ".join(
@@ -411,7 +410,7 @@ def render_compliance_tab(st, *, db_ctx, db_path, allowed_client_ids=None, is_ad
     try:
         with open_telemetry_db(db_path) as tconn, db_ctx() as conn:
             rows = sca.sca_controls_report(tconn, conn, machine_ids)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         st.error(f"Não foi possível gerar o relatório de conformidade: {exc}")
         return
     if not rows:
@@ -482,7 +481,7 @@ def render_vuln_tab(st, *, db_ctx, db_path, get_fernet, settings, user, audit_ev
     try:
         with open_telemetry_db(db_path) as tconn:
             runs = sca_vuln.vuln_latest_runs(tconn, sorted(names))
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         st.error(f"Não foi possível ler o inventário: {exc}")
         return
     if not runs:
@@ -522,7 +521,7 @@ def render_vuln_machine_body(st, overview: dict[str, Any]) -> None:
             "Recomendação da solução": st.column_config.TextColumn("Recomendação da solução", width=340, help="Como corrigir a vulnerabilidade"),
             "Detalhe": st.column_config.TextColumn("Detalhe", width=240),
         }
-    except Exception:  # noqa: BLE001
+    except Exception:
         columns = {}
     st.dataframe([{
         "Estado": row.get("status"), "Aviso": row.get("vuln_id"), "Pacote": row.get("package"),
@@ -546,7 +545,7 @@ def vuln_overview_for(db_path: Any, machine_id: int) -> dict[str, Any] | None:
     try:
         with open_telemetry_db(db_path) as tconn:
             overview = sca_vuln.vuln_machine_overview(tconn, int(machine_id))
-    except Exception:  # noqa: BLE001
+    except Exception:
         return None
     return overview if overview.get("last_run") else None
 

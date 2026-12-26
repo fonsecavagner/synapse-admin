@@ -12,9 +12,10 @@ import re
 import time
 import uuid
 import secrets
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from collections.abc import Callable
-from typing import Any, Sequence
+from typing import Any
+from collections.abc import Sequence
 
 import plotly.graph_objects as go
 
@@ -644,7 +645,7 @@ def _render_bulk_agent_update_controls(
                 conn, eligible, target_version=release_version,
                 actor_username=str(user.get("username") or "admin"),
             )
-    except Exception:  # noqa: BLE001 - database/transport failures must not break the panel
+    except Exception:
         logging.getLogger(__name__).exception("bulk_agent_update_failed scope=%s", scope_label)
         st.error("Não foi possível registrar os pedidos de atualização em lote. Nenhum pedido parcial deve ser considerado; verifique o log do servidor.")
         return
@@ -664,7 +665,7 @@ def _render_bulk_agent_update_controls(
             "requested_machine_ids": [int(r["machine_id"]) for r in result["requested"]],
             "failed": [{"machine_id": int(r["machine_id"]), "reason": str(r.get("reason") or "")[:200]} for r in result["failed"]],
         })
-    except Exception:  # noqa: BLE001 - auditing must not undo a queued update
+    except Exception:
         logging.getLogger(__name__).exception("bulk_agent_update_audit_failed scope=%s", scope_label)
     st.rerun()
 
@@ -943,7 +944,7 @@ def _render_snmp_device_dashboard(st, snmp: dict[str, Any], db_path, key_prefix:
                 col.metric(label, value)
     if "interfaces_table" in selected_fields:
         if ifaces:
-            since = (datetime.now(timezone.utc) - timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            since = (datetime.now(UTC) - timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%SZ")
             with open_telemetry_db(db_path) as tconn:
                 history = tconn.execute(
                     "SELECT collected_at,interfaces_json FROM snmp_samples "
@@ -1634,7 +1635,6 @@ _LEGACY_MAIN_TAB_MAP = {
 def _render_enrollment_token_block(st: Any, fresh_token: dict, api_base_hint: str) -> None:
     """Token único de pareamento e comandos de primeira conexão (Linux/macOS e Windows)."""
     int_hint = int(fresh_token.get("interval_seconds") or DEFAULT_INTERVAL_SECONDS)
-    binary_hint = "synapse-agent"
     st.success(
         f"Token único de pareamento gerado para **{fresh_token['machine_label']}** "
         f"(geração #{fresh_token['key_generation']}, agente de monitoração). "
@@ -1658,7 +1658,7 @@ def _render_enrollment_token_block(st: Any, fresh_token: dict, api_base_hint: st
         f"sudo synapse-agent start-service\n"
         f"sudo synapse-agent status\n"
         + "\n"
-        + f"# Windows (PowerShell como Administrador)\n"
+        + "# Windows (PowerShell como Administrador)\n"
         + f"{win_exe} stop-service   --config {win_cfg}\n"
         + f"{win_exe} enroll --server {api_base_hint} --token {fresh_token['enrollment_token']} --interval {int_hint} --config {win_cfg}\n"
         + f"{win_exe} install-service --config {win_cfg}\n"
@@ -1727,7 +1727,7 @@ def _load_enriched_monitoring_data(
     """Load fresh scoped data and log aggregates; no cache because current APIs cannot guarantee scope/revocation freshness."""
     started_at = time.perf_counter()
     regs, latest_map, hw_map, snmp_rows = _load_scoped_registrations(db_ctx, db_path, allowed_client_ids, get_fernet)
-    now_dt = datetime.now(timezone.utc)
+    now_dt = datetime.now(UTC)
     enriched: list[dict[str, Any]] = []
     for reg in regs:
         mid = int(reg["machine_id"])
@@ -1909,7 +1909,7 @@ def _build_custom_metric_render_data(
     warn_th = widget.get("warn_threshold")
     crit_th = widget.get("crit_threshold")
     win_hours = int(widget.get("window_hours") or 24)
-    since_iso = (datetime.now(timezone.utc) - timedelta(hours=win_hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    since_iso = (datetime.now(UTC) - timedelta(hours=win_hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     # Resolve value, color, label, status, and optional historical series
     value: float | None = None
@@ -2359,7 +2359,7 @@ def _build_widget_render_data(
             ifaces = json.loads(snmp.get("interfaces_json") or "[]")
         except (TypeError, ValueError):
             ifaces = []
-        since = (datetime.now(timezone.utc) - timedelta(hours=int(widget.get("window_hours") or 24))).strftime("%Y-%m-%dT%H:%M:%SZ")
+        since = (datetime.now(UTC) - timedelta(hours=int(widget.get("window_hours") or 24))).strftime("%Y-%m-%dT%H:%M:%SZ")
         history = _dashboard_telemetry_rows(
             db_path,
             "SELECT collected_at,interfaces_json FROM snmp_samples WHERE collector_machine_id=%s AND target_name=%s AND collected_at>=%s ORDER BY collected_at DESC LIMIT 240",
@@ -2445,21 +2445,21 @@ def _build_widget_render_data(
 
     if wtype in ("state_history_machine", "security_logs_machine"):
         hours = int(widget.get("window_hours") or 24)
-        since_iso = (datetime.now(timezone.utc) - timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        since_iso = (datetime.now(UTC) - timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
         if wtype == "state_history_machine":
             events = _dashboard_telemetry_rows(
                 db_path,
                 "SELECT previous_status, new_status, summary, created_at FROM telemetry_events WHERE machine_id=%s AND created_at>=%s ORDER BY created_at ASC LIMIT 120",
                 (mid, since_iso), telemetry_conn=telemetry_conn, query_cache=query_cache,
             )
-            now_dt = datetime.now(timezone.utc)
+            now_dt = datetime.now(UTC)
             period_start = now_dt - timedelta(hours=hours)
             parsed = []
             for event in events:
                 try:
                     when = datetime.fromisoformat(str(event["created_at"]).replace("Z", "+00:00"))
                     if when.tzinfo is None:
-                        when = when.replace(tzinfo=timezone.utc)
+                        when = when.replace(tzinfo=UTC)
                 except (TypeError, ValueError):
                     continue
                 parsed.append((event, when))
@@ -2623,7 +2623,7 @@ def _build_widget_render_data(
 
     # Séries temporais
     hours = int(widget.get("window_hours") or 24)
-    since_iso = (datetime.now(timezone.utc) - timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    since_iso = (datetime.now(UTC) - timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
     samples = [
         dict(r)
         for r in _dashboard_telemetry_rows(
@@ -2739,11 +2739,11 @@ def _resolve_map_markers_render(
             item = next((it for it in catalog if it.get("source_kind") == m.get("source_kind") and it.get("source_key") == m.get("source_key") and str(it.get("snmp_target_name") or "").casefold() == str(m.get("snmp_target_name") or "").casefold() and (not m.get("machine_id") or int(it.get("machine_id") or 0) == int(m["machine_id"]))), None)
             if item:
                 shown = item.get("current_display") or "sem valor"
-                val = item.get("current_value")
+                item.get("current_value")
                 status = "OK"
                 if item.get("source_kind") in ("service", "local_plugin"):
                     text = str(shown).upper()
-                    status = "OK" if text.startswith("RUNNING") or text.startswith("ACTIVE") or text.startswith("OK") else ("WARN" if "WARN" in text else "CRIT")
+                    status = "OK" if text.startswith(("RUNNING", "ACTIVE", "OK")) else ("WARN" if "WARN" in text else "CRIT")
                 elif item.get("source_kind") == "snmp_metric" and item.get("source_key") == "status":
                     status = str(shown).upper()
                 elif item.get("source_kind") in ("snmp_interface",) and "|status" in str(item.get("source_key")):
@@ -3559,7 +3559,7 @@ def _render_custom_dashboards_tab(
             with mk_col:
                 with st.expander("Adicionar ou remover serviços monitorados", expanded=False):
                     marker_catalog = discover_client_monitoring_items(client_machines, client_snmp)
-                    marker_by_uid = {str(it["uid"]): it for it in marker_catalog}
+                    {str(it["uid"]): it for it in marker_catalog}
                     host_catalog: dict[str, str] = {}
                     for it in marker_catalog:
                         host_key = (f"snmp:{str(it.get('snmp_target_name')).casefold()}" if it.get("snmp_target_name") else f"machine:{int(it.get('machine_id') or 0)}")
@@ -3662,7 +3662,7 @@ def _load_smart_last_states(db_path: Any, machine_id: Any) -> dict[str, str]:
                 (int(machine_id), "SMART [%"),
             ).fetchall()
         return {str(row[0]): str(row[1]) for row in rows}
-    except Exception:  # noqa: BLE001 - nunca impede a configuração do agente
+    except Exception:
         return {}
 
 
@@ -3734,7 +3734,7 @@ def _legacy_zero_limit_artifact(field: str, limit: float | None, rule: dict[str,
 def _clean_item_rule(rule: dict[str, Any], d_warn: float | None, d_crit: float | None) -> dict[str, Any]:
     """Remove de uma regra gravada os zeros que a tabela antiga inventou para limiares vazios."""
     out: dict[str, Any] = {k: v for k, v in (rule or {}).items() if k not in ("warn", "crit")}
-    for field, default in (("warn", d_warn), ("crit", d_crit)):
+    for field, _default in (("warn", d_warn), ("crit", d_crit)):
         if field not in rule:
             continue
         limit = _item_limit_or_none(rule.get(field))
@@ -3803,8 +3803,8 @@ def build_agent_item_rule_rows(
     for key, label, value, unit, d_warn, d_crit in system_rows:
         rule = _clean_item_rule(item_rules.get(key, {}), d_warn, d_crit)
         default_enabled = key not in AGENT_ITEM_DEFAULT_DISABLED
-        warn = rule["warn"] if "warn" in rule else d_warn
-        crit = rule["crit"] if "crit" in rule else d_crit
+        warn = rule.get("warn", d_warn)
+        crit = rule.get("crit", d_crit)
         rows.append({
             "Habilitado": bool(rule.get("enabled", default_enabled)),
             "Item monitorado": f"Sistema · {label}",
@@ -3824,8 +3824,8 @@ def build_agent_item_rule_rows(
             m_crit = _item_limit_or_none(metric.get("crit"))
             rule = _clean_item_rule(item_rules.get(key, {}), m_warn, m_crit)
             unit = str(metric.get("unit") or "").strip()[:16]
-            r_warn = rule["warn"] if "warn" in rule else m_warn
-            r_crit = rule["crit"] if "crit" in rule else m_crit
+            r_warn = rule.get("warn", m_warn)
+            r_crit = rule.get("crit", m_crit)
             rows.append({
                 "Habilitado": bool(rule.get("enabled", True)),
                 "Item monitorado": f"{plugin_name} · {metric_name}",
@@ -3854,7 +3854,7 @@ def parse_agent_item_rule_rows(
     }
     try:
         records = list(edited_rows.to_dict("records")) if hasattr(edited_rows, "to_dict") else list(edited_rows)
-    except Exception:  # noqa: BLE001
+    except Exception:
         return {str(k): dict(v) for k, v in (previous or {}).items() if isinstance(v, dict)}
     for idx, key in enumerate(keys):
         if idx >= len(records):
@@ -3926,7 +3926,7 @@ def render_all_host_items_editor(st, conn: Any, machine_id: int, disabled_items:
             "SELECT service_name, status FROM monitoring_service_latest WHERE machine_id=%s ORDER BY lower(service_name) LIMIT 400",
             (int(machine_id),),
         ).fetchall() if has_table else []
-    except Exception:  # noqa: BLE001 - tabela ausente ou sem acesso não impede a configuração
+    except Exception:
         rows = []
     for row in rows:
         name = " ".join(str(row["service_name"] or "").split())[:200]
@@ -3968,7 +3968,7 @@ def render_all_host_items_editor(st, conn: Any, machine_id: int, disabled_items:
     names = [r["Item monitorado"] for r in frame_rows]
     try:
         edited_records = list(edited.to_dict("records")) if hasattr(edited, "to_dict") else list(edited)
-    except Exception:  # noqa: BLE001
+    except Exception:
         return list(disabled_keys.values())
     result: list[str] = []
     for idx, name in enumerate(names):
@@ -5064,7 +5064,7 @@ def render_monitoring_page(
                 )
 
                 hours = WINDOW_OPTIONS[selected_window_label]
-                since_iso = (datetime.now(timezone.utc) - timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                since_iso = (datetime.now(UTC) - timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
                 with open_telemetry_db(db_path) as tconn:
                     samples = [dict(r) for r in tconn.execute("SELECT * FROM telemetry_samples WHERE machine_id=%s AND collected_at>=%s ORDER BY collected_at DESC LIMIT 240", (mid, since_iso)).fetchall()]
                     events = [dict(r) for r in tconn.execute("SELECT * FROM telemetry_events WHERE machine_id=%s ORDER BY created_at DESC LIMIT 20", (mid,)).fetchall()]
@@ -5652,7 +5652,7 @@ def render_monitoring_page(
                 with db_ctx() as conn:
                     mib_profiles = list_mib_profiles(conn)
                 mib_profile_map = {f"{p['name']} ({p['vendor'] or 'Genérico'} · {len(p['oids'])} OIDs)": int(p["id"]) for p in mib_profiles}
-                mib_name_by_id = {int(p["id"]): p["name"] for p in mib_profiles}
+                {int(p["id"]): p["name"] for p in mib_profiles}
 
                 _exp_10 = st.expander("Biblioteca de MIBs específicas por equipamento (enviadas aos agentes)", expanded=False, key="mon_exp_mib_library", on_change="rerun")
                 if _exp_10.open:
@@ -6027,7 +6027,7 @@ def render_monitoring_page(
                                             st.error("Somente administradores com escopo global podem alterar o estado do catálogo de scripts.")
                                             st.stop()
                                         with db_ctx() as conn:
-                                            conn.execute("UPDATE agent_plugins SET enabled=0,updated_at=%s WHERE id=%s", (datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), sel_pid))
+                                            conn.execute("UPDATE agent_plugins SET enabled=0,updated_at=%s WHERE id=%s", (datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"), sel_pid))
                                         audit_event("DISABLE_AGENT_PLUGIN", "agent_plugin", sel_pid, {"name": selected_plugin["name"], "sha256": selected_plugin["sha256"]})
                                         st.rerun()
                                 else:
@@ -6053,7 +6053,7 @@ def render_monitoring_page(
                                                 st.error(f"Ativação bloqueada pela triagem de scripts: {findings}. A ocorrência foi registrada para administradores.")
                                                 st.stop()
                                             with db_ctx() as conn:
-                                                conn.execute("UPDATE agent_plugins SET enabled=1,updated_at=%s WHERE id=%s", (datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), sel_pid))
+                                                conn.execute("UPDATE agent_plugins SET enabled=1,updated_at=%s WHERE id=%s", (datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"), sel_pid))
                                             audit_event("ENABLE_AGENT_PLUGIN", "agent_plugin", sel_pid, {"name": selected_plugin["name"], "sha256": selected_plugin["sha256"], "syntax_checked": preflight["syntax_checked"], "host_execution_risk_acknowledged": True})
                                             for warning in preflight["warnings"]:
                                                 st.warning(warning)
@@ -6300,7 +6300,7 @@ def render_monitoring_page(
 
                             # Vários alvos do mesmo coletor podem expor itens homônimos (ex.: interfaces "eth0");
                             # remove duplicatas e inclui a identidade do alvo nas chaves dos widgets.
-                            target_key_tag = hashlib.sha256(f"{target_name}|{target_host}".encode("utf-8")).hexdigest()[:10]
+                            target_key_tag = hashlib.sha256(f"{target_name}|{target_host}".encode()).hexdigest()[:10]
                             _unique_items: list[tuple[str, str, Any, str, bool]] = []
                             _seen_items: set[str] = set()
                             for _item in available_items:
@@ -6418,8 +6418,8 @@ def render_monitoring_page(
                                         })
                                         agent_test_target = sanitize_snmp_targets_for_agent([test_target])[0]
                                         test_id = str(uuid.uuid4())
-                                        requested_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-                                        expires_at = (datetime.now(timezone.utc) + timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                                        requested_at = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+                                        expires_at = (datetime.now(UTC) + timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
                                         encrypted_target = fernet.encrypt(json.dumps(agent_test_target, separators=(",", ":")).encode("utf-8"))
                                         with db_ctx() as conn:
                                             conn.execute(
@@ -6438,7 +6438,7 @@ def render_monitoring_page(
                                                 "SELECT status,expires_at FROM snmp_test_requests WHERE id=%s AND machine_id=%s",
                                                 (test_id, machine_id),
                                             ).fetchone()
-                                            now_stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                                            now_stamp = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
                                             if test_row and test_row["status"] in ("pending", "sent") and str(test_row["expires_at"]) <= now_stamp:
                                                 conn.execute(
                                                     "UPDATE snmp_test_requests SET status='expired',target_encrypted=%s,completed_at=%s WHERE id=%s AND machine_id=%s AND status IN ('pending','sent')",
@@ -6560,7 +6560,7 @@ def render_monitoring_page(
                         try:
                             import security_sca as _sca_host
                             sca_excluded_curr = _sca_host.host_excludes_sca_overall(conn, mid)
-                        except Exception:  # noqa: BLE001 - nunca impede a configuração do agente
+                        except Exception:
                             _sca_host = None
                             sca_excluded_curr = False
                         assigned_plugin_rows = conn.execute(
@@ -6821,7 +6821,7 @@ def render_monitoring_page(
                                         if st.checkbox(label, value=dev_id.casefold() in smart_curr_keys, key=f"smart_dev_{mid}_{dev_digest}",
                                                        help="Disco físico detectado pelo agente." + ("" if dev.get("smart_supported", True) else " Este tipo de disco pode não expor SMART."), persist_state="page"):
                                             chosen_smart.append(dev_id)
-                                    for prev_idx, prev_dev in enumerate(smart_curr):
+                                    for _prev_idx, prev_dev in enumerate(smart_curr):
                                         if prev_dev.casefold() in listed_smart:
                                             continue
                                         listed_smart.add(prev_dev.casefold())
@@ -6900,7 +6900,7 @@ def render_monitoring_page(
                                             try:
                                                 with open_telemetry_db(db_path) as tconn:
                                                     recompute_latest_overall_status(tconn, dict(item))
-                                            except Exception:  # noqa: BLE001 - próximo resultado SCA já usa a nova regra
+                                            except Exception:
                                                 pass
                                     audit_event("UPDATE_AGENT_POLICY", "machine", mid, {"interval_seconds": int(interval_ed), "snmp_enabled": bool(snmp_en_ed), "service_rules": len(new_svc_rules)})
                                     st.success("Política e regras atualizadas (enviadas cifradas ao agente no próximo ciclo).")
@@ -6982,7 +6982,7 @@ def render_monitoring_page(
                             if is_admin_user:
                                 current_test_id = st.session_state.get(f"snmp_test_id_{mid}")
                                 if not current_test_id:
-                                    recent_cutoff = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                                    recent_cutoff = (datetime.now(UTC) - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
                                     with db_ctx() as conn:
                                         recent_test = conn.execute(
                                             "SELECT id FROM snmp_test_requests WHERE machine_id=%s AND requested_at>=%s ORDER BY requested_at DESC LIMIT 1",
@@ -7001,7 +7001,7 @@ def render_monitoring_page(
                                                 "SELECT status,expires_at FROM snmp_test_requests WHERE id=%s AND machine_id=%s",
                                                 (test_id, machine_id),
                                             ).fetchone()
-                                            current_stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                                            current_stamp = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
                                             if test_row and test_row["status"] in ("pending", "sent") and str(test_row["expires_at"]) <= current_stamp:
                                                 conn.execute(
                                                     "UPDATE snmp_test_requests SET status='expired',target_encrypted=%s,completed_at=%s WHERE id=%s AND machine_id=%s AND status IN ('pending','sent')",
@@ -7614,7 +7614,7 @@ def render_monitoring_page(
                             machine_options["Nenhum host autorizado"] = 0
                         machine_labels = list(machine_options)
                         current_machine_id = int(selected_rule.get("machine_id") or 0)
-                        default_machine_label = next((label for label, mid in machine_options.items() if mid == current_machine_id), machine_labels[0])
+                        next((label for label, mid in machine_options.items() if mid == current_machine_id), machine_labels[0])
                         rule_key = f"mon_nr_{selected_rule.get('id') or 'new'}"
                         r_name = st.text_input("Nome da regra", value=str(selected_rule.get("name") or ""), placeholder="Ex.: Servidor financeiro", key=f"{rule_key}_name", persist_state="page")
                         r1, r2, r3 = st.columns([1, 1.5, 1])
@@ -7650,7 +7650,7 @@ def render_monitoring_page(
                             available_host_tags = [str(x["tag"]) for x in tag_rows]
                             selected_host_tags = st.multiselect("Tags (opcional; também inclui hosts futuros)", available_host_tags, default=[x for x in selected_rule.get("host_tags") or [] if x in available_host_tags], key=f"{rule_key}_tags", persist_state="page")
                             selected_host_id = 0
-                            r_machine_lbl = machine_labels[0]
+                            machine_labels[0]
                         else:
                             selected_client_labels = []
                             scoped_host_options = machine_options
@@ -7668,7 +7668,7 @@ def render_monitoring_page(
                                         continue
                                     target_name = str(snmp_row.get("target_name") or snmp_row.get("target_host") or "Dispositivo SNMP")
                                     target_host = str(snmp_row.get("target_host") or "")
-                                    target_identity = (collector_id, target_name.casefold(), target_host.casefold())
+                                    (collector_id, target_name.casefold(), target_host.casefold())
                                     target_choices[f"snmp:{collector_id}:{target_name.casefold()}:{target_host.casefold()}"] = (
                                         f"{target_name} ({target_host}) · SNMP via {collector_names.get(collector_id, 'coletor')}",
                                         collector_id, target_name, target_host,
@@ -7688,7 +7688,7 @@ def render_monitoring_page(
                                 for key in selected_target_keys if key.startswith("snmp:")
                             }
                             selected_host_id = next(iter(selected_host_ids), 0) if len(selected_host_ids) == 1 and not selected_snmp_targets else 0
-                            r_machine_lbl = next((label for label, mid in machine_options.items() if mid == selected_host_id), machine_labels[0])
+                            next((label for label, mid in machine_options.items() if mid == selected_host_id), machine_labels[0])
                             selected_host_labels, selected_client_labels, selected_host_tags, host_name_regex = [], [], [], ""
                         r_enabled = r3.checkbox("Regra ativa", value=bool(selected_rule.get("enabled", True)), key=f"{rule_key}_enabled", persist_state="page")
                         item_options: dict[str, str] = {}

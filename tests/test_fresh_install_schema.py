@@ -13,14 +13,11 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def _created_tables(source: str) -> set[str]:
-    return {
-        name
-        for name in re.findall(
+    return set(re.findall(
             r"CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+(?:app\.|telemetry\.)?([a-zA-Z_][a-zA-Z0-9_]*)",
             source,
             flags=re.IGNORECASE,
-        )
-    }
+        ))
 
 
 def test_fresh_install_bootstrap_declares_current_ticket_structures():
@@ -84,7 +81,7 @@ def test_bootstrap_is_not_an_incremental_alter_table_migration():
     allowed = (inspect.getsource(telemetry._ensure_telemetry_columns).upper().count("ALTER TABLE")
                + inspect.getsource(telemetry._ensure_dashboard_type_values).upper().count("ALTER TABLE"))
     assert telemetry_source.upper().count("ALTER TABLE") == allowed
-    reconcile = inspect.getsource(telemetry._ensure_telemetry_columns)
+    inspect.getsource(telemetry._ensure_telemetry_columns)
     telemetry_source = (ROOT / "telemetry.py").read_text(encoding="utf-8")
     without_reconcile = re.sub(r"f?ALTER\s+TABLE\s+\{table\}.*", "", telemetry_source)
     without_reconcile = re.sub(r'ALTER TABLE monitoring_dashboards.*\n.*\n.*ADD CONSTRAINT', "", without_reconcile)

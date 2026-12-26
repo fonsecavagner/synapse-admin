@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 import json
-from datetime import timezone
+from datetime import UTC
 from typing import Any
 
 import security_sca as sca
@@ -33,7 +33,7 @@ FREQUENCY_NOTES = {
 
 
 def _stamp_now() -> str:
-    return server_now().astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return server_now().astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _fmt(value: Any) -> str:
@@ -57,7 +57,7 @@ def _safe_audit(audit_event, action: str, entity: str, entity_id: Any, details: 
     try:
         if callable(audit_event):
             audit_event(action, entity, entity_id, details or {})
-    except Exception:  # noqa: BLE001 - auditoria nunca deve impedir a operação
+    except Exception:
         pass
 
 
@@ -139,7 +139,7 @@ def _machine_choices(db_ctx, allowed_client_ids) -> dict[int, str]:
     try:
         with db_ctx() as conn:
             rows = list_monitored_machines(conn, allowed_client_ids=sorted(allowed_client_ids) if allowed_client_ids else None)
-    except Exception:  # noqa: BLE001
+    except Exception:
         return {}
     return {
         int(row["machine_id"]): f"{row.get('client_label') or 'Cliente'} · {row['machine_name']}"
@@ -158,7 +158,7 @@ def render_sca_admin_panel(st, *, db_ctx, db_path, get_fernet, audit_event, user
             with db_ctx() as conn:
                 settings = sca.load_sca_settings(conn, get_fernet())
                 profiles = ui_catalog.available_profiles(conn)
-        except Exception:  # noqa: BLE001
+        except Exception:
             settings = sca.normalize_sca_settings({})
             profiles = []
         chosen = ui_catalog.selected_profiles(settings, profiles)
@@ -282,14 +282,14 @@ def _render_general_tab(st, *, db_ctx, db_path, get_fernet, settings, audit_even
                                                          "window_end": window_end})})
                 st.success("Configuração salva. Os agentes recebem a nova política na próxima telemetria.")
                 st.rerun()
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 st.error(f"Não foi possível salvar a configuração SCA: {exc}")
     st.markdown("**Pontuação por máquina (última execução)**")
     try:
         from telemetry import open_telemetry_db
         with open_telemetry_db(db_path) as tconn:
             scores = sca.sca_machine_scores(tconn)
-    except Exception:  # noqa: BLE001
+    except Exception:
         scores = {}
     if not scores:
         st.info("Nenhuma máquina enviou resultado SCA ainda.")
@@ -412,7 +412,7 @@ def _render_overrides_admin(st, db_ctx, allowed_client_ids, audit_event, user, g
             try:
                 cfg = sca.load_sca_settings(conn, get_fernet())
                 profiles = sca.effective_profiles(conn, cfg, os_key, sca._machine_category(conn, int(mid)))
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 st.warning(f"Não foi possível carregar os perfis SCA: {exc}")
                 return
         if not profiles:
@@ -473,7 +473,7 @@ def _render_vuln_section(st, *, db_path, machine_id: int, user=None, can_edit: b
     try:
         import sca_ui_catalog as ui_catalog
         overview = ui_catalog.vuln_overview_for(db_path, machine_id)
-    except Exception:  # noqa: BLE001
+    except Exception:
         overview = None
     if not overview:
         return
@@ -492,7 +492,7 @@ def render_sca_machine_panel(
         with open_telemetry_db(db_path) as tconn:
             overview = sca.sca_machine_overview(tconn, int(machine_id))
             observations = sca.sca_observation_rows(tconn, int(machine_id))
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         st.warning(f"Não foi possível ler os resultados SCA desta máquina: {exc}")
         return
     render_sca_machine_body(
@@ -529,7 +529,7 @@ def sca_machine_summary(db_path: Any, machine_id: int) -> str:
     try:
         with open_telemetry_db(db_path) as tconn:
             overview = sca.sca_machine_overview(tconn, int(machine_id))
-    except Exception:  # noqa: BLE001
+    except Exception:
         return "Resultados indisponíveis no momento."
     return format_sca_summary(overview)
 
@@ -548,7 +548,7 @@ def _recommendation_columns(name: str, extra: dict[str, Any] | None = None) -> d
         }
         cfg.update(extra or {})
         return cfg
-    except Exception:  # noqa: BLE001
+    except Exception:
         return {}
 
 
@@ -603,17 +603,17 @@ def render_sca_machine_body(
             with db_ctx() as _guide_conn:
                 guidance = sca.sca_rule_guidance(_guide_conn)
                 host_excluded = sca.host_excludes_sca_overall(_guide_conn, machine_id)
-        except Exception:  # noqa: BLE001 - sem banco: usa somente os perfis embutidos
+        except Exception:
             guidance = {}
             try:
                 with db_ctx() as _flag_conn:
                     host_excluded = sca.host_excludes_sca_overall(_flag_conn, machine_id)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 host_excluded = False
     if not guidance:
         try:
             guidance = sca.sca_rule_guidance(None)
-        except Exception:  # noqa: BLE001
+        except Exception:
             guidance = {}
     if host_excluded:
         st.info(
@@ -631,7 +631,7 @@ def render_sca_machine_body(
         for row in failures:
             try:
                 obs = json.loads(row.get("observed_json") or "[]")
-            except Exception:  # noqa: BLE001
+            except Exception:
                 obs = []
             table.append({
                 "Estado": row.get("status"), "Regra": row.get("rule_id"),
@@ -652,13 +652,13 @@ def render_sca_machine_body(
                     _safe_audit(audit_event, "ACK_SCA_RESULT", "sca_rule_results", int(machine_id), {"rule_id": rid})
                     st.success("Falha reconhecida. Se o valor mudar novamente, um novo alerta será gerado.")
                     st.rerun()
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:
                     st.error(f"Não foi possível reconhecer: {exc}")
             with col_exc.popover("Criar exceção manual", width="stretch"):
                 row = next(r for r in failures if str(r.get("rule_id")) == rid)
                 try:
                     obs = json.loads(row.get("observed_json") or "[]")
-                except Exception:  # noqa: BLE001
+                except Exception:
                     obs = []
                 label = st.selectbox("Valor aceito", obs or [row.get("summary") or "regra inteira"], key=f"sca_exc_val_{rid}", persist_state="page") if obs else (row.get("summary") or "regra inteira")
                 reason = st.text_input("Justificativa", key=f"sca_exc_reason_{rid}", max_chars=300, persist_state="page")
@@ -668,7 +668,7 @@ def render_sca_machine_body(
                         _safe_audit(audit_event, "CREATE_SCA_EXCEPTION", "sca_exceptions", int(machine_id), {"rule_id": rid})
                         st.success("Exceção criada. Ela vale a partir da próxima avaliação.")
                         st.rerun()
-                    except Exception as exc:  # noqa: BLE001
+                    except Exception as exc:
                         st.error(f"Não foi possível criar a exceção: {exc}")
     else:
         st.success("Nenhum item fora dos perfis avaliados na última avaliação.")

@@ -23,7 +23,7 @@ import logging
 import os
 import re
 import threading
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from typing import Any
 from urllib.parse import urlparse
 
@@ -42,7 +42,7 @@ _CACHE_LOCK = threading.Lock()
 
 
 def now_stamp() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 # --------------------------------------------------------------------------- schema
@@ -204,7 +204,7 @@ def resolve_profile(conn: Any, profile: str) -> dict[str, Any] | None:
         found = db_profile(conn, name, statuses=("active",))
         if found:
             return found
-    except Exception:  # noqa: BLE001 - banco sem tabela: usa embutido
+    except Exception:
         pass
     try:
         builtin = catalog.load_sca_profile(name)
@@ -222,7 +222,7 @@ def known_profile(conn: Any, profile: str) -> dict[str, Any] | None:
         found = db_profile(conn, name)
         if found:
             return found
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
     try:
         return catalog.load_sca_profile(name)
@@ -427,7 +427,7 @@ def sync_builtin_profiles(conn: Any, *, actor: str = "synapse-bootstrap", auto_a
                                        actor=actor, auto_approve=auto_approve)
             if outcome.get("status") != "unchanged":
                 results.append(outcome)
-        except Exception:  # noqa: BLE001 - um perfil ruim não pode impedir os demais
+        except Exception:
             LOGGER.exception("sca_builtin_sync_failed", extra={"profile": name})
     return results
 
@@ -442,7 +442,7 @@ def _signing_key(conn: Any, fernet: Any) -> bytes:
     if row:
         try:
             return bytes(fernet.decrypt(bytes(row["value_encrypted"])))
-        except Exception:  # noqa: BLE001 - chave ilegível: gera nova
+        except Exception:
             pass
     key = os.urandom(32)
     encrypted = fernet.encrypt(key)
@@ -558,7 +558,7 @@ def fetch_feed_bytes(url: str, timeout: float = 10.0) -> bytes:
     import urllib.request
 
     request = urllib.request.Request(url, headers={"User-Agent": "SynapseAdmin-SCA-Feed/1.0", "Accept": "application/json"})
-    with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310 - URL validada (https)
+    with urllib.request.urlopen(request, timeout=timeout) as response:
         data = response.read(MAX_BUNDLE_BYTES + 1)
     if len(data) > MAX_BUNDLE_BYTES:
         raise ValueError("Feed grande demais.")
@@ -580,7 +580,7 @@ def check_feeds(conn: Any, fernet: Any, settings: dict[str, Any], *, actor: str 
         return report
     try:
         key = _signing_key(conn, fernet)
-    except Exception:  # noqa: BLE001
+    except Exception:
         key = None
     for url in urls:
         entry = {"url": url, "ok": False, "detail": "", "profiles": []}
@@ -595,7 +595,7 @@ def check_feeds(conn: Any, fernet: Any, settings: dict[str, Any], *, actor: str 
                           "profiles": [f"{r['profile']} v{r.get('version')} {r['status']}" for r in results]})
             report["changes"] += sum(1 for r in results if r["status"] in ("active", "pending"))
             report["pending"] += sum(1 for r in results if r["status"] == "pending")
-        except Exception as exc:  # noqa: BLE001 - feed indisponível nunca derruba o servidor
+        except Exception as exc:
             entry["detail"] = str(exc)[:200]
             LOGGER.warning("sca_feed_failed", extra={"url": url, "error": str(exc)[:200]})
         report["sources"].append(entry)
@@ -608,7 +608,7 @@ def feed_due(last_checked: str, hours: int) -> bool:
         parsed = datetime.fromisoformat(str(last_checked).replace("Z", "+00:00"))
     except ValueError:
         return True
-    return datetime.now(timezone.utc) >= parsed + timedelta(hours=max(1, int(hours)))
+    return datetime.now(UTC) >= parsed + timedelta(hours=max(1, int(hours)))
 
 
 def _github_repo(url: Any) -> str:
@@ -632,7 +632,7 @@ def fetch_github_latest_tag(repo: str, timeout: float = 10.0) -> str:
         f"https://api.github.com/repos/{repo}/releases/latest",
         headers={"User-Agent": "SynapseAdmin-SCA-Catalog/1.0", "Accept": "application/vnd.github+json"},
     )
-    with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310 - repo validado (github.com)
+    with urllib.request.urlopen(request, timeout=timeout) as response:
         data = json.loads(response.read(200_000).decode("utf-8", "replace"))
     return str((data or {}).get("tag_name") or "")[:80]
 
@@ -663,7 +663,7 @@ def check_upstream_updates(conn: Any, *, actor: str = "synapse-sca-upstream",
         try:
             latest = fetcher(repo)
             entry.update({"ok": True, "latest": latest})
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             entry["detail"] = str(exc)[:160]
         report["sources"].append(entry)
     report["update_available"] = [
@@ -724,28 +724,28 @@ def maintenance_tick(conn: Any, fernet: Any, *, actor: str = "synapse-catalog-sy
     report: dict[str, Any] = {"builtin": [], "feed": None, "upstream": None}
     try:
         report["builtin"] = sync_builtin_profiles(conn, actor=actor, auto_approve=bool(settings["auto_approve_builtin"]))
-    except Exception:  # noqa: BLE001
+    except Exception:
         LOGGER.exception("sca_builtin_sync_failed")
     urls = [url for url in (valid_feed_url(entry) for entry in settings["feed_urls"]) if url]
     if urls and feed_due(settings["last_feed_check"], int(settings["feed_check_hours"])):
         try:
             report["feed"] = check_feeds(conn, fernet, settings, actor=actor)
-        except Exception:  # noqa: BLE001
+        except Exception:
             LOGGER.exception("sca_feed_check_failed")
         settings["last_feed_check"] = report["feed"]["checked_at"] if report.get("feed") else now_stamp()
         try:
             security_sca.store_sca_settings(conn, fernet, settings, actor=actor)
-        except Exception:  # noqa: BLE001
+        except Exception:
             LOGGER.warning("sca_settings_feed_stamp_failed")
     if feed_due(settings.get("last_upstream_check") or "", int(settings["feed_check_hours"])):
         try:
             report["upstream"] = check_upstream_updates(conn, actor=actor)
-        except Exception:  # noqa: BLE001
+        except Exception:
             LOGGER.exception("sca_upstream_check_failed")
         settings["last_upstream_check"] = (report.get("upstream") or {}).get("checked_at") or now_stamp()
         try:
             security_sca.store_sca_settings(conn, fernet, settings, actor=actor)
-        except Exception:  # noqa: BLE001
+        except Exception:
             LOGGER.warning("sca_settings_upstream_stamp_failed")
     conn.commit()
     return report

@@ -146,7 +146,7 @@ def _rule_form(
     act = _decode(rule.get("actions_json") if "actions_json" in rule else rule.get("actions"))
     client_names = {int(c.get("id") or 0): client_selector_label(c) for c in scoped_clients}
     host_by_key = {h["key"]: h for h in hosts}
-    k = lambda field: f"{form_key}_{field}_{suffix}"  # noqa: E731
+    k = lambda field: f"{form_key}_{field}_{suffix}"
     seed = f"{form_key}_seed_{suffix}"
     if not st.session_state.get(seed):
         client_ids = [i for i in cond.get("client_ids", []) if i in client_names]
@@ -218,9 +218,9 @@ def _rule_form(
     item_pat = c7.text_input("Nome do item (regex)", value=str(cond.get("item_pattern") or ""),
                              placeholder="papel|toner", max_chars=200, key=k("itempat"))
     c8, c9 = st.columns(2)
-    sel_kinds = c8.multiselect("Tipo de item", list(bh.ITEM_KIND_KEYS), default=[x for x in cond.get("item_kinds", [])],
+    sel_kinds = c8.multiselect("Tipo de item", list(bh.ITEM_KIND_KEYS), default=list(cond.get("item_kinds", [])),
                                format_func=lambda x: bh.ITEM_KIND_LABELS.get(x, x), placeholder=_KINDS_PLACEHOLDER, key=k("kinds"))
-    sel_states = c9.multiselect("Estado de origem", list(bh.STATES), default=[x for x in cond.get("states", [])],
+    sel_states = c9.multiselect("Estado de origem", list(bh.STATES), default=list(cond.get("states", [])),
                                 placeholder=_STATES_PLACEHOLDER, key=k("states"))
 
     st.markdown("**Exceções — quem fica de fora**")
@@ -306,7 +306,7 @@ def _collect_tags_and_categories(main_conn: Any, machine_ids: list[int]) -> tupl
     try:
         rows = main_conn.execute("SELECT DISTINCT tag FROM monitoring_host_tags ORDER BY tag").fetchall()
         tags = {str(r["tag"]) for r in rows if str(r["tag"] or "").strip()}
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
     try:
         placeholders = ",".join("%s" for _ in machine_ids[:500])
@@ -314,7 +314,7 @@ def _collect_tags_and_categories(main_conn: Any, machine_ids: list[int]) -> tupl
             f"SELECT DISTINCT category FROM machines WHERE id IN ({placeholders}) AND category IS NOT NULL", machine_ids[:500]
         ).fetchall()
         categories = {str(r["category"]) for r in rows if str(r["category"] or "").strip()}
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
     return sorted(tags, key=str.casefold), sorted(categories, key=str.casefold)
 

@@ -12,7 +12,7 @@ try:
     txt = open(target, "r", encoding="utf-8", errors="ignore").read()
 except Exception:
     sys.exit(0)
-blocks = re.findall(r"lease\s+([0-9.]+)\s*\{([^}]*)\}", txt, re.S)
+blocks = re.findall(r"lease\s+([0-9.]+)\s*\{([^}]*)\}", txt, re.DOTALL)
 active = set()
 for ip, body in blocks:
     if "binding state active;" in body:

@@ -3,7 +3,7 @@
 
 import json
 import math
-from datetime import datetime, timezone
+from datetime import datetime, timezone, UTC
 
 import pytest
 
@@ -44,7 +44,7 @@ def test_discovery_retention_clamps_days_and_preserves_history_via_update():
         def __init__(self): self.sql = ""; self.params = None
         def execute(self, sql, params): self.sql, self.params = sql, params; return Result()
     conn = Conn()
-    now = datetime(2026, 12, 20, tzinfo=timezone.utc)
+    now = datetime(2026, 12, 20, tzinfo=UTC)
     assert telemetry.prune_discovered_entities(conn, retention_days=0, now=now) == 3
     assert "UPDATE discovered_entities" in conn.sql and "DELETE" not in conn.sql
     assert conn.params[1].startswith("2026-12-19")  # bounded minimum is one day

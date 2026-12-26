@@ -20,8 +20,9 @@ import math
 import re
 import urllib.error
 import urllib.request
-from datetime import datetime, timedelta, timezone
-from typing import Any, Callable
+from datetime import datetime, timedelta, UTC
+from typing import Any
+from collections.abc import Callable
 
 LOGGER = logging.getLogger("synapse_sca_vuln")
 
@@ -52,7 +53,7 @@ def osv_query_batch(queries: list[dict[str, Any]], timeout: float = 8.0) -> list
         f"{OSV_API}/querybatch", data=body, method="POST",
         headers={"Content-Type": "application/json", "User-Agent": "SynapseAdmin-SCA-Vuln/1.0"},
     )
-    with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310 - endpoint fixo https
+    with urllib.request.urlopen(request, timeout=timeout) as response:
         payload = json.loads(response.read(8 << 20).decode("utf-8"))
     results = payload.get("results") if isinstance(payload, dict) else None
     return results if isinstance(results, list) else []
@@ -62,7 +63,7 @@ def osv_get_vuln(vuln_id: str, timeout: float = 8.0) -> dict[str, Any]:
     request = urllib.request.Request(
         f"{OSV_API}/vulns/{vuln_id}", headers={"User-Agent": "SynapseAdmin-SCA-Vuln/1.0"},
     )
-    with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310
+    with urllib.request.urlopen(request, timeout=timeout) as response:
         payload = json.loads(response.read(2 << 20).decode("utf-8"))
     return payload if isinstance(payload, dict) else {}
 
@@ -267,7 +268,7 @@ def ecosystem_for(distro: str, release: str) -> str:
 
 
 def qkey(ecosystem: str, name: str, version: str) -> str:
-    return hashlib.sha256(f"{ecosystem}\n{name}\n{version}".encode("utf-8")).hexdigest()[:40]
+    return hashlib.sha256(f"{ecosystem}\n{name}\n{version}".encode()).hexdigest()[:40]
 
 
 def _fresh(stamp: str, hours: int) -> bool:
@@ -278,8 +279,8 @@ def _fresh(stamp: str, hours: int) -> bool:
     except ValueError:
         return False
     if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return datetime.now(timezone.utc) - timedelta(hours=hours) < parsed
+        parsed = parsed.replace(tzinfo=UTC)
+    return datetime.now(UTC) - timedelta(hours=hours) < parsed
 
 
 def _sanitize_inventory(raw: Any) -> dict[str, Any] | None:
@@ -502,7 +503,7 @@ def process_vuln_inventory(
         # Somente transição de estado gera evento/notificação; mudança de texto não.
         changed = prev is None or str(prev.get("status") or "") != status
         if changed:
-            fingerprint = hashlib.sha256(f"vuln|{machine_id}|{hit['id']}|{hit['package']}".encode("utf-8")).hexdigest()
+            fingerprint = hashlib.sha256(f"vuln|{machine_id}|{hit['id']}|{hit['package']}".encode()).hexdigest()
             cur = tconn.execute(
                 "INSERT INTO security_alert_events(machine_id,client_id,event_fingerprint,status,summary,metrics_json,created_at) "
                 "VALUES(%s,%s,%s,%s,%s,%s,%s) RETURNING id",
@@ -532,7 +533,7 @@ def process_vuln_inventory(
     crit_or_high = counts["critical"] + counts["high"]
     overall = "CRIT" if crit_or_high else ("WARN" if (counts["medium"] + counts["low"]) else "OK")
     summary_status = overall
-    summary_text = (
+    (
         f"{len(hits)} aviso(s) em {len(inventory['packages'])} pacote(s) · crítico {counts['critical']} · alto {counts['high']} · "
         f"médio {counts['medium']} · baixo {counts['low']}" + (" (lista limitada)" if len(hits) > len(selected) else "")
     )

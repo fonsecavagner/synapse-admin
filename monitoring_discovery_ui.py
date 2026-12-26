@@ -4,7 +4,8 @@
 """Pure helpers for the client → host → entity discovery-review selectors."""
 from __future__ import annotations
 
-from typing import Any, Iterable
+from typing import Any
+from collections.abc import Iterable
 
 
 def filter_discovered_entities(

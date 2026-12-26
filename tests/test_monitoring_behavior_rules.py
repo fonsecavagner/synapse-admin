@@ -343,7 +343,7 @@ def test_hosts_for_clients_filters_by_selected_clients():
 # --- formulário (AppTest) --------------------------------------------------------------------
 
 def _form_app(st=None, seed_clients=None):
-    import streamlit as st  # noqa: F811 - o AppTest injeta o módulo no script
+    import streamlit as st
     import monitoring_behavior_ui as ui
     if seed_clients is not None:
         st.session_state["t_form_clients_t"] = list(seed_clients)

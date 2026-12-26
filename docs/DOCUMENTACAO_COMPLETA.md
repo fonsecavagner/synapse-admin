@@ -34,7 +34,7 @@ Esta distribuição é para **instalação nova**. O bootstrap cria os schemas e
 
 Siga [INSTALACAO_SERVIDOR_E_CONFIGURACAO.md](INSTALACAO_SERVIDOR_E_CONFIGURACAO.md). O guia Linux é o procedimento de produção recomendado; o Windows suporta execução local ou implantação atrás de proxy HTTPS. Consulte [INSTALACAO_LINUX.md](INSTALACAO_LINUX.md) e [INSTALACAO_WINDOWS.md](INSTALACAO_WINDOWS.md) para detalhes.
 
-Requisitos: Python **3.10 ou superior**, `venv`, `pip`, PostgreSQL com acesso permitido e `pg_dump`/`pg_restore` para backup. No Linux, o launcher exige OpenSSL para validar o par TLS. Capacidade depende da quantidade de agentes, histórico e backups; o guia recomenda como ponto de partida 2 vCPUs, 2 GB de RAM e 10 GB livres. Go **1.24+** é necessário somente para recompilar o agente; os clientes recebem binário estático.
+Requisitos: Python **3.12 ou superior**, `venv`, `pip`, PostgreSQL com acesso permitido e `pg_dump`/`pg_restore` para backup. No Linux, o launcher exige OpenSSL para validar o par TLS. Capacidade depende da quantidade de agentes, histórico e backups; o guia recomenda como ponto de partida 2 vCPUs, 2 GB de RAM e 10 GB livres. Go **1.27.5+** é necessário somente para recompilar o agente; os clientes recebem binário estático.
 
 ```bash
 sudo apt install python3-venv python3-pip postgresql postgresql-client unzip
@@ -463,6 +463,26 @@ Em **Configurações → Email do sistema** havia duas seções de configuraçã
 - **Cancelar:** novo botão ao lado de **Registrar atividade** limpa os campos sem gravar, com o aviso *Formulário limpo. Nada foi registrado.*
 - **Concluir edição:** libera o bloqueio, limpa o formulário, fecha o chamado e volta à lista com o aviso *Edição concluída, bloqueio liberado e formulário limpo.*
 - **Como funciona:** `reset_ticket_activity_form(tid)` incrementa uma geração (`ticket_activity_gen_{tid}`) usada nas chaves dos widgets. Só apagar as chaves não bastava, porque no rerun do fragmento o navegador reenvia o valor antigo dos campos; com chaves novas os widgets nascem vazios sem o erro `cannot be modified after the widget is instantiated`.
+
+## Versão 1.6.33 · Revisão técnica: regras aplicadas na ingestão, desempenho, código limpo e dependências
+
+Esta versão aplica o plano do relatório de revisão técnica (`Revisao-Tecnica-1.6.32.pdf`). Não há mudança de tela; o foco é comportamento das regras, banco, segurança e manutenção.
+
+**Regras de limiar e de comportamento na ingestão.** Até a 1.6.32, os problemas gravados a cada telemetria (`_record_ingest_problems`) e os problemas SNMP (`_record_snmp_problems`) não levavam o nome e os rótulos do host. Por isso, as regras por **host**, por **rótulo (tag)** e por **tipo de item** só valiam na tela de Problemas (snapshot) e não no momento em que o problema era gravado. Agora a ingestão chama `host_context` e grava `host_label`, `tags` e `item_name` (o nome curto do item, sem o prefixo do host, por exemplo *Disco · /*, *CPU*, *Agente* ou o nome do alvo SNMP). Com isso, a ordem **padrão < máquina < regra** vale do mesmo jeito no painel e na ingestão, e as regras de comportamento (severidade, notificação, chamado, SLA e saúde do host) recebem o item curto e a tag que o operador configurou.
+
+**Tipo de item pelo nome (`item_kind`).** O SLA, as regras por tipo e os relatórios dependem de saber se um item é CPU, RAM, disco, rede, processo e assim por diante. Quando o item vem de check nativo, de plugin ou de alvo SNMP, não existe um "tipo" na telemetria, só o rótulo. Agora o rótulo é lido do fim para o começo, segmento por segmento (separador " · "), e a primeira parte reconhecida define o tipo (por exemplo *Desk01 · Disco · /* → disco, *Serviço · sshd* → serviço). Itens que não batem com nenhum nome continuam com o tipo padrão.
+
+**Desempenho.** A atualização de alertas financeiros (`refresh_payment_notifications`) rodava a cada interação da tela, consultando todos os clientes do usuário. Agora ela roda no máximo a cada **10 minutos** por usuário; se falhar, fica registrado na auditoria (`PAYMENT_ALERT_REFRESH_FAILED`) e é tentada de novo na próxima interação. As gravações linha a linha na avaliação SCA (resultados por regra, aprendizado de exceções), na classificação dos chamados (campos encadeados) e na descoberta de itens passaram a usar gravação em lote (`executemany`, novo módulo `db_batch.py`), o que reduz a quantidade de idas ao banco por ciclo.
+
+**Código limpo.** Removidos imports e variáveis sem uso, código morto (`password_key` duplicada), o bloco `if True:` da auditoria de segurança e a captura silenciosa de erro na gravação de problemas SNMP (agora gera log). Exceções levantadas dentro de `except` usam `from None` para não expor o rastreamento interno. Construtores de problema unificados em `monitoring_operations` (`item_problem`, `plugin_problem`, `host_agent_problem`, `snmp_target_problem`), usados pelo painel e pela ingestão. `metric_direction` e `load_profile_rule_ids` têm uma única implementação; o rodapé "Página N" dos PDFs é um helper comum (`report_layout.pdf_page_footer`).
+
+**Segurança.** O nome do schema usado em `database.connect` passa por validação e por `sql.Identifier`. Gráficos salvos (Meus gráficos) só aceitam chaves de série conhecidas: métricas do catálogo do sistema e `cpu_percent`/`ram_percent` para SNMP. Antes, a chave salva virava nome de coluna na consulta.
+
+**Dependências.** Atualizadas para as versões maiores atuais: `cryptography` 51, `pandas` 3, `reportlab` 5 e `plotly` 7 (testadas com a suíte completa e com navegação pelas telas). `requirements.lock` regenerado com hashes. `pip-audit` não aponta vulnerabilidade corrigível; permanece apenas o aviso da Pillow 13.0.0 (CVE-2026-137940), sem versão corrigida publicada. O agente foi recompilado com Go **1.27.5** (`go.mod` alinhado); a versão do agente continua 1.6.7, porque não houve mudança no código dele. Datas em UTC passam a usar `datetime.UTC`.
+
+**Requisitos.** O servidor exige **Python 3.12+** (antes 3.10+) e o agente exige **Go 1.27.5+** para recompilação.
+
+**Testes.** 763 testes e 44 subtests passam. Novos: `tests/test_ingest_rules_application.py` (regras por host/rótulo aplicadas na ingestão, item curto no comportamento, `item_kind`), `tests/test_payment_alert_throttle.py` (limite de 10 minutos e nova tentativa após falha), `tests/test_db_batch.py` e `tests/test_unified_builders.py` (construtores comuns, validação de schema e de chaves de série).
 
 ## Versão 1.6.32 · Regras com SNMP, Administração em subabas e checks nativos em Modelos prontos
 

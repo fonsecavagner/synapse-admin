@@ -29,7 +29,7 @@ ALLOWED = {
 def main():
     import re
     lock = open("requirements.lock", encoding="utf-8").read()
-    locked = sorted({m.group(1).replace("_", "-") for m in re.finditer(r"^([A-Za-z0-9_.-]+)==", lock, re.M)})
+    locked = sorted({m.group(1).replace("_", "-") for m in re.finditer(r"^([A-Za-z0-9_.-]+)==", lock, re.MULTILINE)})
     result = subprocess.run([sys.executable, "-m", "piplicenses", "--format=json", "--packages", *locked], check=True, capture_output=True, text=True)
     packages = json.loads(result.stdout)
     bad = [(p["Name"], p.get("License", "UNKNOWN")) for p in packages if not any(allowed.lower() in p.get("License", "UNKNOWN").strip().lower() for allowed in ALLOWED)]

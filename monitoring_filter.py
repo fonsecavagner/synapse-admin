@@ -10,7 +10,8 @@ que recebem a conexão aberta pelo chamador.
 """
 from __future__ import annotations
 
-from typing import Any, Iterable
+from typing import Any
+from collections.abc import Iterable
 
 ALL_CLIENTS_LABEL = "Todos os clientes"
 GLOBAL_FILTER_KEY = "mon_global_client"

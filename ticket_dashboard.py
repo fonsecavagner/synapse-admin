@@ -5,7 +5,8 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Callable, Iterable
+from typing import Any
+from collections.abc import Callable, Iterable
 
 
 TICKET_QUEUE_CATEGORIES = (

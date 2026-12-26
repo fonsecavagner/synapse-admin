@@ -10,7 +10,8 @@ Importing again only adds what is missing (idempotent).
 """
 from __future__ import annotations
 
-from typing import Any, Iterable, Mapping
+from typing import Any
+from collections.abc import Mapping
 
 ROOT_FIELD = "Tipo de suporte"
 SYSTEM_FIELD = "Sistema ou serviço"

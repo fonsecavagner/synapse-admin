@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from client_scope import client_selector_options
 from server_time import format_server_datetime
 from typing import Any
@@ -137,7 +137,7 @@ def load_monitoring_snapshot_for_reports(
                     batch,
                 ))
 
-    now_dt = datetime.now(timezone.utc)
+    now_dt = datetime.now(UTC)
     enriched: list[dict[str, Any]] = []
     for reg in regs:
         mid = int(reg["machine_id"])
@@ -154,7 +154,7 @@ def load_monitoring_snapshot_for_reports(
 def _load_period_stats(db_path, machine_ids: list[int], window_hours: int) -> dict[int, dict[str, Any]]:
     if not machine_ids:
         return {}
-    since_iso = (datetime.now(timezone.utc) - timedelta(hours=int(window_hours))).strftime("%Y-%m-%dT%H:%M:%SZ")
+    since_iso = (datetime.now(UTC) - timedelta(hours=int(window_hours))).strftime("%Y-%m-%dT%H:%M:%SZ")
     out: dict[int, dict[str, Any]] = {}
     with open_telemetry_db(db_path) as tconn:
         for batch in _id_batches(machine_ids):
@@ -180,7 +180,7 @@ def _load_period_stats(db_path, machine_ids: list[int], window_hours: int) -> di
 def _load_recent_events(db_path, machine_ids: list[int], window_hours: int, limit: int = 80) -> list[dict[str, Any]]:
     if not machine_ids or limit <= 0:
         return []
-    since_iso = (datetime.now(timezone.utc) - timedelta(hours=int(window_hours))).strftime("%Y-%m-%dT%H:%M:%SZ")
+    since_iso = (datetime.now(UTC) - timedelta(hours=int(window_hours))).strftime("%Y-%m-%dT%H:%M:%SZ")
     candidates: list[dict[str, Any]] = []
     with open_telemetry_db(db_path) as tconn:
         for batch in _id_batches(machine_ids):
@@ -322,7 +322,7 @@ def _build_sca_report(*, mode: str, scoped_machines: list[dict[str, Any]], db_pa
     import security_sca as sca
 
     mids = [int(m["machine_id"]) for m in scoped_machines]
-    since_iso = (datetime.now(timezone.utc) - timedelta(hours=int(window_hours))).strftime("%Y-%m-%dT%H:%M:%SZ")
+    since_iso = (datetime.now(UTC) - timedelta(hours=int(window_hours))).strftime("%Y-%m-%dT%H:%M:%SZ")
     bundle: dict[str, Any] = {"latest": {}, "results": {}, "exceptions": {}, "history": []}
     control_rows: list[dict[str, Any]] | None = None
     controls_error = ""
@@ -333,7 +333,7 @@ def _build_sca_report(*, mode: str, scoped_machines: list[dict[str, Any]], db_pa
                 try:
                     with db_ctx() as conn:
                         control_rows = sca.sca_controls_report(tconn, conn, mids)
-                except Exception as exc:  # noqa: BLE001 - relatório segue sem a seção de controles
+                except Exception as exc:
                     control_rows = None
                     controls_error = str(exc)[:160]
 
@@ -344,7 +344,7 @@ def _build_sca_report(*, mode: str, scoped_machines: list[dict[str, Any]], db_pa
             with db_ctx() as conn:
                 guide = sca.sca_rule_guidance(conn) or guide
                 exclude_map = sca.host_exclude_sca_overall_map(conn, mids)
-        except Exception:  # noqa: BLE001 - mantém orientação embutida e sem flag
+        except Exception:
             exclude_map = {}
 
     scope_label = _sca_scope_label(scoped_machines, client_id)

@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-import monitoring_ui  # noqa: E402
+import monitoring_ui
 
 DASHBOARD_SOURCE = (ROOT / "client_dashboard_ui.py").read_text(encoding="utf-8")
 UI_SOURCE = (ROOT / "monitoring_ui.py").read_text(encoding="utf-8")

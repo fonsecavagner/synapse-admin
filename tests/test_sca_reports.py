@@ -5,16 +5,15 @@
 
 from __future__ import annotations
 
-import os
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, UTC
 
 import pytest
 
 psycopg = pytest.importorskip("psycopg")
 from test_sca_catalog_store import pg  # noqa: F401 - fixture PostgreSQL temporário
 
-import security_sca as sca  # noqa: E402
-import monitoring_reports as reports  # noqa: E402
+import security_sca as sca
+import monitoring_reports as reports
 
 AppTest = pytest.importorskip("streamlit.testing.v1").AppTest
 
@@ -32,7 +31,7 @@ def _seed(pg):
     pg.execute("CREATE SCHEMA IF NOT EXISTS telemetry")
     pg.execute("CREATE TABLE IF NOT EXISTS public.machines(id INTEGER PRIMARY KEY)")
     pg.execute("INSERT INTO public.machines(id) VALUES (1),(2),(3) ON CONFLICT DO NOTHING")
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     t1 = (now - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
     t0 = (now - timedelta(hours=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
     old = (now - timedelta(hours=40)).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -80,7 +79,7 @@ def test_report_bundle_reads_latest_results_exceptions_and_history(pg):
     dsn = _seed(pg)
     from telemetry import open_telemetry_db
 
-    since = (datetime.now(timezone.utc) - timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    since = (datetime.now(UTC) - timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%SZ")
     with open_telemetry_db(dsn) as tconn:
         bundle = sca.sca_report_bundle(tconn, [1, 2, 3], since_iso=since)
     assert bundle["latest"][1]["score"] == 70

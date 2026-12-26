@@ -7,11 +7,9 @@ from __future__ import annotations
 import json
 import hashlib
 import re
-import secrets
 import threading
 
-import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from typing import Any
 
 from smtp_settings import normalize_accounts_payload, pick_active_smtp_account
@@ -329,7 +327,7 @@ def save_monitoring_alert_config(conn: Any, fernet: Fernet, cfg: dict[str, Any])
     if isinstance(cfg.get("email_recipients"), (str, list)):
         clean["email_recipients"] = parse_email_recipients(cfg["email_recipients"])
     enc = fernet.encrypt(json.dumps(clean, separators=(",", ":")).encode("utf-8"))
-    stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    stamp = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     conn.execute(
         """
         INSERT INTO integration_settings(setting_key, value_encrypted, updated_at)
@@ -448,7 +446,7 @@ def _in_maintenance_window(cfg: dict[str, Any], now: datetime | None = None) -> 
     start, end = str(cfg.get("maintenance_start") or ""), str(cfg.get("maintenance_end") or "")
     if not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", start) or not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", end):
         return False
-    now = now or datetime.now(timezone.utc)
+    now = now or datetime.now(UTC)
     minute = now.hour * 60 + now.minute
     start_min = int(start[:2]) * 60 + int(start[3:])
     end_min = int(end[:2]) * 60 + int(end[3:])
@@ -647,7 +645,7 @@ def _schema_key(conn: Any) -> str:
     try:
         info = conn.info
         return f"{info.host}:{info.port}/{info.dbname}"
-    except Exception:  # noqa: BLE001
+    except Exception:
         return None
 
 
@@ -746,7 +744,7 @@ def clear_pending_monitoring_notifications(
 ) -> dict[str, int]:
     """Remove pending/sending rows (``duplicate_only`` keeps one per alert identity)."""
     _ensure_notification_tables(telemetry_conn)
-    now = now or datetime.now(timezone.utc)
+    now = now or datetime.now(UTC)
     stamp = now.strftime("%Y-%m-%dT%H:%M:%SZ")
     rows = [dict(row) for row in telemetry_conn.execute(
         "SELECT id,batch_key,machine_id,notification_host_id,target_kind,target_name,service_name,"
@@ -871,7 +869,7 @@ def flush_pending_monitoring_notifications(
 ) -> int:
     """Send due buffered events. Claims queue rows transactionally and retries failures with backoff."""
     _ensure_notification_tables(telemetry_conn)
-    now = now or datetime.now(timezone.utc)
+    now = now or datetime.now(UTC)
     stamp = now.strftime("%Y-%m-%dT%H:%M:%SZ")
     base_cfg = load_monitoring_alert_config(main_conn, fernet)
     reset_stale_sending_notifications(telemetry_conn, now)
@@ -1119,7 +1117,7 @@ def _apply_behavior_to_notification(
                     "item_kind": item_kind("", service_name or target_name, target_kind),
                     "state": str(new_status or "").upper(),
                 })
-        except Exception:  # noqa: BLE001 - regras nunca impedem a notificação por falha própria
+        except Exception:
             behavior = {}
     if behavior.get("open_tickets") is False:
         result["behavior_ticket_allowed"] = False
@@ -1262,13 +1260,13 @@ def dispatch_monitoring_alerts(
             cancelled_pending = int(pending_rows[0] if pending_rows else 0)
             telemetry_conn.execute(
                 "UPDATE monitoring_notification_queue SET status='discarded',sent_at=%s,last_error='Estado do alvo mudou antes da entrega' WHERE machine_id=%s AND target_kind=%s AND COALESCE(NULLIF(service_name,''),target_name)=%s AND status='pending'",
-                (datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), int(machine_id), str(target_kind), state_key),
+                (datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"), int(machine_id), str(target_kind), state_key),
             )
             transition_is_flapping = _record_and_check_flapping(
                 telemetry_conn, machine_id=machine_id, client_id=client_id,
                 target_kind=str(target_kind), target_name=state_key,
                 previous_status=previous_status, new_status=new_status, rule=policy,
-                now=datetime.now(timezone.utc),
+                now=datetime.now(UTC),
             )
             if cancelled_pending and str(new_status).upper() == "OK":
                 # Atraso de recuperação: não enviar recuperação isolada para um
@@ -1349,7 +1347,7 @@ def dispatch_monitoring_alerts(
             return result
         if mode in ("count", "window", "count_window") and telemetry_conn is not None:
             _ensure_notification_tables(telemetry_conn)
-            now = datetime.now(timezone.utc)
+            now = datetime.now(UTC)
             stamp = now.strftime("%Y-%m-%dT%H:%M:%SZ")
             state_key = str(service_name or target_name)[:200]
             key_src = "|".join((str(machine_id), str(target_kind), state_key, str(new_status).upper(), str(policy.get("id", "default")), mode, str(policy.get("batch_count")), str(policy.get("window_seconds"))))
@@ -1358,7 +1356,7 @@ def dispatch_monitoring_alerts(
                 first = telemetry_conn.execute(
                     "SELECT MIN(created_at) FROM monitoring_notification_queue WHERE batch_key=%s AND status='pending'", (batch_key,)
                 ).fetchone()[0]
-                due = datetime.strptime(first, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc) if first else now
+                due = datetime.strptime(first, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC) if first else now
                 due_at = (due + timedelta(seconds=int(policy.get("window_seconds", 60)))).strftime("%Y-%m-%dT%H:%M:%SZ")
             else:
                 due_at = stamp
@@ -1402,7 +1400,7 @@ def dispatch_monitoring_alerts(
         # process the same sample must not deliver the same CRIT -> OK twice.
         if cooldown_min > 0 and telemetry_conn is not None and str(previous_status or "") and str(new_status or ""):
             _ensure_dispatch_table(telemetry_conn)
-            since = (datetime.now(timezone.utc) - timedelta(minutes=cooldown_min)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            since = (datetime.now(UTC) - timedelta(minutes=cooldown_min)).strftime("%Y-%m-%dT%H:%M:%SZ")
             evt_code = f"alert_sent:{target_kind}:{target_name}:{new_status}"
             recent = telemetry_conn.execute(
                 "SELECT 1 FROM monitoring_alert_dispatches WHERE machine_id=%s AND dispatch_key=%s AND created_at>=%s LIMIT 1",
@@ -1466,7 +1464,7 @@ def dispatch_monitoring_alerts(
                 previous_status,
                 new_status,
                 f"Notificado via Telegram={result['sent_telegram']} / E-mail={result['sent_email']}",
-                datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
             ),
         )
         telemetry_conn.commit()

@@ -74,7 +74,7 @@ def build_rest_api_check(
         ipaddress.ip_address(clean_host)
     except ValueError:
         if not _HOST_RE.fullmatch(clean_host):
-            raise ValueError("Host REST inválido; use FQDN ou IP literal.")
+            raise ValueError("Host REST inválido; use FQDN ou IP literal.") from None
     try:
         if isinstance(port, bool) or isinstance(timeout_seconds, bool):
             raise ValueError("Porta ou timeout não podem ser booleanos.")

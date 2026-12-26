@@ -4,6 +4,8 @@
 """Asymmetric per-agent key negotiation, revocation, telemetry storage, and health evaluation."""
 from __future__ import annotations
 
+from db_batch import executemany
+
 import ast
 import base64
 import hashlib
@@ -21,7 +23,7 @@ import threading
 import time
 import uuid
 from contextlib import ExitStack, contextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from pathlib import Path
 from collections.abc import Callable, Iterable
 from typing import Any
@@ -36,6 +38,7 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from agent_release import find_agent_release_asset, load_agent_release
 from monitoring_check_templates import normalize_rest_api_checks
+import telemetry_alerts
 from telemetry_alerts import (
     build_health_alert,
     describe_state_changes,
@@ -119,7 +122,7 @@ SYSTEM_METRIC_CATALOG = {
 
 
 def utc_now_iso() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def validate_snmp_test_payload(payload: dict[str, Any]) -> tuple[str, dict[str, Any]]:
@@ -151,7 +154,7 @@ def parse_iso_utc(value: str | None) -> datetime | None:
         if raw.endswith("Z"):
             return datetime.fromisoformat(raw[:-1] + "+00:00")
         dt = datetime.fromisoformat(raw)
-        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+        return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
     except ValueError:
         return None
 
@@ -185,7 +188,7 @@ def derive_session_key(
     agent_uuid: str,
     key_generation: int,
 ) -> bytes:
-    info = f"{PROTOCOL_INFO_PREFIX}|{agent_uuid}|{int(key_generation)}".encode("utf-8")
+    info = f"{PROTOCOL_INFO_PREFIX}|{agent_uuid}|{int(key_generation)}".encode()
     hkdf = HKDF(algorithm=hashes.SHA256(), length=32, salt=salt, info=info)
     return hkdf.derive(shared_secret)
 
@@ -327,7 +330,7 @@ _SECURITY_SCAN_SERVICE_ARGS = ("SCA%", "VULN%")
 
 def _is_security_scan_service(service_name: Any) -> bool:
     name = str(service_name or "")
-    return name.startswith("SCA") or name.startswith("VULN")
+    return name.startswith(("SCA", "VULN"))
 
 
 def _prune_monitoring_service_statuses(
@@ -658,7 +661,7 @@ def acquire_client_dashboard_edit_lock(
     if isinstance(lease_seconds, bool) or not isinstance(lease_seconds, (int, float)) or not 1 <= lease_seconds <= 86400:
         raise ValueError("lease_seconds deve estar entre 1 e 86400.")
     now = time.time()
-    updated = datetime.now(timezone.utc).isoformat()
+    updated = datetime.now(UTC).isoformat()
     cur = conn.execute(
         """INSERT INTO app.client_dashboard_edit_locks
            (dashboard_id, token_hash, owner, expires_at, updated_at) VALUES (%s,%s,%s,%s,%s)
@@ -700,7 +703,7 @@ def save_client_dashboard_draft(
     if len(serialized.encode("utf-8")) > _MAX_DASHBOARD_DRAFT_BYTES:
         raise ValueError("payload excede 6 MiB.")
     now = time.time()
-    updated = datetime.now(timezone.utc).isoformat()
+    updated = datetime.now(UTC).isoformat()
     cur = conn.execute(
         """UPDATE app.client_dashboard_edit_locks SET expires_at=%s, updated_at=%s
            WHERE dashboard_id=%s AND token_hash=%s AND expires_at>%s""",
@@ -1240,7 +1243,7 @@ def save_machine_dashboard_preferences(
         """INSERT INTO machine_dashboard_preferences(machine_id, visible_fields_json, updated_at)
         VALUES(%s,%s,%s) ON CONFLICT(machine_id) DO UPDATE SET
         visible_fields_json=excluded.visible_fields_json, updated_at=excluded.updated_at""",
-        (int(machine_id), json.dumps(safe_fields, separators=(",", ":")), datetime.now(timezone.utc).isoformat()),
+        (int(machine_id), json.dumps(safe_fields, separators=(",", ":")), datetime.now(UTC).isoformat()),
     )
 
 
@@ -1299,7 +1302,7 @@ def save_snmp_dashboard_preferences(
             updated_at=excluded.updated_at
         """,
         (int(client_id), int(collector_machine_id), str(target_name)[:100], safe_type,
-         json.dumps(safe_fields, separators=(",", ":")), datetime.now(timezone.utc).isoformat()),
+         json.dumps(safe_fields, separators=(",", ":")), datetime.now(UTC).isoformat()),
     )
 
 
@@ -1342,7 +1345,6 @@ def normalize_snmp_monitoring_policy(raw: dict[str, Any] | str | None) -> dict[s
 def snmp_enabled_monitoring_items(result: dict[str, Any], raw_policy: dict[str, Any] | str | None) -> list[dict[str, str]]:
     """List countable SNMP item states, excluding every administratively disabled item."""
     rules = normalize_snmp_monitoring_policy(raw_policy)["items"]
-    rank = {"OK": 0, "WARN": 1, "CRIT": 2}
     output: list[dict[str, str]] = []
 
     def add(key: str, label: str, raw_state: Any, cause: str = "") -> None:
@@ -1864,22 +1866,8 @@ def normalize_agent_item_rules(raw: Any) -> dict[str, dict[str, Any]]:
 
 
 def metric_direction(metric: dict[str, Any]) -> str:
-    """Direção dos limiares de uma métrica de plugin: ``min`` (alerta quando o valor fica
-    NO limiar ou abaixo, ex. espaço livre) ou ``max`` (alerta quando fica NO limiar ou
-    acima, ex. uso de CPU). O agente envia ``dir`` explicitamente (limiares ``~`` no
-    performance data); sem ``dir``, usa-se a convenção do performance data (crit < warn =
-    mínimo). Métricas sem limiar algum são ``max``, mas sem limiar nada é avaliado."""
-    raw = str(metric.get("dir") or "").strip().lower() if isinstance(metric, dict) else ""
-    if raw in ("min", "lower", "<"):
-        return "min"
-    if raw in ("max", "upper", ">"):
-        return "max"
-    if isinstance(metric, dict):
-        warn = _item_rule_limit(metric.get("warn"))
-        crit = _item_rule_limit(metric.get("crit"))
-        if warn is not None and crit is not None and crit < warn:
-            return "min"
-    return "max"
+    """Direção dos limiares (fonte única: ``telemetry_alerts.metric_direction``)."""
+    return telemetry_alerts.metric_direction(metric)
 
 
 def limit_breached(value: float, limit: float | None, direction: str) -> bool:
@@ -2450,7 +2438,7 @@ def provision_agent_registration(
     token_hash = hash_enrollment_token(raw_token)
     stamp = utc_now_iso()
     expires_at = (
-        datetime.now(timezone.utc) + timedelta(hours=max(1, min(168, int(token_ttl_hours))))
+        datetime.now(UTC) + timedelta(hours=max(1, min(168, int(token_ttl_hours))))
     ).strftime("%Y-%m-%dT%H:%M:%SZ")
     agent_uuid = str(uuid.uuid4())
     interval_clean = max(60, min(3600, int(interval_seconds)))
@@ -2772,7 +2760,7 @@ def request_agent_update(
     if not row or row["status"] != "active":
         raise ValueError("Somente um agente ativo pode receber atualização.")
     last_seen = parse_iso_utc(row["last_seen_at"])
-    ref = now_dt or datetime.now(timezone.utc)
+    ref = now_dt or datetime.now(UTC)
     if not last_seen or (ref - last_seen).total_seconds() > max(60, int(row["offline_after_seconds"] or DEFAULT_OFFLINE_AFTER_SECONDS)):
         raise ValueError("O agente não está conectado recentemente; atualizações só podem ser solicitadas a agentes conectados.")
     current_tuple = _agent_version_tuple(row["agent_version"])
@@ -2888,7 +2876,7 @@ def list_snmp_collector_agents(
 ) -> list[dict[str, Any]]:
     """List machines with an agent enabled as SNMP collector, including linked SNMP machine counts."""
     ensure_monitoring_schema(conn)
-    query = f"""
+    query = """
         SELECT ar.machine_id, ar.client_id, ar.status, ar.agent_uuid, ar.last_seen_at,
                m.name AS machine_name, m.client_machine_number, m.ip_address,
                COALESCE(NULLIF(c.company,''), c.name) AS client_label,
@@ -3035,7 +3023,7 @@ def resolve_effective_collector_snmp_targets(
 
     # 1. Machines assigned to this collector via machines.monitoring_mode = 'snmp'
     assigned_rows = conn.execute(
-        f"""
+        """
         SELECT id, name, ip_address, snmp_config_encrypted
         FROM app.machines
         WHERE monitoring_mode='snmp' AND snmp_collector_machine_id=%s AND client_id=%s
@@ -3282,7 +3270,7 @@ def reissue_agent_enrollment(
     token_hash = hash_enrollment_token(raw_token)
     stamp = utc_now_iso()
     expires_at = (
-        datetime.now(timezone.utc) + timedelta(hours=max(1, min(168, int(token_ttl_hours))))
+        datetime.now(UTC) + timedelta(hours=max(1, min(168, int(token_ttl_hours))))
     ).strftime("%Y-%m-%dT%H:%M:%SZ")
     conn.execute(
         """
@@ -3338,7 +3326,7 @@ def enroll_agent(
     if len(token) < 16 or len(token) > 128:
         raise PermissionError("Token de pareamento ausente ou inválido.")
     token_hash = hash_enrollment_token(token)
-    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    now_iso = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     candidates = conn.execute(
         "SELECT * FROM agent_registrations WHERE status='pending_enrollment' AND enrollment_token_hash<>'' "
         "AND (enrollment_expires_at IS NULL OR enrollment_expires_at='' OR enrollment_expires_at > %s)",
@@ -3352,7 +3340,7 @@ def enroll_agent(
     if not matched:
         raise PermissionError("Token de pareamento inválido, já utilizado ou revogado.")
     expires_dt = parse_iso_utc(matched["enrollment_expires_at"])
-    if not expires_dt or datetime.now(timezone.utc) > expires_dt:
+    if not expires_dt or datetime.now(UTC) > expires_dt:
         raise PermissionError("Token de pareamento expirado. Solicite nova emissão ao administrador.")
 
     agent_x25519_raw = _b64decode(request_body.get("agent_x25519_pub", ""), expected_len=32)
@@ -3378,7 +3366,7 @@ def enroll_agent(
 
     agent_uuid = str(matched["agent_uuid"])
     key_generation = int(matched["key_generation"])
-    salt = hashlib.sha256(f"{token_hash}|{key_generation}".encode("utf-8")).digest()
+    salt = hashlib.sha256(f"{token_hash}|{key_generation}".encode()).digest()
     shared_secret = server_x25519_priv.exchange(agent_x25519_pub)
     session_key = derive_session_key(shared_secret, salt, agent_uuid, key_generation)
     fingerprint = format_fingerprint(agent_ed25519_raw, agent_x25519_raw)
@@ -3396,7 +3384,7 @@ def enroll_agent(
         except (TypeError, ValueError):
             pass
 
-    sign_payload = f"enroll|{agent_uuid}|{key_generation}|{server_x25519_pub_b64}|{salt_b64}|{interval_seconds}".encode("utf-8")
+    sign_payload = f"enroll|{agent_uuid}|{key_generation}|{server_x25519_pub_b64}|{salt_b64}|{interval_seconds}".encode()
     signature_b64 = _b64encode(server_ed25519_priv.sign(sign_payload))
 
     stamp = utc_now_iso()
@@ -3869,10 +3857,16 @@ def _record_ingest_problems(
 ) -> None:
     """Mantém monitoring_problems atualizado a cada telemetria (dependências e tela)."""
     try:
-        from monitoring_operations import (apply_threshold_rules, item_problem_key, list_threshold_rules,
-                                           map_alert_code, problem_value, upsert_problems)
+        from monitoring_operations import (apply_threshold_rules, item_problem, item_problem_key, list_threshold_rules, map_alert_code,
+                                           plugin_problem, problem_value, upsert_problems)
         problems: list[dict[str, Any]] = []
         seen: set[str] = set()
+        # Nome e rótulos do host: necessários para as regras de limiar por host/rótulo
+        # e para as regras de comportamento, que rodam na mesma ingestão.
+        from monitoring_behavior_rules import host_context
+        _host = host_context(main_conn, machine_id, client_id)
+        _host_label = str(_host.get("host_name") or "")
+        _host_tags = list(_host.get("tags") or [])
         for alert in alerts or []:
             level = str(alert.get("level") or "").upper()
             if level not in ("WARN", "CRIT", "UNKNOWN"):
@@ -3880,32 +3874,27 @@ def _record_ingest_problems(
             mapped = map_alert_code(alert.get("code"))
             if not mapped:
                 continue
-            key = item_problem_key(machine_id, mapped[0])
-            if key in seen:
+            if item_problem_key(machine_id, mapped[0]) in seen:
                 continue
-            seen.add(key)
-            problems.append({
-                "problem_key": key, "machine_id": int(machine_id), "client_id": int(client_id),
-                "snmp_target_name": "", "item_key": mapped[0], "label": mapped[1], "severity": level,
-                "code": str(alert.get("code") or "")[:200], "detail": str(alert.get("detail") or alert.get("message") or "")[:300],
-                "suggestion": str(alert.get("suggestion") or "")[:400],
-                "value": problem_value(alert.get("code"), alert.get("detail") or alert.get("message")),
-                "first_seen": now_iso, "last_seen": now_iso,
-            })
+            seen.add(item_problem_key(machine_id, mapped[0]))
+            problems.append(item_problem(
+                machine_id, client_id, mapped[0], mapped[1], level, alert.get("code"),
+                alert.get("detail") or alert.get("message"), alert.get("suggestion"),
+                host_label=_host_label, tags=_host_tags,
+                value=problem_value(alert.get("code"), alert.get("detail") or alert.get("message")),
+                stamp=now_iso,
+            ))
         for plugin in (payload.get("local_plugins") or [])[:64]:
             if not isinstance(plugin, dict):
                 continue
             pstatus = str(plugin.get("status") or "").upper()
             name = str(plugin.get("name") or "").strip()[:120]
-            key = item_problem_key(machine_id, f"plugin|{name}")
-            if pstatus in ("WARN", "CRIT") and name and key not in seen:
-                seen.add(key)
-                problems.append({
-                    "problem_key": key, "machine_id": int(machine_id), "client_id": int(client_id),
-                    "snmp_target_name": "", "item_key": f"plugin|{name}", "label": name, "severity": pstatus,
-                    "code": f"plugin_{pstatus.lower()}:{name}"[:200], "detail": str(plugin.get("summary") or "")[:300],
-                    "suggestion": "", "value": None, "first_seen": now_iso, "last_seen": now_iso,
-                })
+            if pstatus in ("WARN", "CRIT") and name and item_problem_key(machine_id, f"plugin|{name}") not in seen:
+                seen.add(item_problem_key(machine_id, f"plugin|{name}"))
+                problems.append(plugin_problem(
+                    machine_id, client_id, name, pstatus, plugin.get("summary"), host_label=_host_label,
+                    tags=_host_tags, stamp=now_iso,
+                ))
         rules = list_threshold_rules(telemetry_conn)
         problems = apply_threshold_rules(problems, rules)
         problems = _apply_behavior_to_problems(telemetry_conn, main_conn, machine_id, client_id, problems)
@@ -3935,7 +3924,8 @@ def _apply_behavior_to_problems(
     out: list[dict[str, Any]] = []
     applied = False
     for problem in problems:
-        alert = {"code": problem.get("code"), "item": problem.get("label"), "level": problem.get("severity")}
+        alert = {"code": problem.get("code"), "item": problem.get("item_name") or problem.get("label"),
+                 "level": problem.get("severity")}
         adjusted, summary = apply_to_alerts([alert], rules, ctx)
         if not summary.get("applied"):
             out.append(problem)
@@ -3950,13 +3940,19 @@ def _apply_behavior_to_problems(
     return out if applied else problems
 
 
-def _record_snmp_problems(telemetry_conn: Any, machine_id: int, client_id: int, results: list[dict[str, Any]], now_iso: str) -> None:
+def _record_snmp_problems(telemetry_conn: Any, machine_id: int, client_id: int, results: list[dict[str, Any]], now_iso: str,
+                          main_conn: Any | None = None) -> None:
     try:
-        from monitoring_operations import snmp_problem_key, upsert_or_resolve
+        from monitoring_operations import snmp_problem_key, snmp_target_problem, upsert_or_resolve
+        try:
+            from monitoring_behavior_rules import host_context as _host_ctx
+            _collector = _host_ctx(main_conn, machine_id, client_id)
+        except Exception:
+            _collector = {}
         try:
             from monitoring_behavior_rules import load_behavior_rules as _load_br
             _behavior_rules = _load_br(telemetry_conn)
-        except Exception:  # noqa: BLE001
+        except Exception:
             _behavior_rules = []
         for result in results or []:
             tname = str(result.get("name") or "").strip()
@@ -3966,14 +3962,10 @@ def _record_snmp_problems(telemetry_conn: Any, machine_id: int, client_id: int, 
             key = snmp_problem_key(machine_id, tname)
             entry = None
             if status in ("WARN", "CRIT"):
-                entry = {
-                    "problem_key": key, "machine_id": int(machine_id), "client_id": int(client_id),
-                    "snmp_target_name": tname, "item_key": "snmp|status", "label": f"SNMP · {tname}",
-                    "severity": status, "code": "snmp_status",
-                    "detail": str(result.get("error_message") or f"Alvo SNMP em {status}")[:300],
-                    "suggestion": "Verificar UDP/161, community/credenciais v3 e o coletor.", "value": None,
-                    "first_seen": now_iso, "last_seen": now_iso,
-                }
+                entry = snmp_target_problem(
+                    machine_id, client_id, tname, status, result.get("error_message"), stamp=now_iso,
+                    tags=list(_collector.get("tags") or []),
+                )
                 if _behavior_rules:
                     adjusted = _apply_behavior_to_problems(
                         telemetry_conn, None, machine_id, client_id, [entry], target_kind="snmp",
@@ -3981,7 +3973,7 @@ def _record_snmp_problems(telemetry_conn: Any, machine_id: int, client_id: int, 
                     entry = adjusted[0] if adjusted else None
             upsert_or_resolve(telemetry_conn, key, entry, now_iso)
     except Exception:
-        pass
+        logging.getLogger("synapse_telemetry").warning(json.dumps({"event": "record_snmp_problems_failed", "machine_id": int(machine_id)}))
 
 
 def _build_agent_policy_reply(
@@ -4060,14 +4052,14 @@ def _build_agent_policy_reply(
         },
     }
     reply_nonce = os.urandom(12)
-    reply_aad = f"reply|{agent_uuid}|{key_generation}|{seq}".encode("utf-8")
+    reply_aad = f"reply|{agent_uuid}|{key_generation}|{seq}".encode()
     reply_ct = AESGCM(session_key).encrypt(reply_nonce, json.dumps(reply_plain, separators=(",", ":")).encode("utf-8"), reply_aad)
     reply_nonce_b64 = _b64encode(reply_nonce)
     reply_ct_b64 = _b64encode(reply_ct)
     server_sig_b64 = ""
     if reg["server_ed25519_priv_encrypted"]:
         server_ed_priv = Ed25519PrivateKey.from_private_bytes(fernet.decrypt(reg["server_ed25519_priv_encrypted"]))
-        reply_sign_msg = f"reply|{agent_uuid}|{key_generation}|{seq}|{reply_nonce_b64}|{reply_ct_b64}".encode("utf-8")
+        reply_sign_msg = f"reply|{agent_uuid}|{key_generation}|{seq}|{reply_nonce_b64}|{reply_ct_b64}".encode()
         server_sig_b64 = _b64encode(server_ed_priv.sign(reply_sign_msg))
     return {"nonce": reply_nonce_b64, "ciphertext": reply_ct_b64, "server_signature": server_sig_b64}
 
@@ -4121,13 +4113,13 @@ def extract_discovered_entities(payload: dict[str, Any]) -> list[tuple[str, str,
 def ingest_discovered_entities(conn: Any, client_id: int, machine_id: int, entities: list[tuple[str, str, dict[str, Any]]], *, now: str | None = None) -> int:
     stamp = now or utc_now_iso()
     entities = entities[:_DISCOVERY_MAX_ITEMS]
-    for kind, identity, safe in entities:
-        conn.execute("""INSERT INTO discovered_entities(client_id,machine_id,kind,identity,payload,status,first_seen_at,last_seen_at)
+    executemany(conn, """INSERT INTO discovered_entities(client_id,machine_id,kind,identity,payload,status,first_seen_at,last_seen_at)
           VALUES(%s,%s,%s,%s,%s::jsonb,'pending',%s,%s) ON CONFLICT(client_id,machine_id,kind,identity) DO UPDATE SET
           payload=excluded.payload,last_seen_at=excluded.last_seen_at,
           status=CASE WHEN discovered_entities.status='orphaned' THEN 'pending' ELSE discovered_entities.status END,
           orphaned_at=CASE WHEN discovered_entities.status='orphaned' THEN '' ELSE discovered_entities.orphaned_at END""",
-          (int(client_id), int(machine_id), kind, identity[:240], json.dumps(_safe_discovered_payload(safe), ensure_ascii=False, separators=(",", ":")), stamp, stamp))
+          [(int(client_id), int(machine_id), kind, identity[:240], json.dumps(_safe_discovered_payload(safe), ensure_ascii=False, separators=(",", ":")), stamp, stamp)
+           for kind, identity, safe in entities])
     conn.execute("UPDATE discovered_entities SET status='orphaned',orphaned_at=%s WHERE client_id=%s AND machine_id=%s AND status IN ('pending','approved') AND last_seen_at<%s", (stamp, int(client_id), int(machine_id), stamp))
     # Retention only changes lifecycle state; historical payload and IDs remain.
     prune_discovered_entities(conn, retention_days=_DISCOVERY_RETENTION_DEFAULT_DAYS)
@@ -4157,7 +4149,7 @@ def prune_discovered_entities(conn: Any, *, retention_days: Any = _DISCOVERY_RET
     try: days=int(retention_days)
     except (TypeError,ValueError,OverflowError): days=_DISCOVERY_RETENTION_DEFAULT_DAYS
     days=max(_DISCOVERY_RETENTION_MIN_DAYS,min(_DISCOVERY_RETENTION_MAX_DAYS,days))
-    cutoff=((now or datetime.now(timezone.utc))-timedelta(days=days)).isoformat()
+    cutoff=((now or datetime.now(UTC))-timedelta(days=days)).isoformat()
     cur=conn.execute("UPDATE discovered_entities SET status='retained',retained_at=%s WHERE status='orphaned' AND COALESCE(NULLIF(orphaned_at,''),last_seen_at)<%s",(utc_now_iso(),cutoff))
     return cur.rowcount
 
@@ -4202,7 +4194,7 @@ def _build_sca_reply(main_conn: Any, fernet: Any, reg: Any, sca_payload: Any = N
             agent_policy_hash=str(payload.get("policy_hash") or "")[:64],
             agent_supports_delta=bool(payload.get("supports_delta")),
         )
-    except Exception:  # noqa: BLE001
+    except Exception:
         logging.getLogger("synapse_sca").warning("sca_policy_build_failed", exc_info=True)
         return None
 
@@ -4255,7 +4247,7 @@ def ingest_encrypted_telemetry(
         raise exc
     agent_ed25519_pub = Ed25519PublicKey.from_public_bytes(_b64decode(reg["agent_ed25519_pub_b64"], expected_len=32))
     signature = _b64decode(signature_b64, expected_len=64)
-    sign_msg = f"{agent_uuid}|{key_generation}|{seq}|{ts}|{nonce_b64}|{ciphertext_b64}".encode("utf-8")
+    sign_msg = f"{agent_uuid}|{key_generation}|{seq}|{ts}|{nonce_b64}|{ciphertext_b64}".encode()
     try:
         agent_ed25519_pub.verify(signature, sign_msg)
     except InvalidSignature as exc:
@@ -4264,7 +4256,7 @@ def ingest_encrypted_telemetry(
     session_key = fernet.decrypt(reg["session_key_encrypted"])
     nonce = _b64decode(nonce_b64, expected_len=12)
     ciphertext = _b64decode(ciphertext_b64)
-    aad = f"{agent_uuid}|{key_generation}|{seq}|{ts}".encode("utf-8")
+    aad = f"{agent_uuid}|{key_generation}|{seq}|{ts}".encode()
     try:
         plaintext = AESGCM(session_key).decrypt(nonce, ciphertext, aad)
     except InvalidTag as exc:
@@ -4393,7 +4385,8 @@ def ingest_encrypted_telemetry(
     )
     service_states = derive_monitored_service_states(payload, monitored_services, monitoring_rules, alerts)
     _record_ingest_problems(telemetry_conn, main_conn, int(reg["machine_id"]), int(reg["client_id"]), alerts, payload, received_at)
-    _record_snmp_problems(telemetry_conn, int(reg["machine_id"]), int(reg["client_id"]), payload.get("snmp_results") or [], received_at)
+    _record_snmp_problems(telemetry_conn, int(reg["machine_id"]), int(reg["client_id"]), payload.get("snmp_results") or [],
+                          received_at, main_conn)
     smart_messages: dict[str, str] = {}
     if isinstance(payload.get("block_devices"), list):
         payload["block_devices"] = sanitize_block_devices(payload.get("block_devices"))
@@ -4425,7 +4418,7 @@ def ingest_encrypted_telemetry(
     latest_collected_row = telemetry_conn.execute(
         "SELECT collected_at FROM telemetry_latest WHERE machine_id=%s", (machine_id,)
     ).fetchone()
-    current_is_newer = not latest_collected_row or (parse_iso_utc(collected_at) or datetime.min.replace(tzinfo=timezone.utc)) >= (parse_iso_utc(latest_collected_row["collected_at"]) or datetime.min.replace(tzinfo=timezone.utc))
+    current_is_newer = not latest_collected_row or (parse_iso_utc(collected_at) or datetime.min.replace(tzinfo=UTC)) >= (parse_iso_utc(latest_collected_row["collected_at"]) or datetime.min.replace(tzinfo=UTC))
 
     # As tabelas de itens monitorados são criadas no bootstrap (ensure_telemetry_schema);
     # nenhum DDL é executado a cada telemetria recebida.
@@ -4535,7 +4528,7 @@ def ingest_encrypted_telemetry(
                 _new_overall = str(_behavior_summary.get("overall") or "OK").upper()
                 if _OVERALL_RANK.get(_new_overall, 0) < _OVERALL_RANK.get(overall_status, 0):
                     overall_status = _new_overall
-    except Exception:  # noqa: BLE001 - regras nunca bloqueiam a coleta
+    except Exception:
         pass
     if disabled_item_keys:
         if current_is_newer:
@@ -4847,7 +4840,6 @@ def ingest_encrypted_telemetry(
         else:
             telemetry_conn.execute("DELETE FROM snmp_latest WHERE collector_machine_id=%s", (machine_id,))
 
-        snmp_transitions: list[dict[str, Any]] = []
         for snmp in payload.get("snmp_results") or []:
             if not isinstance(snmp, dict):
                 continue
@@ -5030,7 +5022,7 @@ def ingest_encrypted_telemetry(
         },
     }
     reply_nonce = os.urandom(12)
-    reply_aad = f"reply|{agent_uuid}|{key_generation}|{seq}".encode("utf-8")
+    reply_aad = f"reply|{agent_uuid}|{key_generation}|{seq}".encode()
     reply_ct = AESGCM(session_key).encrypt(
         reply_nonce,
         json.dumps(reply_plain, separators=(",", ":")).encode("utf-8"),
@@ -5041,7 +5033,7 @@ def ingest_encrypted_telemetry(
     server_sig_b64 = ""
     if reg["server_ed25519_priv_encrypted"]:
         server_ed_priv = Ed25519PrivateKey.from_private_bytes(fernet.decrypt(reg["server_ed25519_priv_encrypted"]))
-        reply_sign_msg = f"reply|{agent_uuid}|{key_generation}|{seq}|{reply_nonce_b64}|{reply_ct_b64}".encode("utf-8")
+        reply_sign_msg = f"reply|{agent_uuid}|{key_generation}|{seq}|{reply_nonce_b64}|{reply_ct_b64}".encode()
         server_sig_b64 = _b64encode(server_ed_priv.sign(reply_sign_msg))
     return {
         "status": "ok",
@@ -5071,7 +5063,7 @@ def prune_old_telemetry(
     days = telemetry_retention_days(retention_days, default=DEFAULT_RETENTION_DAYS)
     if days == 0:
         return 0
-    cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    cutoff = (datetime.now(UTC) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
     deleted = 0
     # Apaga em lotes: transações curtas, sem bloquear a ingestão nem inflar o WAL.
     for table in ("telemetry_samples", "snmp_samples", "telemetry_events"):
@@ -5082,7 +5074,7 @@ def prune_old_telemetry(
         default=DEFAULT_SECURITY_EVENT_RETENTION_DAYS,
     )
     if security_days > 0:
-        security_cutoff = (datetime.now(timezone.utc) - timedelta(days=security_days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        security_cutoff = (datetime.now(UTC) - timedelta(days=security_days)).strftime("%Y-%m-%dT%H:%M:%SZ")
         deleted += _delete_before(telemetry_conn, "security_alert_events", "created_at", security_cutoff)
     deleted += _delete_before(telemetry_conn, "monitoring_service_events", "created_at", cutoff)
     deleted += _delete_before(telemetry_conn, "monitoring_notification_transitions", "created_at", cutoff)
@@ -5146,12 +5138,12 @@ def recompute_latest_overall_status(telemetry_conn: Any, reg: dict[str, Any], *,
             json.loads(reg.get("monitored_processes_json") or "[]"),
             monitoring_rules=normalize_monitoring_rules(reg.get("monitoring_rules_json") or "{}"),
         )
-    except Exception:  # noqa: BLE001 - recálculo opcional, nunca impede o salvamento
+    except Exception:
         logging.getLogger("synapse_telemetry").exception("recompute_overall_failed")
         return ("", "")
     if overall == previous:
         return (previous, overall)
-    stamp = now or datetime.now(timezone.utc).isoformat()
+    stamp = now or datetime.now(UTC).isoformat()
     try:
         telemetry_conn.execute(
             "UPDATE telemetry_latest SET overall_status=%s, alerts_json=%s WHERE machine_id=%s",
@@ -5173,7 +5165,7 @@ def recompute_latest_overall_status(telemetry_conn: Any, reg: dict[str, Any], *,
               + (state_changes_summary(recalculated) or "Todos os indicadores dentro dos limites."))[:2000],
              json.dumps(recalculated, ensure_ascii=False, separators=(",", ":")), stamp),
         )
-    except Exception:  # noqa: BLE001
+    except Exception:
         logging.getLogger("synapse_telemetry").exception("recompute_overall_write_failed")
     return (previous, overall)
 
@@ -5202,7 +5194,7 @@ def effective_machine_status(
     if not valid_candidates:
         return "OFFLINE"
     last_seen = max(valid_candidates)
-    ref = now_dt or datetime.now(timezone.utc)
+    ref = now_dt or datetime.now(UTC)
     offline_after = max(60, int(reg.get("offline_after_seconds") or DEFAULT_OFFLINE_AFTER_SECONDS))
     if (ref - last_seen).total_seconds() > offline_after:
         return "OFFLINE"

@@ -4,7 +4,7 @@
 import gzip
 import logging
 import os
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 
 from session_logging import MonthlyCompressedFileHandler, configure_session_logger, log_session_event

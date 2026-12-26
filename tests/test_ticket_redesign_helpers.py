@@ -4,7 +4,6 @@
 """1.6.21 · Classificação em duas colunas, escopo de anexos e [cid:] oculto."""
 
 import unittest
-from email import policy
 from email.message import EmailMessage
 
 import ticket_attachments

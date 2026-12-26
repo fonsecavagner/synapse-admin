@@ -36,7 +36,7 @@ def test_new_rule_form_is_cleared_after_create_or_cancel():
 def test_edit_rule_offers_and_or_choice_and_resets_mode_key():
     assert '"Combinar os itens de comparação", list(classification_match_mode_labels)' in APP
     assert 'mode_key = f"ticket_rule_mode_{rule_id}"' in APP
-    assert 'key.startswith(f"ticket_rule_mode_{rule_id}")' in APP
+    assert 'key.startswith((f"ticket_rule_name_{rule_id}"' in APP and "f\"ticket_rule_mode_{rule_id}\"" in APP
     assert '"match_mode": edit_match_mode' in APP
 
 

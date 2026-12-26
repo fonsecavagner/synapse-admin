@@ -9,7 +9,7 @@ Este guia descreve como instalar, proteger e realizar a configuração inicial d
 ## 1. Requisitos do servidor
 
 - **Sistema operacional:** Linux 64 bits (`amd64` ou `arm64`, ex.: Debian 12+, Ubuntu 22.04+, Rocky/AlmaLinux 9+) recomendado para produção com `./run_https.sh`. Windows 10/11 ou Server é suportado para execução local ou atrás de proxy reverso TLS.
-- **Python:** `3.10` ou superior com módulo `venv` e `pip`.
+- **Python:** `3.12` ou superior com módulo `venv` e `pip` (a aplicação usa `datetime.UTC`, disponível a partir do 3.11; o `requirements.lock` é gerado com 3.12).
 - **PostgreSQL:** servidor local com schemas `app` e `telemetry`; os utilitários cliente `pg_dump` e `pg_restore` são necessários para backups/restaurações.
 - **OpenSSL CLI:** obrigatório no Linux/macOS para validação automática do par de certificado/chave TLS pelo `./run_https.sh`.
 - **Recursos recomendados (testados com agentes reais):**
@@ -255,6 +255,10 @@ Após ativar o HTTPS e autenticar como administrador, siga esta ordem para deixa
    - Crie contas individuais com perfil **Administrador**, **Usuário** (`operator`), **Visualizador** (`viewer`) ou **Visualizador de painéis**.
    - Para perfis comuns, defina tempo máximo de inatividade (5 a 35 minutos), permissões por módulo, permissões especiais (revelar senhas, excluir registros, registrar atividade por chamado, administrar chamados), escopo restrito de clientes (se aplicável) e Chat ID Telegram individual. O Visualizador de painéis acessa somente os dois painéis de monitoração; **Não deslogar por ociosidade** vem marcado por padrão e pode ser desmarcado para aplicar o limite da conta.
 10. Em **Configurações → Backup e restauração**, informe uma senha de criptografia para novos backups automáticos. A senha fica cifrada nas configurações. Uma troca afeta arquivos futuros; para restaurar backups existentes, use a senha da criação correspondente. Deixe os dois campos vazios para manter a senha atual.
+
+## Notas da versão 1.6.33
+
+Atualize o servidor com `python3 -m venv` (ou o venv existente), rode `pip install --upgrade pip` e depois `pip install -r requirements.lock`. As dependências principais subiram de versão maior (`cryptography` 51, `pandas` 3, `reportlab` 5, `plotly` 7); reinstale o venv se a instalação antiga estiver em Python 3.10 ou 3.11, porque esta versão exige **Python 3.12+**. Não há migração de banco nem comando manual: as regras de limiar e de comportamento passam a valer também para os problemas gravados a cada telemetria (host, rótulo e tipo de item são gravados junto com o problema), sem tabelas novas. Os agentes continuam na versão 1.6.7; os binários distribuídos foram recompilados com Go 1.27.5 e o servidor oferece a atualização normalmente pela aba **Agentes**.
 
 ## Notas da versão 1.6.32
 

@@ -1,9 +1,7 @@
 # Copyright (C) 2026 Vagner Fonseca / Synapse Admin Project.
 # SPDX-License-Identifier: AGPL-3.0-only; see LICENSE for the full text.
 
-import base64
 import hashlib
-import os
 import sys
 from pathlib import Path
 

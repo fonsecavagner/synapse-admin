@@ -3,11 +3,11 @@
 
 """Encrypted scheduled database backups for Synapse Admin; independent of app.py."""
 from __future__ import annotations
-import argparse, base64, datetime as dt, hashlib, json, logging, math, os, secrets, sys, time
+import argparse, base64, datetime as dt, hashlib, json, logging, math, os, sys, time
 from database import connect as database_connect, default_database_target, Error
 import hmac
 from pathlib import Path
-from cryptography.fernet import Fernet, InvalidToken
+from cryptography.fernet import Fernet
 from postgres_backup import create_encrypted_postgres_backup
 try:
     from dotenv import load_dotenv
@@ -86,10 +86,6 @@ def select_backup_password(config, app_key, dedicated_key=None):
     configured = config.get("encryption_password") if isinstance(config, dict) else None
     return configured or derive_backup_password(app_key, dedicated_key)
 
-def password_key(password, salt):
-    raw = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, ITERATIONS, dklen=32)
-    return base64.urlsafe_b64encode(raw)
-
 def next_run(config, now=None):
     """Return next local scheduled datetime (strictly after now)."""
     validate_config(config)
@@ -125,7 +121,7 @@ class FileLock:
                 import fcntl
                 fcntl.flock(self.file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except (OSError, ImportError):
-            self.file.close(); self.file = None; raise WorkerError("worker already running")
+            self.file.close(); self.file = None; raise WorkerError("worker already running") from None
         return self
     def __exit__(self, *_):
         if self.file:
@@ -201,7 +197,7 @@ def folder_usage_bytes(destination):
     return total
 
 def _five_years_ago_iso(now):
-    reference = now if now.tzinfo is not None else now.replace(tzinfo=dt.timezone.utc)
+    reference = now if now.tzinfo is not None else now.replace(tzinfo=dt.UTC)
     try:
         cutoff = reference.replace(year=reference.year - AUDIT_RETENTION_YEARS)
     except ValueError:
@@ -210,9 +206,9 @@ def _five_years_ago_iso(now):
 
 def purge_expired_audit_logs(db_path, now=None, actor="backup-worker"):
     """Purge only audit_logs older than 5 years and record an auditable purge entry atomically."""
-    now = now or dt.datetime.now(dt.timezone.utc)
+    now = now or dt.datetime.now(dt.UTC)
     cutoff_iso = _five_years_ago_iso(now)
-    stamp_iso = (now if now.tzinfo is not None else now.replace(tzinfo=dt.timezone.utc)).isoformat(timespec="seconds")
+    stamp_iso = (now if now.tzinfo is not None else now.replace(tzinfo=dt.UTC)).isoformat(timespec="seconds")
     conn = database_connect(db_path, schema="app")
     try:
         conn.execute("BEGIN")
@@ -262,8 +258,8 @@ def record_storage_quota_alert(db_path, destination, storage_limit_mb, now=None)
     threshold_bytes = limit_bytes * 0.9
     if used_bytes <= threshold_bytes:
         return False
-    now = now or dt.datetime.now(dt.timezone.utc)
-    stamp_iso = (now if now.tzinfo is not None else now.replace(tzinfo=dt.timezone.utc)).isoformat(timespec="seconds")
+    now = now or dt.datetime.now(dt.UTC)
+    stamp_iso = (now if now.tzinfo is not None else now.replace(tzinfo=dt.UTC)).isoformat(timespec="seconds")
     used_mb = round(used_bytes / (1024.0 * 1024.0), 2)
     percent = round((used_bytes / limit_bytes) * 100.0, 1) if limit_bytes > 0 else 100.0
     dedupe_key = f"backup-storage-quota:{stamp_iso[:10]}"
@@ -339,7 +335,7 @@ def run_once(db_path, app_key, logger=None, now=None, dedicated_key=None):
     # New archives use the configured secret. Existing archives are immutable and
     # remain decryptable with the password used when each file was created.
     password = select_backup_password(config, app_key, dedicated_key)
-    path = create_backup(db_path, config, password, now)
+    create_backup(db_path, config, password, now)
     try:
         cleanup_backups(config["destination"], config["retention_years"], config["max_copies"], config["storage_limit_mb"], now.timestamp())
     except WorkerError:

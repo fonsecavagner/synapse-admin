@@ -5,7 +5,6 @@ import inspect
 import json
 import stat
 
-import pytest
 
 import agent_api
 import telemetry

@@ -104,7 +104,6 @@ def test_min_direction_alerts_in_alerts_module():
 
 
 def test_explicit_null_removes_check_limit():
-    metric = {"name": "security_updates_pending", "value": 3, "warn": 1, "crit": 5}
     rules = telemetry.normalize_monitoring_rules({"item_rules": {
         "plugin_metric:Synapse: OS Updates & Reboot::security_updates_pending": {"warn": None}}})
     assert rules["item_rules"]["plugin_metric:Synapse: OS Updates & Reboot::security_updates_pending"] == {

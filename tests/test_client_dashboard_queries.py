@@ -7,7 +7,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from client_dashboard_ui import _history_query, _notification_history, _service_count_history  # noqa: E402
+from client_dashboard_ui import _history_query, _notification_history, _service_count_history
 
 
 class FakeConnection:

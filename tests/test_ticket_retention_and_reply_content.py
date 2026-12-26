@@ -3,7 +3,7 @@
 
 import sys
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timezone, UTC
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -167,12 +167,12 @@ class TicketRetentionTests(unittest.TestCase):
         self.assertFalse(validate_retention_config({"enabled": 1, "period": "6_months"})["enabled"])
 
     def test_six_month_cutoff_is_calendar_accurate_for_end_of_month(self):
-        reference = datetime(2024, 8, 31, 12, 0, tzinfo=timezone.utc)
-        self.assertEqual(retention_cutoff("6_months", reference), datetime(2024, 2, 29, 12, 0, tzinfo=timezone.utc))
+        reference = datetime(2024, 8, 31, 12, 0, tzinfo=UTC)
+        self.assertEqual(retention_cutoff("6_months", reference), datetime(2024, 2, 29, 12, 0, tzinfo=UTC))
 
     def test_preview_counts_only_without_deleting_and_uses_cutoff_for_recent_updates(self):
         conn = FakeCountConnection(7)
-        result = count_expired_tickets(conn, "1_year", now=datetime(2026, 12, 18, tzinfo=timezone.utc))
+        result = count_expired_tickets(conn, "1_year", now=datetime(2026, 12, 18, tzinfo=UTC))
         self.assertEqual(result["eligible"], 7)
         self.assertEqual(result["cutoff"], "2025-12-18T00:00:00+00:00")
         self.assertEqual(len(conn.queries), 1)
@@ -187,7 +187,7 @@ class TicketRetentionTests(unittest.TestCase):
         result = delete_expired_tickets(
             conn,
             "1_year",
-            now=datetime(2026, 12, 18, tzinfo=timezone.utc),
+            now=datetime(2026, 12, 18, tzinfo=UTC),
             batch_size=2,
         )
         self.assertEqual(result["deleted"], 3)

@@ -23,8 +23,9 @@ import html
 import io
 import json
 import logging
-from datetime import datetime, timedelta, timezone
-from typing import Any, Iterable
+from datetime import datetime, timedelta, UTC
+from typing import Any
+from collections.abc import Iterable
 
 import plotly.graph_objects as go
 
@@ -203,7 +204,7 @@ def sync_problems(
             deps = ops.list_dependencies(tconn)
             resolved: list[dict[str, Any]] = []
             if include_resolved:
-                since = ops.utc_stamp(datetime.now(timezone.utc) - timedelta(days=max(1, int(resolved_days))))
+                since = ops.utc_stamp(datetime.now(UTC) - timedelta(days=max(1, int(resolved_days))))
                 sql = "SELECT * FROM monitoring_problems WHERE resolved_at<>'' AND resolved_at>=%s"
                 params: list[Any] = [since]
                 if ids:
@@ -269,7 +270,7 @@ def _ack_problem(tconn: Any, problem: dict[str, Any], *, user: str, hours: float
 
 
 def _quick_maintenance(tconn: Any, problem: dict[str, Any], *, user: str, hours: float, name: str | None = None) -> int:
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     label = name or f"Manutenção · {_problem_target_name(problem)}"
     return ops.save_maintenance(
         tconn,
@@ -460,7 +461,7 @@ def render_problems_tab(
             for col, text in zip(head, ("&nbsp;", "Sev.", "Host · item", "Problema", "Duração", "Início", "Situação", "Ações")):
                 col.markdown(f"**{text}**")
             selected: list[dict[str, Any]] = []
-            now = datetime.now(timezone.utc)
+            now = datetime.now(UTC)
             limit = 150
             for problem in visible[:limit]:
                 pkey = _safe_key(problem.get("problem_key"))
@@ -692,7 +693,7 @@ def render_maintenance_tab(
         st.divider()
         st.markdown("**Dependências (pai → filhos)**")
         st.caption("Enquanto o pai estiver em WARN/CRIT, os problemas dos filhos aparecem como 'ocultado pela dependência' e não geram notificação nem chamado.")
-        host_choices = {k: v for k, v in host_names.items()}
+        host_choices = dict(host_names.items())
         dep_rows = []
         for dep in deps:
             parent = (host_names.get(int(dep.get("parent_value") or 0), f"Host #{dep.get('parent_value')}") if dep.get("parent_kind") == "machine"
@@ -874,7 +875,7 @@ def forecast_summary(db_path: str, machine_id: int, days: int = 14) -> list[dict
     """Previsão linear de CPU, RAM e disco crítico a partir de telemetry_samples."""
     from telemetry import open_telemetry_db
 
-    since = ops.utc_stamp(datetime.now(timezone.utc) - timedelta(days=days))
+    since = ops.utc_stamp(datetime.now(UTC) - timedelta(days=days))
     with open_telemetry_db(db_path) as tconn:
         rows = tconn.execute(
             "SELECT collected_at,cpu_percent,ram_percent,disk_max_percent FROM telemetry_samples WHERE machine_id=%s AND collected_at>=%s ORDER BY collected_at",
@@ -885,7 +886,7 @@ def forecast_summary(db_path: str, machine_id: int, days: int = 14) -> list[dict
         ts = _local(row["collected_at"])
         if not ts:
             continue
-        ts = ts.astimezone(timezone.utc)
+        ts = ts.astimezone(UTC)
         for name, key in (("CPU (%)", "cpu_percent"), ("RAM (%)", "ram_percent"), ("Disco crítico (%)", "disk_max_percent")):
             if row[key] is not None:
                 series[name].append((ts, float(row[key])))
@@ -969,7 +970,7 @@ def render_interactive_graph_expander(st: Any, *, db_path: str, item: dict[str, 
         fig = go.Figure(json.loads(st.session_state[cache_key]["fig"]))
         stats = st.session_state[cache_key]["stats"]
     else:
-        since = ops.utc_stamp(datetime.now(timezone.utc) - timedelta(hours=int(hours)))
+        since = ops.utc_stamp(datetime.now(UTC) - timedelta(hours=int(hours)))
         with open_telemetry_db(db_path) as tconn:
             rows = [dict(r) for r in tconn.execute(
                 "SELECT * FROM telemetry_samples WHERE machine_id=%s AND collected_at>=%s ORDER BY collected_at DESC LIMIT 2000",
@@ -1103,7 +1104,7 @@ def render_my_graphs_tab(st: Any, *, db_path: str, db_ctx: Any, scoped_enriched:
             ops.delete_saved_graph(tconn, int(chosen))
             st.rerun()
         graph = next(g for g in graphs if int(g["id"]) == int(chosen))
-        start = datetime.now(timezone.utc) - timedelta(hours=int(graph.get("window_hours") or 24))
+        start = datetime.now(UTC) - timedelta(hours=int(graph.get("window_hours") or 24))
         fig = go.Figure()
         palette_colors = ["#38BDF8", "#A78BFA", "#F59E0B", "#22C55E", "#EF4444", "#06B6D4", "#F472B6", "#FACC15"]
         stats_rows = []
@@ -1222,7 +1223,7 @@ def _sla_behavior_rules(tconn: Any) -> list[dict[str, Any]]:
         from monitoring_behavior_rules import load_behavior_rules
         return [r for r in load_behavior_rules(tconn)
                 if "include_in_sla" in (json.loads(r.get("actions_json") or "{}") or {})]
-    except Exception:  # noqa: BLE001
+    except Exception:
         return []
 
 
@@ -1308,20 +1309,20 @@ def render_sla_report(st: Any, *, db_ctx: Any, db_path: str, scoped_enriched: li
     target = c2.number_input("Meta (%)", min_value=90.0, max_value=100.0, value=99.5, step=0.1, key="mon_sla_target")
     generate = c3.button("Gerar PDF do SLA", key="mon_sla_pdf", width="stretch")
     if period_label == "Mês atual":
-        start = datetime(now.year, now.month, 1, tzinfo=now.tzinfo).astimezone(timezone.utc)
-        end = now.astimezone(timezone.utc)
+        start = datetime(now.year, now.month, 1, tzinfo=now.tzinfo).astimezone(UTC)
+        end = now.astimezone(UTC)
     elif period_label == "Mês anterior":
         first = datetime(now.year, now.month, 1)
         prev = first - timedelta(days=1)
-        start = datetime(prev.year, prev.month, 1, tzinfo=now.tzinfo).astimezone(timezone.utc)
-        end = first.astimezone(now.tzinfo).astimezone(timezone.utc)
+        start = datetime(prev.year, prev.month, 1, tzinfo=now.tzinfo).astimezone(UTC)
+        end = first.astimezone(now.tzinfo).astimezone(UTC)
     elif period_label == "Últimos 30 dias":
-        end = now.astimezone(timezone.utc)
+        end = now.astimezone(UTC)
         start = end - timedelta(days=30)
     else:
         month, year = (int(x) for x in period_label.split("/"))
-        start = datetime(year, month, 1, tzinfo=now.tzinfo).astimezone(timezone.utc)
-        end = min(datetime(year + (month == 12), (month % 12) + 1, 1, tzinfo=now.tzinfo).astimezone(timezone.utc), now.astimezone(timezone.utc))
+        start = datetime(year, month, 1, tzinfo=now.tzinfo).astimezone(UTC)
+        end = min(datetime(year + (month == 12), (month % 12) + 1, 1, tzinfo=now.tzinfo).astimezone(UTC), now.astimezone(UTC))
     period_txt = f"{start.astimezone().strftime('%d/%m/%Y')} – {end.astimezone().strftime('%d/%m/%Y')}"
     with db_ctx() as main_conn:
         rows = compute_sla_rows(db_path, scoped_enriched, start=start, end=end, main_conn=main_conn)
@@ -1388,7 +1389,7 @@ def render_native_checks_catalog_expander(st: Any, *, db_path: str, scoped_enric
     sel1, sel2 = st.columns([2.6, 2], vertical_alignment="bottom")
     chosen = sel1.selectbox("Máquina com agente", list(machine_options), key="mon_nat_machine", persist_state="page")
     item = machine_options[chosen]
-    mid, cid = int(item["machine_id"]), int(item["client_id"])
+    mid, _cid = int(item["machine_id"]), int(item["client_id"])
     with open_telemetry_db(db_path) as tconn:
         checks = ops.list_native_checks(tconn, mid)
     sel2.caption("")

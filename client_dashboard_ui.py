@@ -14,7 +14,6 @@ from client_dashboard import (
     CLIENT_DASHBOARD_CHART_STYLES,
     CLIENT_DASHBOARD_CHART_OPTIONS,
     chart_kind,
-    default_client_dashboard_layout,
     normalize_client_dashboard_layout,
     normalize_state,
     state_counts,
@@ -249,7 +248,7 @@ def _agent_item_cause(item_name: str, state: str, machine: dict[str, Any] | None
         if pending:
             try:
                 from telemetry import normalize_monitoring_rules
-                rules = normalize_monitoring_rules(machine.get("monitoring_rules_json"))
+                normalize_monitoring_rules(machine.get("monitoring_rules_json"))
                 configured = set()
                 if str(item_name or "").strip().casefold() in configured:
                     return " · ".join(pending)
@@ -349,8 +348,8 @@ def _agent_metric_rows(machine: dict[str, Any]) -> list[dict[str, Any]]:
         if enabled_disks:
             for disk, mount in enabled_disks:
                 code_prefix = ("disk_warn:", "disk_high:")
-                matches = matching_alerts(lambda c, m=mount.casefold(): any(
-                    c.startswith(prefix) and c[len(prefix):].strip().casefold() == m for prefix in code_prefix
+                matches = matching_alerts(lambda c, m=mount.casefold(), prefixes=code_prefix: any(
+                    c.startswith(prefix) and c[len(prefix):].strip().casefold() == m for prefix in prefixes
                 ))
                 state, cause = status_from_alerts(matches)
                 pct = float(disk.get("percent") or 0)

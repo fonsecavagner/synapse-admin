@@ -13,8 +13,9 @@ from __future__ import annotations
 import json
 import math
 import re
-from datetime import datetime, timedelta, timezone
-from typing import Any, Iterable
+from datetime import datetime, timedelta, UTC
+from typing import Any
+from collections.abc import Iterable
 
 UTC_STAMP = "%Y-%m-%dT%H:%M:%SZ"
 SEVERITY_RANK = {"OK": 0, "INFO": 0, "UNKNOWN": 1, "WARN": 2, "CRIT": 3, "OFFLINE": 3}
@@ -26,7 +27,7 @@ _HOST_PATTERN_RE = re.compile(r"[\w\-\.\*\?\s]{0,120}\Z")
 
 
 def utc_stamp(dt: datetime | None = None) -> str:
-    return (dt or datetime.now(timezone.utc)).strftime(UTC_STAMP)
+    return (dt or datetime.now(UTC)).strftime(UTC_STAMP)
 
 
 def parse_stamp(value: Any) -> datetime | None:
@@ -34,11 +35,11 @@ def parse_stamp(value: Any) -> datetime | None:
     if not text:
         return None
     try:
-        return datetime.strptime(text, UTC_STAMP).replace(tzinfo=timezone.utc)
+        return datetime.strptime(text, UTC_STAMP).replace(tzinfo=UTC)
     except ValueError:
         try:
             parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
-            return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+            return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
         except ValueError:
             return None
 
@@ -225,6 +226,60 @@ def _decode_alerts(raw: Any) -> list[dict[str, Any]]:
     return [a for a in parsed if isinstance(a, dict)] if isinstance(parsed, list) else []
 
 
+def item_problem(
+    machine_id: int, client_id: int, item_key: str, item_label: str, severity: str, code: str,
+    detail: Any, suggestion: Any = "", *, label: str | None = None, host_label: str = "",
+    tags: list[str] | None = None, value: Any = None, stamp: str,
+) -> dict[str, Any]:
+    """Problema de item monitorado (construtor único usado pelo snapshot e pela ingestão)."""
+    return {
+        "problem_key": item_problem_key(machine_id, item_key), "machine_id": int(machine_id),
+        "client_id": int(client_id), "snmp_target_name": "", "item_key": item_key,
+        "label": label or item_label, "item_name": item_label, "host_label": host_label,
+        "tags": list(tags or []), "severity": str(severity).upper(), "code": str(code or "")[:200],
+        "detail": _clean(detail, 300), "suggestion": _clean(suggestion, 400),
+        "value": value, "first_seen": stamp, "last_seen": stamp,
+    }
+
+
+def plugin_problem(
+    machine_id: int, client_id: int, name: str, status: str, summary: Any, *, label: str | None = None,
+    host_label: str = "", tags: list[str] | None = None, stamp: str,
+) -> dict[str, Any]:
+    """Problema de plugin local executado pelo agente."""
+    return item_problem(
+        machine_id, client_id, f"plugin|{name}", name, status, f"plugin_{status.lower()}:{name}",
+        summary, "", label=label, host_label=host_label, tags=tags, stamp=stamp,
+    )
+
+
+def host_agent_problem(machine_id: int, client_id: int, host_label: str, status: str, *, stamp: str) -> dict[str, Any]:
+    """Problema do host sem telemetria (agente OFFLINE/REVOKED)."""
+    return {
+        "problem_key": host_problem_key(machine_id), "machine_id": int(machine_id), "client_id": int(client_id),
+        "snmp_target_name": "", "item_key": "host|agente", "label": f"{host_label} · Agente", "item_name": "Agente",
+        "severity": "CRIT", "code": "agent_offline", "detail": f"Sem telemetria (estado {status})",
+        "suggestion": "Verificar energia, rede, proxy e o serviço do SynapseAgent na máquina.",
+        "first_seen": stamp, "last_seen": stamp, "host_label": host_label,
+    }
+
+
+def snmp_target_problem(
+    collector_machine_id: int, client_id: int, target_name: str, status: str, error: Any, *, stamp: str,
+    tags: list[str] | None = None,
+) -> dict[str, Any]:
+    """Problema do alvo SNMP (coletado por um agente; não afeta a saúde do coletor)."""
+    return {
+        "problem_key": snmp_problem_key(collector_machine_id, target_name), "machine_id": int(collector_machine_id),
+        "client_id": int(client_id), "snmp_target_name": target_name, "item_key": "snmp|status",
+        "label": f"SNMP · {target_name}", "item_name": target_name, "host_label": target_name,
+        "tags": list(tags or []), "severity": str(status).upper(), "code": "snmp_status",
+        "detail": _clean(error or "Alvo SNMP em " + str(status)),
+        "suggestion": "Verificar conectividade UDP/161, community/credenciais v3 e o coletor.",
+        "first_seen": stamp, "last_seen": stamp,
+    }
+
+
 def compute_snapshot_problems(
     enriched: Iterable[dict[str, Any]],
     snmp_rows: Iterable[dict[str, Any]],
@@ -253,14 +308,7 @@ def compute_snapshot_problems(
         status = str(item.get("effective_status") or "OK").upper()
         latest = item.get("latest") or {}
         if status in ("OFFLINE", "REVOKED"):
-            _add({
-                "problem_key": host_problem_key(mid), "machine_id": mid, "client_id": cid,
-                "snmp_target_name": "", "item_key": "host|agente", "label": f"{label_host} · Agente",
-                "severity": "CRIT", "code": "agent_offline",
-                "detail": f"Sem telemetria (estado {status})",
-                "suggestion": "Verificar energia, rede, proxy e o serviço do SynapseAgent na máquina.",
-                "first_seen": stamp, "last_seen": stamp, "host_label": label_host,
-            })
+            _add(host_agent_problem(mid, cid, label_host, status, stamp=stamp))
             continue
         for alert in _decode_alerts(latest.get("alerts_json")):
             level = str(alert.get("level") or alert.get("severity") or "").upper()
@@ -273,15 +321,11 @@ def compute_snapshot_problems(
             if not mapped:
                 continue
             item_key, item_label = mapped
-            _add({
-                "problem_key": item_problem_key(mid, item_key), "machine_id": mid, "client_id": cid,
-                "snmp_target_name": "", "item_key": item_key, "label": f"{label_host} · {item_label}",
-                "severity": level, "code": code[:200],
-                "detail": _clean(alert.get("detail") or alert.get("message")),
-                "suggestion": _clean(alert.get("suggestion"), 400),
-                "value": problem_value(code, alert.get("detail") or alert.get("message")),
-                "first_seen": stamp, "last_seen": stamp, "host_label": label_host,
-            })
+            _add(item_problem(
+                mid, cid, item_key, item_label, level, code, alert.get("detail") or alert.get("message"),
+                alert.get("suggestion"), label=f"{label_host} · {item_label}", host_label=label_host,
+                value=problem_value(code, alert.get("detail") or alert.get("message")), stamp=stamp,
+            ))
         for plugin in (json.loads(latest.get("payload_json") or "{}").get("local_plugins") or []) if latest else []:
             if not isinstance(plugin, dict):
                 continue
@@ -291,14 +335,10 @@ def compute_snapshot_problems(
             name = _clean(plugin.get("name"), 120)
             if not name:
                 continue
-            item_key = f"plugin|{name}"
-            _add({
-                "problem_key": item_problem_key(mid, item_key), "machine_id": mid, "client_id": cid,
-                "snmp_target_name": "", "item_key": item_key, "label": f"{label_host} · {name}",
-                "severity": pstatus, "code": f"plugin_{pstatus.lower()}:{name}"[:200],
-                "detail": _clean(plugin.get("summary")), "suggestion": "",
-                "first_seen": stamp, "last_seen": stamp, "host_label": label_host,
-            })
+            _add(plugin_problem(
+                mid, cid, name, pstatus, plugin.get("summary"), label=f"{label_host} · {name}",
+                host_label=label_host, stamp=stamp,
+            ))
 
     for row in snmp_rows:
         status = str(row.get("status") or "OK").upper()
@@ -306,15 +346,7 @@ def compute_snapshot_problems(
             continue
         mid = _as_int(row.get("collector_machine_id"))
         tname = str(row.get("target_name") or "").strip()
-        _add({
-            "problem_key": snmp_problem_key(mid, tname), "machine_id": mid,
-            "client_id": _as_int(row.get("client_id")), "snmp_target_name": tname,
-            "item_key": "snmp|status", "label": f"SNMP · {tname}",
-            "severity": status, "code": "snmp_status",
-            "detail": _clean(row.get("error_message") or "Alvo SNMP em " + status),
-            "suggestion": "Verificar conectividade UDP/161, community/credenciais v3 e o coletor.",
-            "first_seen": stamp, "last_seen": stamp, "host_label": tname,
-        })
+        _add(snmp_target_problem(mid, _as_int(row.get("client_id")), tname, status, row.get("error_message"), stamp=stamp))
     return problems
 
 
@@ -425,7 +457,7 @@ def upsert_problems(tconn: Any, problems: list[dict[str, Any]], now_iso: str | N
             tconn.execute("UPDATE monitoring_problems SET resolved_at=%s,severity='OK' WHERE problem_key=%s", (stamp, key))
             resolved += 1
     tconn.execute("DELETE FROM monitoring_problems WHERE resolved_at<>'' AND resolved_at<%s",
-                  ((datetime.now(timezone.utc) - timedelta(days=30)).strftime(UTC_STAMP),))
+                  ((datetime.now(UTC) - timedelta(days=30)).strftime(UTC_STAMP),))
     try:
         tconn.commit()
     except Exception:
@@ -499,9 +531,9 @@ def annotate_problems(
 ) -> list[dict[str, Any]]:
     """Adiciona a cada problema os campos ``ack``, ``maintenance`` e
     ``suppressed_by`` (nome da dependência pai em falha)."""
-    now = now or datetime.now(timezone.utc)
+    now = now or datetime.now(UTC)
     open_keys = {str(p["problem_key"]) for p in problems if SEVERITY_RANK.get(str(p.get("severity")).upper(), 0) >= 2}
-    open_machines = {_as_int(p.get("machine_id")) for p in problems if SEVERITY_RANK.get(str(p.get("severity")).upper(), 0) >= 2}
+    {_as_int(p.get("machine_id")) for p in problems if SEVERITY_RANK.get(str(p.get("severity")).upper(), 0) >= 2}
     open_clients = {_as_int(p.get("client_id")) for p in problems if SEVERITY_RANK.get(str(p.get("severity")).upper(), 0) >= 2}
     result = []
     for problem in problems:
@@ -529,7 +561,7 @@ def annotate_problems(
 
 
 def find_ack(acks: list[dict[str, Any]], problem: dict[str, Any], now: datetime | None = None) -> dict[str, Any] | None:
-    now = now or datetime.now(timezone.utc)
+    now = now or datetime.now(UTC)
     mid = _as_int(problem.get("machine_id"))
     tname = str(problem.get("snmp_target_name") or "").casefold()
     ikey = str(problem.get("item_key") or "")
@@ -568,7 +600,7 @@ def maintenance_active(maint: dict[str, Any], local_now: datetime) -> bool:
     end = parse_stamp(maint.get("ends_at"))
     if not start or not end:
         return False
-    utc_now = local_now.astimezone(timezone.utc) if local_now.tzinfo else local_now
+    utc_now = local_now.astimezone(UTC) if local_now.tzinfo else local_now
     return start <= utc_now < end
 
 
@@ -619,7 +651,7 @@ def acknowledge_problem(
     comment: str = "", now: datetime | None = None,
 ) -> int:
     ensure_operations_schema(tconn)
-    now = now or datetime.now(timezone.utc)
+    now = now or datetime.now(UTC)
     until = ""
     if duration_hours and duration_hours > 0:
         until = utc_stamp(now + timedelta(hours=min(24 * 30, float(duration_hours))))
@@ -876,6 +908,20 @@ def list_threshold_rules(tconn: Any) -> list[dict[str, Any]]:
 # ---------------------------------------------------------------------------
 
 SERIES_KINDS = ("system_metric", "disk", "snmp_oid", "snmp_metric", "plugin_metric", "local_plugin_metric")
+# Chaves SNMP aceitas como coluna fixa em snmp_samples (nunca texto livre).
+SNMP_SERIES_KEYS = frozenset({"cpu_percent", "ram_percent"})
+
+
+def _valid_series_key(kind: str, key: str) -> bool:
+    """Só aceita chaves conhecidas: as colunas viram identificadores SQL ao carregar o gráfico."""
+    if not key:
+        return False
+    if kind == "system_metric":
+        from telemetry import SYSTEM_METRIC_CATALOG
+        return key in SYSTEM_METRIC_CATALOG
+    if kind == "snmp_metric":
+        return key in SNMP_SERIES_KEYS
+    return bool(key)
 
 
 def normalize_saved_graph(raw: dict[str, Any]) -> dict[str, Any]:
@@ -890,7 +936,7 @@ def normalize_saved_graph(raw: dict[str, Any]) -> dict[str, Any]:
         if kind not in SERIES_KINDS:
             continue
         key = _clean(item.get("source_key"), 200)
-        if not key:
+        if not _valid_series_key(kind, key):
             continue
         series.append({
             "machine_id": _as_int(item.get("machine_id")) or None,
@@ -989,7 +1035,7 @@ def forecast_from_samples(
     samples: list[tuple[datetime, float]], threshold: float | None, *, now: datetime | None = None,
 ) -> dict[str, Any] | None:
     """Prevê quando um valor (ex.: uso de disco) atinge o limiar."""
-    now = now or datetime.now(timezone.utc)
+    now = now or datetime.now(UTC)
     points = [((ts - now).total_seconds() / 3600.0, val) for ts, val in samples if ts is not None]
     fit = linear_forecast(points)
     if not fit or fit["r2"] < 0.3:
@@ -1388,19 +1434,18 @@ def notification_suppression_reason(
     try:
         if not _table_exists(tconn, "monitoring_problems"):
             return ""
-        now = now or datetime.now(timezone.utc)
-        problem_key = ""
+        now = now or datetime.now(UTC)
         item_key = ""
         snmp_name = ""
         if target_kind == "snmp":
             snmp_name = str(target_name)
-            problem_key = snmp_problem_key(machine_id, target_name)
+            snmp_problem_key(machine_id, target_name)
             item_key = "snmp|status"
         elif target_kind in ("service", "item"):
             item_key = str(target_item_key or (service_name if service_name.startswith(("service|", "metric|", "disk|", "process|", "plugin|")) else f"service|{service_name or target_name}"))
-            problem_key = item_problem_key(machine_id, item_key)
+            item_problem_key(machine_id, item_key)
         else:
-            problem_key = host_problem_key(machine_id)
+            host_problem_key(machine_id)
             item_key = "host|agente"
         tags = _load_machine_tags(main_conn, machine_id)
         # 1. Reconhecimento
@@ -1414,7 +1459,7 @@ def notification_suppression_reason(
         # 2. Manutenção programada
         if _table_exists(tconn, "monitoring_maintenance"):
             maint = [dict(r) for r in tconn.execute("SELECT * FROM monitoring_maintenance WHERE status='active'").fetchall()]
-            local_now = datetime.now().replace(tzinfo=timezone.utc)
+            local_now = datetime.now().replace(tzinfo=UTC)
             mute = [m for m in maint if int(m.get("suppress_notifications") or 0) == 1]
             if find_maintenance(mute, {"client_id": client_id, "machine_id": machine_id, "tags": tags}, local_now):
                 return "maintenance"
@@ -1448,7 +1493,7 @@ def record_suppressed(tconn: Any, *, machine_id: int, client_id: int, reason: st
             (int(machine_id), int(client_id), _clean(reason, 120), _clean(detail, 300), utc_stamp()),
         )
         tconn.execute("DELETE FROM monitoring_suppressed_events WHERE created_at<%s",
-                      (utc_stamp(datetime.now(timezone.utc) - timedelta(days=7)),))
+                      (utc_stamp(datetime.now(UTC) - timedelta(days=7)),))
         tconn.commit()
     except Exception:
         pass

@@ -9,7 +9,7 @@ import json
 import os
 import re
 import secrets
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, UTC
 
 import psycopg
 import pytest
@@ -18,7 +18,7 @@ import monitoring_operations as ops
 
 
 def _utc(**delta):
-    return datetime.now(timezone.utc) - timedelta(**delta)
+    return datetime.now(UTC) - timedelta(**delta)
 
 
 def _machine(mid=1, cid=10, status="WARN", alerts=None, plugins=None, name="Servidor"):
@@ -92,7 +92,7 @@ def test_normalize_threshold_rule_validation():
 
 
 def test_forecast_and_availability_pure():
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     samples = [(now - timedelta(hours=h), 60.0 + (48 - h) * 0.5) for h in range(0, 48, 2)]
     result = ops.forecast_from_samples(samples, 90.0, now=now)
     assert result and result["per_day"] > 5
@@ -157,7 +157,7 @@ def test_native_checks_validation_and_policy():
 def test_normalize_maintenance_and_dependency_rules():
     with pytest.raises(ValueError):
         ops.normalize_maintenance({"name": "x", "kind": "once"})
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     item = ops.normalize_maintenance({
         "name": "Janela", "kind": "once", "client_id": 10, "starts_at": ops.utc_stamp(now),
         "ends_at": ops.utc_stamp(now + timedelta(hours=2)),

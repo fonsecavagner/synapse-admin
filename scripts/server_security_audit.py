@@ -23,7 +23,6 @@ import os
 import platform
 import re
 from urllib.parse import urlsplit
-import shlex
 import socket
 import ssl
 import stat
@@ -241,12 +240,12 @@ def _tls_probe(host: str, port: int) -> dict:
                         with tempfile.NamedTemporaryFile("w", suffix=".pem", delete=False) as fh:
                             fh.write(ssl.DER_cert_to_PEM_cert(der))
                             tmp_name = fh.name
-                        decoded = ssl._ssl._test_decode_cert(tmp_name)  # type: ignore[attr-defined]  # noqa: SLF001
+                        decoded = ssl._ssl._test_decode_cert(tmp_name)  # type: ignore[attr-defined]
                         os.unlink(tmp_name)
                         not_after = decoded.get("notAfter")
                         if not_after:
                             exp = dt.datetime.strptime(not_after, "%b %d %H:%M:%S %Y %Z")
-                            result["cert_days"] = (exp - dt.datetime.utcnow()).days
+                            result["cert_days"] = (exp - dt.datetime.now(dt.UTC)).days
                         subject = decoded.get("subject") or [[("", "")]]
                         result["cert_cn"] = dict(subject[0]).get("commonName")
                     except (OSError, ValueError, IndexError, AttributeError):
@@ -408,7 +407,7 @@ def audit_postgres() -> None:
     else:
         add("PostgreSQL", "listen_addresses", "OK", ", ".join(listen) or "padrão localhost")
     if hba:
-        unsafe = [l for l in hba.splitlines()
+        [l for l in hba.splitlines()
                   if l.strip() and not l.strip().startswith("#") and not l.split()[0] in {"local", "host", "hostssl", "hostnossl"}]
         net = [l for l in hba.splitlines() if re.search(r"\d+\.\d+\.\d+\.\d+/\d+", l) and re.search(r"\b(md5|password|trust)\s*$", l)]
         if net:

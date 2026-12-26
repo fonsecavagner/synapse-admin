@@ -6,7 +6,8 @@ from __future__ import annotations
 
 import re
 from datetime import date, datetime, time
-from typing import Iterable, Mapping, Any
+from typing import Any
+from collections.abc import Iterable, Mapping
 
 SERVICE_MODES = ("Remoto", "Presencial", "Telefone", "E-mail")
 WORK_CAUSES = ("Incidente", "Solicitação", "Manutenção preventiva", "Configuração", "Orientação", "Outro")

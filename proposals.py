@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+
 import hashlib
 import json
 import secrets
@@ -10,7 +11,8 @@ from datetime import date, datetime, time as dt_time, timedelta
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from html import escape
 from io import BytesIO
-from typing import Any, Callable
+from typing import Any
+from collections.abc import Callable
 from urllib.parse import quote, urlsplit
 
 from client_scope import client_selector_options, get_allowed_client_ids, is_client_allowed, sql_client_filter
@@ -242,11 +244,8 @@ def build_proposal_pdf(payload: dict[str, Any], logo_bytes: bytes | None = None)
     story.append(Paragraph("Este documento é uma proposta comercial, não um contrato nem documento fiscal. Qualquer contratação formal deverá ser documentada separadamente. Valores são comerciais e não incluem cálculo de tributos ou cobrança bancária.", small_style))
 
     def footer(canvas, doc):
-        canvas.saveState()
-        canvas.setFont("Helvetica", 8)
-        canvas.setFillColor(colors.HexColor("#52606d"))
-        canvas.drawRightString(page_size[0] - 15 * mm, 7 * mm, f"Página {doc.page}")
-        canvas.restoreState()
+        from report_layout import pdf_page_footer
+        pdf_page_footer(canvas, doc, page_size[0], margin=15 * mm)
 
     doc = SimpleDocTemplate(output, pagesize=page_size, rightMargin=15 * mm, leftMargin=15 * mm, topMargin=15 * mm, bottomMargin=14 * mm, title=str(payload.get("title", "Proposta comercial"))[:200], author="Synapse Admin")
     doc.build(story, onFirstPage=footer, onLaterPages=footer)
@@ -622,7 +621,7 @@ def _snapshot_payload(db, client_id: int, company_label: Callable, data: dict[st
 
 def _email_options(db, client_id: int) -> dict[str, str]:
     result = {}
-    for index, row in enumerate(registered_client_emails(db, client_id), start=1):
+    for _index, row in enumerate(registered_client_emails(db, client_id), start=1):
         description = row["description"] or "Contato"
         result[f"{description} · {row['email']}"] = row["email"]
     return result
@@ -666,7 +665,7 @@ def render_public_acceptance_page(st, db, raw_token: str, now: Callable[[], str]
 def render_proposals_page(st, db, user, clients, company_label, audit_event, now, smtp_config: dict, public_url: str, email_sender: Callable) -> None:
     user_id = int(user["id"])
     with db() as conn:
-        fresh_user = conn.execute("SELECT role,active,module_permissions FROM users WHERE id=%s", (user_id,)).fetchone()
+        conn.execute("SELECT role,active,module_permissions FROM users WHERE id=%s", (user_id,)).fetchone()
         editable = proposals_user_can_edit(conn, user_id)
         if not proposals_user_can_view(conn, user_id):
             st.error("Você não tem permissão para acessar Propostas.")

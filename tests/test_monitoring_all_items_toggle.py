@@ -1,7 +1,6 @@
 """Seleção de itens monitorados do host sem exceções (uptime, load, SCA, serviços, plugins...)."""
 from pathlib import Path
 
-import pandas as pd
 import pytest
 
 import monitoring_ui
@@ -58,7 +57,7 @@ def test_alert_disabled_by_item_matches_services_processes_and_sca():
 
 
 def test_all_host_items_editor_roundtrip_and_preserves_hidden_disabled_names():
-    conn = _FakeConn([
+    _FakeConn([
         {"service_name": "SCA [CIS 1]: SSH MaxAuthTries", "status": "CRIT"},
         {"service_name": "sshd", "status": "OK"},
         {"service_name": "Synapse: Docker Containers", "status": "WARN"},

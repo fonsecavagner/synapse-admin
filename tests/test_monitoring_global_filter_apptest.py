@@ -18,7 +18,7 @@ if str(ROOT) not in sys.path:
 
 AppTest = pytest.importorskip("streamlit.testing.v1").AppTest
 
-import monitoring_filter as mf  # noqa: E402
+import monitoring_filter as mf
 
 APP = f"""
 import sys

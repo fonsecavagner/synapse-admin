@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only; see LICENSE for the full text.
 
 import json
-from contextlib import contextmanager
 
 import pytest
 

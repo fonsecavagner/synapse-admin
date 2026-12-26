@@ -20,7 +20,7 @@ if not gw or gw == "0.0.0.0":
 cmd = ["ping", "-n", "1", "-w", "1000", gw] if platform.system().lower() == "windows" else ["ping", "-c", "1", "-W", "1", gw]
 try:
     out = subprocess.check_output(cmd, timeout=2.5, stderr=subprocess.DEVNULL).decode("utf-8", "ignore")
-    m = re.search(r"time[=<]\s*([0-9.]+)\s*ms", out, re.I)
+    m = re.search(r"time[=<]\s*([0-9.]+)\s*ms", out, re.IGNORECASE)
     ms = float(m.group(1)) if m else 0.0
     print(f'P "Synapse: Gateway Latency" gw_latency_ms={ms:.2f}ms;50;200 Gateway {gw} acessivel ({ms:.2f} ms)')
 except Exception:

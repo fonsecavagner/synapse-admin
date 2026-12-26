@@ -9,7 +9,6 @@ de segurança devem seguir as mesmas regras de notificação e agrupamento dos d
 itens monitorados.
 """
 
-import pytest
 
 import security_sca as sca
 import sca_catalog_store as store
@@ -17,7 +16,7 @@ import sca_vuln
 import telemetry
 from agent_api import _external_alert_plan
 from test_sca_catalog_store import pg  # noqa: F401 - fixture PostgreSQL temporário
-from test_sca_vuln import _fake_detail, _fake_osv  # noqa: F401 - consultas OSV simuladas
+from test_sca_vuln import _fake_detail, _fake_osv
 
 
 def _profile(title="SSH: login direto de root restrito"):

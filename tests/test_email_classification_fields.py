@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only; see LICENSE for the full text.
 
 from email.message import EmailMessage
-from email import policy
 
 from ticket_email import classify_client_by_email_rules, parse_email
 

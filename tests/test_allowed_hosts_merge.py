@@ -19,7 +19,7 @@ SCRIPT = (ROOT / "run_https.sh").read_text(encoding="utf-8")
 
 
 def _function_source() -> str:
-    match = re.search(r"^resolve_allowed_hosts\(\) \{.*?^\}\n", SCRIPT, re.M | re.S)
+    match = re.search(r"^resolve_allowed_hosts\(\) \{.*?^\}\n", SCRIPT, re.MULTILINE | re.DOTALL)
     assert match, "resolve_allowed_hosts não encontrada em run_https.sh"
     return match.group(0)
 

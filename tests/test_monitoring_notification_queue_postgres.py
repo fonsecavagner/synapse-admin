@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 import os
 import secrets
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, UTC
 
 import psycopg
 import pytest
@@ -31,7 +31,7 @@ STATE_KEY = TARGET
 
 
 def _stamp(moment: datetime) -> str:
-    return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 @pytest.fixture()
@@ -88,7 +88,7 @@ def test_flush_never_resends_delivered_batch_and_never_releases_recent_claims(pg
     def fake_telegram(token, chat_id, body):
         sent.append(body)
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     old = now - timedelta(hours=2)
     with connect(pg_env, schema="app") as main_conn, connect(pg_env, schema="telemetry") as tconn:
         main_conn.execute("CREATE TABLE IF NOT EXISTS clients (id INTEGER PRIMARY KEY, name TEXT, company TEXT)")
@@ -144,7 +144,7 @@ def test_flush_never_resends_delivered_batch_and_never_releases_recent_claims(pg
 
 
 def test_admin_cleanup_removes_duplicates_and_all_pending(pg_env):
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     stamp = _stamp(now)
     with connect(pg_env, schema="telemetry") as tconn:
         _ensure_notification_tables(tconn)

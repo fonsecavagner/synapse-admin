@@ -3,7 +3,6 @@
 
 import hashlib
 import json
-import time
 from pathlib import Path
 
 import agent_release
@@ -41,7 +40,7 @@ def test_cache_key_includes_verify_files_configuration(tmp_path):
 def test_explicit_cache_invalidation_and_short_ttl(tmp_path, monkeypatch):
     root = tmp_path / "dist"
     _write_release(root, "1.0.0")
-    first = agent_release.load_agent_release(root)
+    agent_release.load_agent_release(root)
     _write_release(root, "2.0.0")
     # Explicit invalidation is available to release/build hooks and signal handlers.
     agent_release.invalidate_agent_release_cache(root)

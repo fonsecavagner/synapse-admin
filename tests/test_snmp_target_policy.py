@@ -217,7 +217,7 @@ def test_snmp_new_target_button_next_to_machine_selector():
 def test_reset_snmp_target_widgets_restores_saved_values():
     import monitoring_ui
 
-    digest = monitoring_ui.hashlib.sha256("Switch1".encode()).hexdigest()[:10]
+    digest = monitoring_ui.hashlib.sha256(b"Switch1").hexdigest()[:10]
     state = {
         f"snmp_host_name_{digest}": "alterado",
         f"snmp_host_community_{digest}": "segredo",

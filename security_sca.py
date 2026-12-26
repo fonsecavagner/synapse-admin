@@ -13,6 +13,8 @@ Responsabilidades:
 
 from __future__ import annotations
 
+from db_batch import executemany
+
 import hashlib
 import json
 import logging
@@ -30,6 +32,7 @@ from sca_catalog import (
     valid_profile_name,
 )
 import sca_catalog_store as catalog_store
+from datetime import UTC
 
 LOGGER = logging.getLogger("synapse_sca")
 
@@ -193,17 +196,17 @@ def load_sca_settings(conn: Any, fernet: Any) -> dict[str, Any]:
             return normalize_sca_settings({})
         raw = json.loads(fernet.decrypt(bytes(row["value_encrypted"])).decode("utf-8"))
         return normalize_sca_settings(raw)
-    except Exception:  # noqa: BLE001 - configuração inválida nunca deve derrubar a ingestão
+    except Exception:
         LOGGER.warning("sca_settings_invalid")
         return normalize_sca_settings({})
 
 
 def store_sca_settings(conn: Any, fernet: Any, settings: dict[str, Any], *, actor: str = "", now: str = "") -> dict[str, Any]:
     """Grava as configurações (cifradas). Devolve a forma normalizada."""
-    from datetime import datetime, timezone
+    from datetime import datetime
 
     normalized = normalize_sca_settings(settings)
-    stamp = now or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    stamp = now or datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     encrypted = fernet.encrypt(json.dumps(normalized, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
     conn.execute(
         "INSERT INTO integration_settings(setting_key,value_encrypted,updated_at,updated_by) VALUES(%s,%s,%s,%s) "
@@ -237,7 +240,7 @@ def _ensure_unique_sca_runs(tconn: Any) -> None:
             tconn.execute(
                 "CREATE UNIQUE INDEX IF NOT EXISTS sca_runs_machine_eval_uq ON sca_runs(machine_id, evaluated_at)"
             )
-    except Exception:  # noqa: BLE001 - dedupe continua garantido no processamento e no relatório
+    except Exception:
         LOGGER.warning("sca_unique_index_failed", exc_info=True)
 
 
@@ -393,17 +396,17 @@ def _optional_fetch(conn: Any, sql: str, params: Any, *, one: bool = False) -> l
         try:
             with transaction():
                 return _read(conn.execute(sql, params))
-        except Exception:  # noqa: BLE001
+        except Exception:
             return []
     try:
         conn.execute("SAVEPOINT synapse_optional_read")
         rows = _read(conn.execute(sql, params))
         conn.execute("RELEASE SAVEPOINT synapse_optional_read")
         return rows
-    except Exception:  # noqa: BLE001
+    except Exception:
         try:
             conn.execute("ROLLBACK TO SAVEPOINT synapse_optional_read")
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
         return []
 
@@ -478,7 +481,7 @@ def _machine_category(conn: Any, machine_id: Any) -> str:
         if row is None:
             return "other"
         return category_key(row["category"] if not isinstance(row, (list, tuple)) else row[0])
-    except Exception:  # noqa: BLE001 - máquina desconhecida/conexão de teste
+    except Exception:
         return "other"
 
 
@@ -690,19 +693,22 @@ def _active_exceptions(tconn: Any, machine_id: int, received_at: str) -> dict[st
     return result
 
 
-def _update_learning(
-    tconn: Any, machine_id: int, rule_id: str, label: str, received_at: str, settings: dict[str, Any]
-) -> None:
-    key = _label_key(label)
-    tconn.execute(
-        """INSERT INTO sca_observations(machine_id,rule_id,label_key,label,seen_runs,consecutive_runs,first_seen_at,last_seen_at)
+_LEARNING_UPSERT_SQL = """INSERT INTO sca_observations(machine_id,rule_id,label_key,label,seen_runs,consecutive_runs,first_seen_at,last_seen_at)
            VALUES(%s,%s,%s,%s,1,1,%s,%s)
            ON CONFLICT(machine_id,rule_id,label_key) DO UPDATE SET
              seen_runs=sca_observations.seen_runs+1,
              consecutive_runs=sca_observations.consecutive_runs+1,
-             label=excluded.label, last_seen_at=excluded.last_seen_at""",
-        (int(machine_id), rule_id, key, label, received_at, received_at),
-    )
+             label=excluded.label, last_seen_at=excluded.last_seen_at"""
+
+
+def _update_learning(
+    tconn: Any, machine_id: int, rule_id: str, label: str, received_at: str, settings: dict[str, Any]
+) -> None:
+    tconn.execute(_LEARNING_UPSERT_SQL, _learning_params(machine_id, rule_id, label, received_at))
+
+
+def _learning_params(machine_id: int, rule_id: str, label: str, received_at: str) -> tuple[Any, ...]:
+    return (int(machine_id), rule_id, _label_key(label), label, received_at, received_at)
 
 
 def _learn_candidates(
@@ -714,35 +720,44 @@ def _learn_candidates(
         (int(machine_id), rule_id),
     ).fetchall()
     observed = set(observed_keys)
+    obs_reset: list[tuple[Any, ...]] = []
+    obsolesce: list[tuple[Any, ...]] = []
+    learned: list[tuple[Any, ...]] = []
     for row in rows:
         key = str(row["label_key"])
         consecutive = int(row["consecutive_runs"] or 0)
         if key not in observed:
             if consecutive:
-                tconn.execute(
-                    "UPDATE sca_observations SET consecutive_runs=0 WHERE machine_id=%s AND rule_id=%s AND label_key=%s",
-                    (int(machine_id), rule_id, key),
-                )
+                obs_reset.append((int(machine_id), rule_id, key))
             # Exceção aprendida que deixou de ser observada vira "obsoleta".
-            tconn.execute(
-                "UPDATE app.sca_exceptions SET status='obsolete', obsolete_at=%s "
-                "WHERE machine_id=%s AND rule_id=%s AND value_key=%s AND source='learned' AND status='active'",
-                (received_at, int(machine_id), rule_id, key),
-            )
+            obsolesce.append((received_at, int(machine_id), rule_id, key))
             continue
         if consecutive < min_runs:
             continue
-        tconn.execute(
+        learned.append((
+            int(machine_id), rule_id, key, _clean(row["label"], _MAX_LABEL),
+            f"Observado em {consecutive} execuções consecutivas desde {row['first_seen_at']}",
+            received_at, received_at,
+        ))
+    if obs_reset:
+        executemany(tconn, 
+            "UPDATE sca_observations SET consecutive_runs=0 WHERE machine_id=%s AND rule_id=%s AND label_key=%s",
+            obs_reset,
+        )
+    if obsolesce:
+        executemany(tconn, 
+            "UPDATE app.sca_exceptions SET status='obsolete', obsolete_at=%s "
+            "WHERE machine_id=%s AND rule_id=%s AND value_key=%s AND source='learned' AND status='active'",
+            obsolesce,
+        )
+    if learned:
+        executemany(tconn, 
             """INSERT INTO app.sca_exceptions(machine_id,rule_id,value_key,label,source,status,reason,created_by,created_at,last_seen_at)
                VALUES(%s,%s,%s,%s,'learned','active',%s,'synapse-learning',%s,%s)
                ON CONFLICT(machine_id,rule_id,value_key,source) DO UPDATE SET
                  status='active', obsolete_at='', last_seen_at=excluded.last_seen_at,
                  reason=excluded.reason, label=excluded.label""",
-            (
-                int(machine_id), rule_id, key, _clean(row["label"], _MAX_LABEL),
-                f"Observado em {consecutive} execuções consecutivas desde {row['first_seen_at']}",
-                received_at, received_at,
-            ),
+            learned,
         )
 
 
@@ -838,6 +853,8 @@ def process_sca_run(
     states: dict[str, str] = {}
     alerts: list[dict[str, str]] = []
     events: list[dict[str, Any]] = []
+    learning_rows: list[tuple[Any, ...]] = []
+    rule_rows: list[tuple[Any, ...]] = []
     learning_on = bool(cfg["learning_enabled"])
     for item in run["results"]:
         rule = rules.get(item["id"])
@@ -875,7 +892,7 @@ def process_sca_run(
             _learn_candidates(tconn, machine_id, item["id"], [_label_key(l) for l in observed], received_at, cfg)
         if learning_on and current_is_newer:
             for label in observed:
-                _update_learning(tconn, machine_id, item["id"], label, received_at, cfg)
+                learning_rows.append(_learning_params(machine_id, item["id"], label, received_at))
         on_fail = str(override.get("on_fail") or rule["on_fail"]).upper()
         if on_fail not in ("CRIT", "WARN"):
             on_fail = rule["on_fail"]
@@ -904,15 +921,9 @@ def process_sca_run(
         prev = previous_rows.get(item["id"])
         prev_status = str(prev["raw_status"] or "") if prev else ""
         if current_is_newer:
-            tconn.execute(
-                """INSERT INTO sca_rule_results(machine_id,rule_id,item_name,status,raw_status,severity,summary,observed_json,
-                       acknowledged_by,acknowledged_at,ack_summary,updated_at)
-                   VALUES(%s,%s,%s,%s,%s,%s,%s,%s,'','','',%s)
-                   ON CONFLICT(machine_id,rule_id) DO UPDATE SET item_name=excluded.item_name,status=excluded.status,
-                     raw_status=excluded.raw_status,severity=excluded.severity,summary=excluded.summary,
-                     observed_json=excluded.observed_json,updated_at=excluded.updated_at""",
+            rule_rows.append(
                 (int(machine_id), item["id"], item_name, status, raw_status, rule["severity"],
-                 summary, json.dumps(observed[:40], ensure_ascii=False), received_at),
+                 summary, json.dumps(observed[:40], ensure_ascii=False), received_at)
             )
         if not cfg["notify"]:
             continue
@@ -922,7 +933,7 @@ def process_sca_run(
         # (contagens, listas reordenadas) atualizam o resultado sem gerar mensagem.
         if failing_now and (not was_failing or prev_status != raw_status):
             fingerprint = hashlib.sha256(
-                f"sca|{item['id']}|{raw_status}|{item['summary']}".encode("utf-8")
+                f"sca|{item['id']}|{raw_status}|{item['summary']}".encode()
             ).hexdigest()
             metrics = [
                 {"name": "regra_id", "value": item["id"]},
@@ -941,6 +952,18 @@ def process_sca_run(
                 "summary": f"SCA {rule['cis'] or rule['id']} — {rule['title']}", "fingerprint": fingerprint,
                 "item_name": item_name,
             })
+    if learning_rows:
+        executemany(tconn, _LEARNING_UPSERT_SQL, learning_rows)
+    if rule_rows:
+        executemany(tconn, 
+            """INSERT INTO sca_rule_results(machine_id,rule_id,item_name,status,raw_status,severity,summary,observed_json,
+                   acknowledged_by,acknowledged_at,ack_summary,updated_at)
+               VALUES(%s,%s,%s,%s,%s,%s,%s,%s,'','','',%s)
+               ON CONFLICT(machine_id,rule_id) DO UPDATE SET item_name=excluded.item_name,status=excluded.status,
+                 raw_status=excluded.raw_status,severity=excluded.severity,summary=excluded.summary,
+                 observed_json=excluded.observed_json,updated_at=excluded.updated_at""",
+            rule_rows,
+        )
     total = pass_n + fail_n
     result["states"] = states
     result["alerts"] = alerts
@@ -972,15 +995,15 @@ def process_sca_run(
 
 
 def _older_than(stamp: str, hours: int) -> str:
-    from datetime import datetime, timedelta, timezone
+    from datetime import datetime, timedelta
 
     try:
         base = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
         if base.tzinfo is None:
-            base = base.replace(tzinfo=timezone.utc)
+            base = base.replace(tzinfo=UTC)
     except ValueError:
-        base = datetime.now(timezone.utc)
-    return (base - timedelta(hours=hours)).astimezone(timezone.utc).isoformat()
+        base = datetime.now(UTC)
+    return (base - timedelta(hours=hours)).astimezone(UTC).isoformat()
 
 
 # --------------------------------------------------------------------------- consultas (UI)
@@ -1010,7 +1033,7 @@ def builtin_rule_guidance() -> dict[str, dict[str, str]]:
     found: dict[str, dict[str, str]] = {}
     try:
         names = all_profiles()
-    except Exception:  # noqa: BLE001
+    except Exception:
         names = []
     for name in names:
         try:
@@ -1030,7 +1053,7 @@ def sca_rule_guidance(conn: Any | None = None) -> dict[str, dict[str, str]]:
                 "SELECT DISTINCT ON (profile) rules_json FROM app.sca_catalog_profiles "
                 "WHERE status='active' ORDER BY profile, version DESC"
             ).fetchall()
-        except Exception:  # noqa: BLE001 - banco sem catálogo: mantém embutidos
+        except Exception:
             rows = []
         for row in rows:
             try:
@@ -1202,11 +1225,11 @@ def sca_previous_states(
         "SELECT item_name, status FROM sca_rule_results WHERE machine_id=%s", (int(machine_id),)
     ).fetchall()
     states = {str(row["item_name"]): str(row["status"]) for row in rows}
-    for name, status in states.items():
-        tconn.execute(
+    if states:
+        executemany(tconn, 
             """INSERT INTO monitoring_service_latest(machine_id,service_name,status,updated_at) VALUES(%s,%s,%s,%s)
                ON CONFLICT(machine_id,service_name) DO UPDATE SET status=excluded.status""",
-            (int(machine_id), name, status, now),
+            [(int(machine_id), name, status, now) for name, status in states.items()],
         )
     warning = ""
     last = tconn.execute(
@@ -1223,8 +1246,9 @@ def sca_previous_states(
 
 
 def load_profile_rule_ids() -> list[str]:
-    """IDs do perfil Linux padrão (usado em testes e na UI)."""
-    return [rule["id"] for rule in load_sca_profile("linux-cis-l1")["rules"]]
+    """IDs do perfil Linux padrão (fonte única: sca_catalog)."""
+    from sca_catalog import load_profile_rule_ids as _catalog_rule_ids
+    return _catalog_rule_ids()
 
 
 # --------------------------------------------------------------------------- CIS Controls v8

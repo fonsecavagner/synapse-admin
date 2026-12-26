@@ -25,6 +25,7 @@ from monitoring_notifications import (
     snmp_generic_item_rule_key,
 )
 from monitoring_ui import _build_agent_editor_machine_entries, _build_notification_rule_item_options, _pending_notification_duplicate_ids
+from datetime import UTC
 
 
 class MonitoringNotificationRuleTests(unittest.TestCase):
@@ -68,11 +69,11 @@ class MonitoringNotificationRuleTests(unittest.TestCase):
     def test_maintenance_window_handles_normal_overnight_and_disabled(self):
         from datetime import datetime, timezone
         cfg = {"maintenance_enabled": True, "maintenance_start": "23:00", "maintenance_end": "01:00"}
-        self.assertTrue(_in_maintenance_window(cfg, datetime(2026, 12, 20, 23, 30, tzinfo=timezone.utc)))
-        self.assertTrue(_in_maintenance_window(cfg, datetime(2026, 12, 20, 0, 30, tzinfo=timezone.utc)))
-        self.assertFalse(_in_maintenance_window(cfg, datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)))
+        self.assertTrue(_in_maintenance_window(cfg, datetime(2026, 12, 20, 23, 30, tzinfo=UTC)))
+        self.assertTrue(_in_maintenance_window(cfg, datetime(2026, 12, 20, 0, 30, tzinfo=UTC)))
+        self.assertFalse(_in_maintenance_window(cfg, datetime(2026, 12, 20, 12, 0, tzinfo=UTC)))
         cfg["maintenance_enabled"] = False
-        self.assertFalse(_in_maintenance_window(cfg, datetime(2026, 12, 20, 23, 30, tzinfo=timezone.utc)))
+        self.assertFalse(_in_maintenance_window(cfg, datetime(2026, 12, 20, 23, 30, tzinfo=UTC)))
 
     def test_legacy_service_rule_migrates_in_memory_to_generic_item(self):
         cfg = normalize_monitoring_alert_config({

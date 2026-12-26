@@ -121,7 +121,7 @@ def build_field_tree(fields: list[dict], options: list[dict]) -> list[dict]:
 
 def validate_selected_options(fields: list[dict], selected: dict[int, int | None]) -> dict[int, dict]:
     """Validate selections and parent-option dependency on the server side."""
-    field_by_id = {int(row["id"]): row for row in fields}
+    {int(row["id"]): row for row in fields}
     option_by_id = {int(opt["id"]): opt for row in fields for opt in row.get("options", [])}
     chosen: dict[int, dict] = {}
     for field in fields:

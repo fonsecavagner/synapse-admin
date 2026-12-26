@@ -13,7 +13,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-import streamlit_security  # noqa: E402
+import streamlit_security
 
 
 def main(argv: list[str]) -> int:

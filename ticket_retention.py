@@ -9,7 +9,7 @@ Ticket-related dependent records are removed by the existing database cascades.
 from __future__ import annotations
 
 import calendar
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 
 RETENTION_PERIODS = {
     "6_months": ("6 meses", 6),
@@ -39,9 +39,9 @@ def retention_cutoff(period: str, now: datetime | None = None) -> datetime:
     """Calculate a calendar-accurate cutoff, including the six-month option."""
     if period not in RETENTION_PERIODS:
         raise ValueError("Período de retenção inválido.")
-    reference = now or datetime.now(timezone.utc)
+    reference = now or datetime.now(UTC)
     if reference.tzinfo is None:
-        reference = reference.replace(tzinfo=timezone.utc)
+        reference = reference.replace(tzinfo=UTC)
     months = RETENTION_PERIODS[period][1]
     month_index = reference.year * 12 + reference.month - 1 - months
     year, month = divmod(month_index, 12)

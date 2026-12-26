@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, UTC
 
 import pytest
 
@@ -24,7 +24,7 @@ def tdb(pg):
 
 
 def _stamp(delta_days: float) -> str:
-    return (datetime.now(timezone.utc) + timedelta(days=delta_days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return (datetime.now(UTC) + timedelta(days=delta_days)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 RETENTION_INDEXES = (
@@ -78,7 +78,7 @@ def test_delete_before_rejects_unknown_table(tdb):
 
 
 def test_sla_many_matches_single(tdb):
-    start = datetime.now(timezone.utc) - timedelta(days=1)
+    start = datetime.now(UTC) - timedelta(days=1)
     end = start + timedelta(days=1)
     for mid in (1, 2):
         tdb.execute("INSERT INTO monitoring_service_latest(machine_id,service_name,status,updated_at) VALUES(%s,'CPU','CRIT',%s)",

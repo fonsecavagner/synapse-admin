@@ -1098,7 +1098,7 @@ def main() -> None:
                 import sca_catalog_store
                 main_conn = _open_main_db(server.database_path)
                 sca_catalog_store.maintenance_tick(main_conn, server.fernet)
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logging.getLogger("synapse_agent_api").warning("sca_catalog_sync_failed: %s", exc)
             finally:
                 if main_conn is not None:

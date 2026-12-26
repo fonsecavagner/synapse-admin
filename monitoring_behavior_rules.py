@@ -222,7 +222,32 @@ def item_kind(code: Any = "", label: Any = "", target_kind: Any = "") -> str:
             return kind
     if str(target_kind or "").casefold() == "snmp" or low_label.startswith("snmp"):
         return "snmp"
+    named = _kind_by_label(low_label)
+    if named:
+        return named
     return "host" if str(target_kind or "").casefold() in ("machine", "host") else "plugin"
+
+
+# Nome exibido do item (sem o código do alerta) → tipo. Usado pelo SLA e pelo
+# snapshot, onde só existe o nome do serviço (ex.: "Disco · /", "CPU").
+_KIND_BY_NAME = (
+    ("smart [", "smart"), ("sca", "sca"), ("vuln", "cve"), ("backup", "backup"),
+    ("certificado", "certificate"), ("ping", "ping"), ("security", "security"),
+    ("cpu", "cpu"), ("ram", "ram"), ("swap", "swap"), ("conexões tcp", "tcp"), ("tcp", "tcp"),
+    ("disco", "disk"), ("rede", "network"), ("uptime", "uptime"), ("carga", "load"),
+    ("serviço", "service"), ("servico", "service"), ("processo", "process"),
+)
+
+
+def _kind_by_label(low_label: str) -> str:
+    name = str(low_label or "").strip().casefold()
+    # Rótulo com prefixo do host ("Desk01 · CPU"): testa o nome e cada trecho da direita.
+    candidates = [name] + [part.strip() for part in reversed(name.split(" · ")) if part.strip()]
+    for candidate in candidates:
+        for prefix, kind in _KIND_BY_NAME:
+            if candidate.startswith(prefix):
+                return kind
+    return ""
 
 
 # ---------------------------------------------------------------------------
@@ -268,7 +293,7 @@ def rule_matches(rule: dict[str, Any], ctx: dict[str, Any]) -> bool:
         category = str(ctx.get("category") or "").strip().casefold()
         if not category or category not in {c.casefold() for c in cond["categories"]}:
             return False
-    for field, pattern, value in (
+    for _field, pattern, value in (
         ("os_pattern", cond.get("os_pattern"), ctx.get("operating_system")),
         ("host_pattern", cond.get("host_pattern"), " ".join(str(ctx.get(k) or "") for k in ("host_name", "hostname"))),
         ("item_pattern", cond.get("item_pattern"), ctx.get("item_name")),
@@ -424,7 +449,7 @@ def load_behavior_rules(tconn: Any | None) -> list[dict[str, Any]]:
             with _LOCK:
                 _CACHE[key] = (now, rules)
         return rules
-    except Exception:  # noqa: BLE001
+    except Exception:
         return []
 
 
@@ -446,7 +471,7 @@ def host_context(main_conn: Any, machine_id: int, client_id: int | None = None) 
             ctx["client_id"] = int(row["client_id"] or ctx["client_id"] or 0)
         tags = main_conn.execute("SELECT tag FROM monitoring_host_tags WHERE machine_id=%s", (int(machine_id),)).fetchall()
         ctx["tags"] = [str(t["tag"] if hasattr(t, "keys") else t[0]) for t in tags]
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
     return ctx
 
@@ -462,7 +487,7 @@ def _db_key(tconn: Any) -> str | None:
     try:
         info = tconn.info
         return f"{info.host}:{info.port}/{info.dbname}"
-    except Exception:  # noqa: BLE001
+    except Exception:
         return None
 
 

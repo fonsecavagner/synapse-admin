@@ -1,7 +1,7 @@
 # Copyright (C) 2026 Vagner Fonseca / Synapse Admin Project.
 # SPDX-License-Identifier: AGPL-3.0-only; see LICENSE for the full text.
 
-from datetime import datetime, timezone
+from datetime import datetime, timezone, UTC
 from pathlib import Path
 
 from server_time import parse_timestamp
@@ -79,7 +79,7 @@ def test_ticket_queue_defaults_to_open_category():
 
 
 def test_month_labels_roll_over_year_and_include_current_month():
-    assert ticket_month_labels(datetime(2027, 1, 12, tzinfo=timezone.utc), 3) == [
+    assert ticket_month_labels(datetime(2027, 1, 12, tzinfo=UTC), 3) == [
         (2026, 11),
         (2026, 12),
         (2027, 1),

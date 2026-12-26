@@ -189,9 +189,9 @@ def store_blob(content: bytes, digest: str) -> str:
         except FileExistsError:
             info = destination.lstat()
             if not stat.S_ISREG(info.st_mode) or info.st_size != len(content):
-                raise RuntimeError("O objeto de anexo existente não é válido.")
+                raise RuntimeError("O objeto de anexo existente não é válido.") from None
             if hashlib.sha256(destination.read_bytes()).hexdigest() != digest:
-                raise RuntimeError("Falha na verificação de integridade do objeto já armazenado.")
+                raise RuntimeError("Falha na verificação de integridade do objeto já armazenado.") from None
     except Exception:
         raise
     finally:

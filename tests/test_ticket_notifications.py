@@ -4,7 +4,6 @@
 import json
 import sys
 import unittest
-from io import BytesIO
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))

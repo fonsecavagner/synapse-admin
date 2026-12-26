@@ -647,14 +647,14 @@ def validate_mailbox_settings(config: dict, *, require_credentials: bool = False
             ipaddress.ip_address(host.strip("[]"))
         except ValueError:
             if any(ch in host for ch in "/:@?#") or any(ch.isspace() or ord(ch) < 32 for ch in host):
-                raise ValueError("Informe somente o nome do servidor IMAP, sem URL ou caminho.")
+                raise ValueError("Informe somente o nome do servidor IMAP, sem URL ou caminho.") from None
             try:
                 ascii_host = host.encode("idna").decode("ascii")
             except UnicodeError as exc:
                 raise ValueError("O nome do servidor IMAP não é válido.") from exc
             labels = ascii_host.split(".")
             if len(labels) < 2 or any(not label or len(label) > 63 or not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?", label) for label in labels):
-                raise ValueError("O nome do servidor IMAP não é válido.")
+                raise ValueError("O nome do servidor IMAP não é válido.") from None
     if len(username) > 320 or any(ord(ch) < 32 for ch in username):
         raise ValueError("O usuário da caixa IMAP não é válido.")
     if len(folder) > 200 or any(ord(ch) < 32 for ch in folder):
@@ -761,7 +761,7 @@ def fetch_recent_emails(config: dict, *, limit: int = MAX_EMAILS_PER_SYNC, timeo
             # RFC822.SIZE is returned in FETCH metadata before BODY; skip oversized
             # messages without transferring their full payload to the application.
             metadata = b" ".join(item[0] for item in fetched if isinstance(item, tuple) and isinstance(item[0], bytes))
-            size_match = re.search(rb"RFC822\.SIZE\s+(\d+)", metadata, re.I)
+            size_match = re.search(rb"RFC822\.SIZE\s+(\d+)", metadata, re.IGNORECASE)
             if size_match and int(size_match.group(1)) > MAX_MESSAGE_BYTES:
                 continue
             raw = next((item[1] for item in fetched if isinstance(item, tuple) and isinstance(item[1], bytes)), None)

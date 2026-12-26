@@ -8,10 +8,19 @@ import os
 from pathlib import Path
 from typing import Any
 
+import re
+
 import psycopg
-from psycopg import DatabaseError, Error, IntegrityError, OperationalError
+from psycopg import sql
+from psycopg import (  # reexportados: módulos e testes importam daqui
+    DatabaseError as DatabaseError,
+    Error as Error,
+    IntegrityError as IntegrityError,
+    OperationalError as OperationalError,
+)
 from psycopg.rows import tuple_row
 
+SCHEMA_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,62}")
 DEFAULT_POSTGRES_DSN = "host=/var/run/postgresql dbname=synapse_admin user=synapse_admin"
 
 
@@ -55,10 +64,12 @@ def connect(database=None, *args, **kwargs):
     kwargs.pop("uri", None)
     supplied = str(database).strip() if isinstance(database, (str, Path)) else ""
     dsn = supplied or default_database_target()
+    if not SCHEMA_RE.fullmatch(str(schema or "")):
+        raise ValueError("Nome de schema inválido.")
     conn = psycopg.connect(dsn, *args, row_factory=_row_factory, **kwargs)
     try:
-        conn.execute(f'CREATE SCHEMA IF NOT EXISTS "{schema}"')
-        conn.execute(f'SET search_path TO "{schema}", public')
+        conn.execute(sql.SQL("CREATE SCHEMA IF NOT EXISTS {}").format(sql.Identifier(schema)))
+        conn.execute(sql.SQL("SET search_path TO {}, public").format(sql.Identifier(schema)))
         conn.commit()
     except Exception:
         conn.rollback()

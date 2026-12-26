@@ -17,34 +17,31 @@ import re
 import secrets
 import shutil
 from database import connect as database_connect, default_database_target, is_postgresql, IntegrityError, OperationalError, Error
-import socket
-import ssl
 import stat
 import tempfile
 import time
-from collections import Counter
+from db_batch import executemany
 from contextlib import contextmanager
-from datetime import datetime, timedelta, timezone, date, time as dt_time
+from datetime import datetime, timedelta, date, UTC
 from http.cookies import SimpleCookie
 from io import BytesIO
 from pathlib import Path
-from crm import CRM_ACTIVITY_TYPES, CRM_SOURCES, CRM_STAGE_PROBABILITY, CRM_STAGES, crm_user_can_edit, money_to_cents, parse_br_date, render_crm_page, validate_activity, validate_opportunity
+from crm import money_to_cents, render_crm_page
 from smtp_settings import normalize_accounts_payload, pick_active_smtp_account
-from finance_integrations import SMTP_AUTH_DEFAULT, SMTP_AUTH_ORDER, parse_ofx, send_configured_email, smtp_auth_preset, smtp_auth_provider_from_config, smtp_failure_detail, validate_configured_email, validate_signature_image
-from login_security import next_account_lockout_state
+from finance_integrations import SMTP_AUTH_ORDER, parse_ofx, send_configured_email, smtp_auth_preset, smtp_auth_provider_from_config, smtp_failure_detail, validate_configured_email, validate_signature_image
 from security_events import log_security_event, normalize_ip as _security_normalize_ip
 from proposals import proposals_user_can_view, render_proposals_page, render_public_acceptance_page
 from licensing import render_source_offer
-from mfa import consume_recovery_code, encode_recovery_digests, generate_recovery_codes, generate_totp_secret, matching_totp_counter, otpauth_uri, verify_totp
-from ticket_email import fetch_recent_emails, format_ticket_reply_subject, match_client_domain, move_processed_emails, normalize_client_domains, persist_incoming_tickets, test_mailbox_connection, validate_email_classification_rule, validate_mailbox_settings
+from mfa import consume_recovery_code, encode_recovery_digests, generate_recovery_codes, generate_totp_secret, matching_totp_counter, otpauth_uri
+from ticket_email import fetch_recent_emails, format_ticket_reply_subject, move_processed_emails, normalize_client_domains, persist_incoming_tickets, test_mailbox_connection, validate_email_classification_rule, validate_mailbox_settings
 from ticket_customization import ALLOWED_VARIABLES, DEFAULT_REPLY_TEMPLATES, interpolate_ticket_reply, validate_field_name, validate_option, validate_selected_options, validate_template
-from ticket_classification import classification_fields, classification_grid, classification_label, classification_levels, classification_options, descendant_ids, pending_child_fields, selected_path, validate_classification
-from ticket_attachments import MAX_ATTACHMENT_BYTES, MAX_SUBMISSION_BYTES, collect_orphaned_objects, persist_attachment, read_blob, remove_blob, ticket_attachment_scope_supported, validate_upload, validate_uploads
+from ticket_classification import classification_fields, classification_grid, classification_label, classification_options, descendant_ids, pending_child_fields, selected_path, validate_classification
+from ticket_attachments import collect_orphaned_objects, persist_attachment, read_blob, remove_blob, ticket_attachment_scope_supported, validate_uploads
 from ticket_retention import RETENTION_PERIODS, count_expired_tickets, validate_retention_config
 from ticket_history import administrator_can_reopen_ticket, operator_can_triage, ticket_history_query, ticket_is_read_only
 from ticket_sla import ticket_sla_deadline, visible_overdue_ticket_ids
-from ticket_dashboard import DEFAULT_TICKET_QUEUE_CATEGORY, TICKET_QUEUE_CATEGORIES, aggregate_ticket_activity_by_month, clear_ticket_selection, ticket_chart_style, ticket_month_labels, ticket_queue_predicate, visible_ticket_queue_categories
-from ticket_timeline import SERVICE_MODES, TIMELINE_KIND_LABELS, WORK_CAUSES, WORK_RESULTS, activity_kind_for_status, activity_time_fields, activity_time_label, build_timeline, filter_timeline, format_duration, format_elapsed, format_local_activity_datetime, matching_reply_templates, split_signature, timeline_kind, total_activity_minutes, visible_timeline_events
+from ticket_dashboard import DEFAULT_TICKET_QUEUE_CATEGORY, aggregate_ticket_activity_by_month, clear_ticket_selection, ticket_chart_style, ticket_month_labels, ticket_queue_predicate, visible_ticket_queue_categories
+from ticket_timeline import SERVICE_MODES, TIMELINE_KIND_LABELS, WORK_CAUSES, WORK_RESULTS, activity_time_fields, activity_time_label, build_timeline, format_duration, format_elapsed, format_local_activity_datetime, matching_reply_templates, split_signature, timeline_kind, total_activity_minutes, visible_timeline_events
 from ticket_fields_admin import ticket_field_removal_plan
 from ticket_field_presets import INDEPENDENT_FIELDS, SUPPORT_TREE, import_ticket_field_preset, preset_definition, preset_summary
 from report_layout import report_column_widths
@@ -68,7 +65,6 @@ from record_locks import (
 )
 from backup_worker import DEFAULT_AUTO_BACKUP_CONFIG, folder_usage_bytes, next_run as next_backup_run, purge_expired_audit_logs, run_once as run_auto_backup_once, validate_config as validate_auto_backup_config
 from backup_streaming import (
-    MAGIC_POSTGRES as BACKUP_MAGIC_POSTGRES,
     backup_database_limit_bytes,
 )
 from postgres_backup import create_encrypted_postgres_backup, restore_encrypted_postgres_backup
@@ -195,7 +191,7 @@ st.set_page_config(page_title="Synapse Admin", page_icon="🧠", layout="wide")
 
 
 def _pem_certificate(pem: bytes) -> x509.Certificate:
-    match = re.search(rb"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----", pem, re.S)
+    match = re.search(rb"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----", pem, re.DOTALL)
     if not match:
         raise ValueError("O arquivo não contém um certificado PEM válido.")
     return x509.load_pem_x509_certificate(match.group(0))
@@ -259,8 +255,8 @@ def current_tls_certificate():
 
 
 def certificate_dates(cert: x509.Certificate):
-    start = cert.not_valid_before_utc if hasattr(cert, "not_valid_before_utc") else cert.not_valid_before.replace(tzinfo=timezone.utc)
-    end = cert.not_valid_after_utc if hasattr(cert, "not_valid_after_utc") else cert.not_valid_after.replace(tzinfo=timezone.utc)
+    start = cert.not_valid_before_utc if hasattr(cert, "not_valid_before_utc") else cert.not_valid_before.replace(tzinfo=UTC)
+    end = cert.not_valid_after_utc if hasattr(cert, "not_valid_after_utc") else cert.not_valid_after.replace(tzinfo=UTC)
     return start, end
 
 
@@ -289,7 +285,7 @@ def install_uploaded_certificate(cert_pem: bytes, key_pem: bytes, key_password: 
     if _cert_public_key_bytes(cert.public_key()) != _cert_public_key_bytes(private_key.public_key()):
         raise ValueError("A chave privada não corresponde ao certificado enviado.")
     valid_from, valid_until = certificate_dates(cert)
-    now_utc = datetime.now(timezone.utc)
+    now_utc = datetime.now(UTC)
     if valid_from > now_utc or valid_until <= now_utc:
         raise ValueError("O certificado ainda não é válido ou já expirou. Envie um certificado atualmente válido.")
     if not hostname.strip():
@@ -311,9 +307,9 @@ def generate_self_signed_certificate(hostname: str):
         san_name = x509.IPAddress(ipaddress.ip_address(hostname.strip("[]")))
     except ValueError:
         if len(hostname) > 253 or not re.fullmatch(r"[A-Za-z0-9.-]+", hostname):
-            raise ValueError("Nome DNS inválido.")
+            raise ValueError("Nome DNS inválido.") from None
         san_name = x509.DNSName(hostname.encode("idna").decode("ascii"))
-    now_utc = datetime.now(timezone.utc)
+    now_utc = datetime.now(UTC)
     cert = (x509.CertificateBuilder().subject_name(subject).issuer_name(subject)
         .public_key(key.public_key()).serial_number(x509.random_serial_number())
         .not_valid_before(now_utc - timedelta(minutes=1)).not_valid_after(now_utc + timedelta(days=365))
@@ -582,11 +578,8 @@ def build_report_artifacts(title: str, summary: list[str], sections: list[dict],
             story.append(Paragraph("Nenhum dado cadastrado.", summary_style))
 
     def footer(canvas, doc):
-        canvas.saveState()
-        canvas.setFont("Helvetica", 8)
-        canvas.setFillColor(colors.HexColor("#52606d"))
-        canvas.drawRightString(page_size[0] - 12 * mm, 7 * mm, f"Página {doc.page}")
-        canvas.restoreState()
+        from report_layout import pdf_page_footer
+        pdf_page_footer(canvas, doc, page_size[0], margin=12 * mm)
 
     doc = SimpleDocTemplate(output, pagesize=page_size, rightMargin=12 * mm, leftMargin=12 * mm, topMargin=12 * mm, bottomMargin=14 * mm, title=title, author="Synapse Admin")
     doc.build(story, onFirstPage=footer, onLaterPages=footer)
@@ -1881,6 +1874,30 @@ def refresh_payment_notifications(user_id: int) -> int:
     return int(new_alert_count)
 
 
+_PAYMENT_ALERT_REFRESH_TTL = 600.0
+_payment_alert_refresh_cache: dict[int, float] = {}
+
+
+def refresh_payment_notifications_throttled(user_id: int, ttl: float = _PAYMENT_ALERT_REFRESH_TTL) -> bool:
+    """Run the per-user payment-alert refresh at most once per TTL inside the rerun path.
+
+    The refresh queries every client allowed to the user (N+1 per rerun); throttling keeps the
+    notification popover responsive. Failures are logged and retried on the next rerun.
+    """
+    started = time.monotonic()
+    last = _payment_alert_refresh_cache.get(int(user_id))
+    if last is not None and started - last < ttl:
+        return False
+    _payment_alert_refresh_cache[int(user_id)] = started
+    try:
+        refresh_payment_notifications(user_id)
+    except Exception as exc:
+        _payment_alert_refresh_cache.pop(int(user_id), None)
+        audit_event("PAYMENT_ALERT_REFRESH_FAILED", "user", user_id, {"error_type": type(exc).__name__})
+        return False
+    return True
+
+
 def get_user_notifications(user_id: int, unread_only=False, limit=50):
     with db() as conn:
         query = "SELECT * FROM user_notifications WHERE user_id=%s"
@@ -2333,15 +2350,16 @@ def save_ticket_classification(ticket_id, fields, options, selected):
             conn.execute("DELETE FROM ticket_custom_field_values WHERE ticket_id=%s AND NOT (field_id = ANY(%s))", (int(ticket_id), sorted(keep_ids)))
         else:
             conn.execute("DELETE FROM ticket_custom_field_values WHERE ticket_id=%s", (int(ticket_id),))
-        for item in chain:
-            conn.execute(
-                """INSERT INTO ticket_custom_field_values(ticket_id,field_id,option_id,field_name_snapshot,option_label_snapshot,option_value_snapshot,recorded_at,recorded_by)
-                   VALUES(%s,%s,%s,%s,%s,%s,%s,%s)
-                   ON CONFLICT(ticket_id,field_id) DO UPDATE SET option_id=EXCLUDED.option_id,field_name_snapshot=EXCLUDED.field_name_snapshot,
-                       option_label_snapshot=EXCLUDED.option_label_snapshot,option_value_snapshot=EXCLUDED.option_value_snapshot,
-                       recorded_at=EXCLUDED.recorded_at,recorded_by=EXCLUDED.recorded_by""",
-                (int(ticket_id), item["field_id"], item["option_id"], names.get(item["field_id"], item["field_name"]), item["label"], item["value"], stamp, actor_name),
-            )
+        executemany(
+            conn,
+            """INSERT INTO ticket_custom_field_values(ticket_id,field_id,option_id,field_name_snapshot,option_label_snapshot,option_value_snapshot,recorded_at,recorded_by)
+               VALUES(%s,%s,%s,%s,%s,%s,%s,%s)
+               ON CONFLICT(ticket_id,field_id) DO UPDATE SET option_id=EXCLUDED.option_id,field_name_snapshot=EXCLUDED.field_name_snapshot,
+                   option_label_snapshot=EXCLUDED.option_label_snapshot,option_value_snapshot=EXCLUDED.option_value_snapshot,
+                   recorded_at=EXCLUDED.recorded_at,recorded_by=EXCLUDED.recorded_by""",
+            [(int(ticket_id), item["field_id"], item["option_id"], names.get(item["field_id"], item["field_name"]), item["label"], item["value"], stamp, actor_name)
+             for item in chain],
+        )
         after = classification_label(chain) or "Sem classificação"
         if after != (before or "Sem classificação"):
             conn.execute("INSERT INTO ticket_history(ticket_id,event_type,old_value,new_value,actor,created_at,entry_kind) VALUES(%s,'Classificação',%s,%s,%s,%s,'system')",
@@ -3202,11 +3220,6 @@ def audit_event(action: str, entity_type: str = "", entity_id="", details=None, 
             conn.execute("INSERT INTO audit_logs(user_id,username,action,entity_type,entity_id,details,created_at) VALUES(%s,%s,%s,%s,%s,%s,%s)", (user_id, username, action, entity_type, str(entity_id or ""), details_json, now()))
 
 
-def password_key(password: str, salt: bytes) -> bytes:
-    raw_key = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, BACKUP_KDF_ITERATIONS, dklen=32)
-    return base64.urlsafe_b64encode(raw_key)
-
-
 def create_encrypted_backup_to_path(password: str, destination: str | Path) -> Path:
     return create_encrypted_postgres_backup(destination, password, DATABASE_URL)
 
@@ -3667,65 +3680,64 @@ def run_security_self_audit(full_integrity=False):
         add("Espaço no volume do aplicativo", disk_status, f"Espaço livre local: {free_gib:.1f} GiB ({free_ratio:.1%}); não representa necessariamente o volume de dados do PostgreSQL.")
     except OSError:
         add("Espaço no volume do aplicativo", "Informativo", "Não foi possível consultar o espaço livre do volume local.")
-    if True:
-        try:
-            with db() as conn:
-                # Read-only catalog checks: PostgreSQL manages storage files; do not
-                # inspect DB_PATH or expose row contents here.
-                catalog = conn.execute("SELECT current_database() AS database_name, current_schema() AS schema_name").fetchone()
-                schema = str(catalog["schema_name"] or "app")
-                tables = {row[0] for row in conn.execute("SELECT table_name FROM information_schema.tables WHERE table_schema=%s AND table_type='BASE TABLE'", (schema,))}
-                required_tables = {"users", "auth_sessions", "audit_logs", "clients", "machines", "accesses", "machine_activities", "system_control", "login_rate_limits"}
-                missing_tables = sorted(required_tables - tables)
-                add("Estrutura PostgreSQL", "Erro" if missing_tables else "OK", "Tabelas essenciais ausentes: " + ", ".join(missing_tables) if missing_tables else "Tabelas essenciais presentes no schema configurado.")
-                required_columns = {"users": {"id", "username", "role", "password_hash", "active"}, "machines": {"id", "client_id", "client_machine_number"}, "accesses": {"id", "machine_id", "password_encrypted"}, "audit_logs": {"id", "username", "action", "created_at"}, "system_control": {"id", "maintenance_enabled"}}
-                missing_columns = []
-                for table, columns in required_columns.items():
-                    if table in tables:
-                        present = {row[0] for row in conn.execute("SELECT column_name FROM information_schema.columns WHERE table_schema=%s AND table_name=%s", (schema, table))}
-                        missing_columns.extend(f"{table}.{column}" for column in sorted(columns - present))
-                add("Colunas essenciais PostgreSQL", "Erro" if missing_columns else "OK", "Colunas ausentes: " + ", ".join(missing_columns) if missing_columns else "Colunas críticas presentes.")
-                indexes = {row[0] for row in conn.execute("SELECT indexname FROM pg_indexes WHERE schemaname=%s", (schema,))}
-                required_indexes = {"idx_machines_client_number", "idx_machines_client", "idx_accesses_machine", "idx_machine_activities_machine_date", "idx_audit_created", "idx_audit_user", "idx_auth_sessions_user"}
-                missing_indexes = sorted(required_indexes - indexes)
-                add("Índices PostgreSQL", "Atenção" if missing_indexes else "OK", "Índices recomendados ausentes: " + ", ".join(missing_indexes) if missing_indexes else "Índices essenciais presentes.")
-                unvalidated = conn.execute("SELECT COUNT(*) FROM pg_constraint c JOIN pg_class t ON t.oid=c.conrelid JOIN pg_namespace n ON n.oid=t.relnamespace WHERE n.nspname=%s AND c.contype='f' AND NOT c.convalidated", (schema,)).fetchone()[0]
-                add("Restrições de chave estrangeira PostgreSQL", "Erro" if unvalidated else "OK", f"Restrições FK não validadas: {int(unvalidated)}.")
-                admins = conn.execute("SELECT COUNT(*) FROM users WHERE role='admin' AND active=1").fetchone()[0] if "users" in tables else 0
-                add("Administradores ativos", "OK" if admins else "Erro", f"Quantidade de contas admin ativas: {admins}.")
-                user_columns = {row[0] for row in conn.execute("SELECT column_name FROM information_schema.columns WHERE table_schema=%s AND table_name=%s", (schema, "users"))} if "users" in tables else set()
-                if "mfa_enabled" in user_columns:
-                    mfa_admins = conn.execute("SELECT COUNT(*) FROM users WHERE role='admin' AND active=1 AND mfa_enabled=1").fetchone()[0]
-                    add("MFA de administradores", "Atenção" if admins and mfa_admins < admins else "OK", f"Administradores ativos com MFA habilitado: {int(mfa_admins)} de {int(admins)}.")
-                else:
-                    add("MFA de administradores", "Informativo", "A coluna de estado MFA não existe no schema; nenhuma alteração foi feita.")
-                login_columns = {row[0] for row in conn.execute("SELECT column_name FROM information_schema.columns WHERE table_schema=%s AND table_name=%s", (schema, "login_rate_limits"))} if "login_rate_limits" in tables else set()
-                if "blocked_until" in login_columns:
-                    locked_accounts = conn.execute("SELECT COUNT(*) FROM login_rate_limits WHERE blocked_until > EXTRACT(EPOCH FROM clock_timestamp())").fetchone()[0]
-                    add("Bloqueios por falha de login", "Informativo", f"Contas/identificadores atualmente bloqueados: {int(locked_accounts)}; a auditoria não exibe nomes nem chaves.")
-                else:
-                    add("Bloqueios por falha de login", "Informativo", "A tabela ou coluna de bloqueio temporário não existe no schema.")
-                try:
-                    db_stats = conn.execute("SELECT deadlocks, blks_hit, blks_read FROM pg_stat_database WHERE datname=current_database()").fetchone()
-                    if db_stats:
-                        deadlocks = int(db_stats[0] or 0)
-                        hits, reads = int(db_stats[1] or 0), int(db_stats[2] or 0)
-                        add("Deadlocks PostgreSQL", "Atenção" if deadlocks else "OK", f"Deadlocks acumulados desde o último reset das estatísticas: {deadlocks}.")
-                        total_blocks = hits + reads
-                        if total_blocks < 1000:
-                            add("Cache de leitura PostgreSQL", "Informativo", "Amostra ainda pequena para avaliar a taxa de cache (menos de 1.000 blocos).")
-                        else:
-                            cache_ratio = hits / total_blocks
-                            add("Cache de leitura PostgreSQL", "Atenção" if cache_ratio < 0.90 else "OK", f"Taxa de acerto estimada do cache: {cache_ratio:.1%}; métrica global desde o último reset.")
-                except Exception:
-                    add("Métricas PostgreSQL", "Informativo", "Estatísticas de desempenho não estão disponíveis para o usuário do banco.")
-                try:
-                    idle_transactions = int(conn.execute("SELECT COUNT(*) FROM pg_stat_activity WHERE datname=current_database() AND state='idle in transaction' AND clock_timestamp()-state_change > interval '5 minutes'").fetchone()[0] or 0)
-                    add("Transações ociosas PostgreSQL", "Atenção" if idle_transactions else "OK", f"Conexões em transação ociosa por mais de 5 minutos: {idle_transactions}; nenhum SQL ou usuário foi exibido.")
-                except Exception:
-                    add("Transações PostgreSQL", "Informativo", "Não foi possível consultar a atividade; a permissão de observabilidade pode estar restrita.")
-        except Exception as exc:
-            add("Banco PostgreSQL", "Erro", f"Não foi possível concluir as verificações somente leitura ({type(exc).__name__}).")
+    try:
+        with db() as conn:
+            # Read-only catalog checks: PostgreSQL manages storage files; do not
+            # inspect DB_PATH or expose row contents here.
+            catalog = conn.execute("SELECT current_database() AS database_name, current_schema() AS schema_name").fetchone()
+            schema = str(catalog["schema_name"] or "app")
+            tables = {row[0] for row in conn.execute("SELECT table_name FROM information_schema.tables WHERE table_schema=%s AND table_type='BASE TABLE'", (schema,))}
+            required_tables = {"users", "auth_sessions", "audit_logs", "clients", "machines", "accesses", "machine_activities", "system_control", "login_rate_limits"}
+            missing_tables = sorted(required_tables - tables)
+            add("Estrutura PostgreSQL", "Erro" if missing_tables else "OK", "Tabelas essenciais ausentes: " + ", ".join(missing_tables) if missing_tables else "Tabelas essenciais presentes no schema configurado.")
+            required_columns = {"users": {"id", "username", "role", "password_hash", "active"}, "machines": {"id", "client_id", "client_machine_number"}, "accesses": {"id", "machine_id", "password_encrypted"}, "audit_logs": {"id", "username", "action", "created_at"}, "system_control": {"id", "maintenance_enabled"}}
+            missing_columns = []
+            for table, columns in required_columns.items():
+                if table in tables:
+                    present = {row[0] for row in conn.execute("SELECT column_name FROM information_schema.columns WHERE table_schema=%s AND table_name=%s", (schema, table))}
+                    missing_columns.extend(f"{table}.{column}" for column in sorted(columns - present))
+            add("Colunas essenciais PostgreSQL", "Erro" if missing_columns else "OK", "Colunas ausentes: " + ", ".join(missing_columns) if missing_columns else "Colunas críticas presentes.")
+            indexes = {row[0] for row in conn.execute("SELECT indexname FROM pg_indexes WHERE schemaname=%s", (schema,))}
+            required_indexes = {"idx_machines_client_number", "idx_machines_client", "idx_accesses_machine", "idx_machine_activities_machine_date", "idx_audit_created", "idx_audit_user", "idx_auth_sessions_user"}
+            missing_indexes = sorted(required_indexes - indexes)
+            add("Índices PostgreSQL", "Atenção" if missing_indexes else "OK", "Índices recomendados ausentes: " + ", ".join(missing_indexes) if missing_indexes else "Índices essenciais presentes.")
+            unvalidated = conn.execute("SELECT COUNT(*) FROM pg_constraint c JOIN pg_class t ON t.oid=c.conrelid JOIN pg_namespace n ON n.oid=t.relnamespace WHERE n.nspname=%s AND c.contype='f' AND NOT c.convalidated", (schema,)).fetchone()[0]
+            add("Restrições de chave estrangeira PostgreSQL", "Erro" if unvalidated else "OK", f"Restrições FK não validadas: {int(unvalidated)}.")
+            admins = conn.execute("SELECT COUNT(*) FROM users WHERE role='admin' AND active=1").fetchone()[0] if "users" in tables else 0
+            add("Administradores ativos", "OK" if admins else "Erro", f"Quantidade de contas admin ativas: {admins}.")
+            user_columns = {row[0] for row in conn.execute("SELECT column_name FROM information_schema.columns WHERE table_schema=%s AND table_name=%s", (schema, "users"))} if "users" in tables else set()
+            if "mfa_enabled" in user_columns:
+                mfa_admins = conn.execute("SELECT COUNT(*) FROM users WHERE role='admin' AND active=1 AND mfa_enabled=1").fetchone()[0]
+                add("MFA de administradores", "Atenção" if admins and mfa_admins < admins else "OK", f"Administradores ativos com MFA habilitado: {int(mfa_admins)} de {int(admins)}.")
+            else:
+                add("MFA de administradores", "Informativo", "A coluna de estado MFA não existe no schema; nenhuma alteração foi feita.")
+            login_columns = {row[0] for row in conn.execute("SELECT column_name FROM information_schema.columns WHERE table_schema=%s AND table_name=%s", (schema, "login_rate_limits"))} if "login_rate_limits" in tables else set()
+            if "blocked_until" in login_columns:
+                locked_accounts = conn.execute("SELECT COUNT(*) FROM login_rate_limits WHERE blocked_until > EXTRACT(EPOCH FROM clock_timestamp())").fetchone()[0]
+                add("Bloqueios por falha de login", "Informativo", f"Contas/identificadores atualmente bloqueados: {int(locked_accounts)}; a auditoria não exibe nomes nem chaves.")
+            else:
+                add("Bloqueios por falha de login", "Informativo", "A tabela ou coluna de bloqueio temporário não existe no schema.")
+            try:
+                db_stats = conn.execute("SELECT deadlocks, blks_hit, blks_read FROM pg_stat_database WHERE datname=current_database()").fetchone()
+                if db_stats:
+                    deadlocks = int(db_stats[0] or 0)
+                    hits, reads = int(db_stats[1] or 0), int(db_stats[2] or 0)
+                    add("Deadlocks PostgreSQL", "Atenção" if deadlocks else "OK", f"Deadlocks acumulados desde o último reset das estatísticas: {deadlocks}.")
+                    total_blocks = hits + reads
+                    if total_blocks < 1000:
+                        add("Cache de leitura PostgreSQL", "Informativo", "Amostra ainda pequena para avaliar a taxa de cache (menos de 1.000 blocos).")
+                    else:
+                        cache_ratio = hits / total_blocks
+                        add("Cache de leitura PostgreSQL", "Atenção" if cache_ratio < 0.90 else "OK", f"Taxa de acerto estimada do cache: {cache_ratio:.1%}; métrica global desde o último reset.")
+            except Exception:
+                add("Métricas PostgreSQL", "Informativo", "Estatísticas de desempenho não estão disponíveis para o usuário do banco.")
+            try:
+                idle_transactions = int(conn.execute("SELECT COUNT(*) FROM pg_stat_activity WHERE datname=current_database() AND state='idle in transaction' AND clock_timestamp()-state_change > interval '5 minutes'").fetchone()[0] or 0)
+                add("Transações ociosas PostgreSQL", "Atenção" if idle_transactions else "OK", f"Conexões em transação ociosa por mais de 5 minutos: {idle_transactions}; nenhum SQL ou usuário foi exibido.")
+            except Exception:
+                add("Transações PostgreSQL", "Informativo", "Não foi possível consultar a atividade; a permissão de observabilidade pode estar restrita.")
+    except Exception as exc:
+        add("Banco PostgreSQL", "Erro", f"Não foi possível concluir as verificações somente leitura ({type(exc).__name__}).")
     check_private_file(TLS_KEY_PATH, "Chave privada TLS")
     check_private_file(TLS_CERT_PATH, "Certificado TLS")
     check_not_group_writable(TLS_KEY_PATH.parent, "Diretório de certificados")
@@ -3735,7 +3747,7 @@ def run_security_self_audit(full_integrity=False):
             add("Certificado HTTPS", "Atenção", "Certificado/chave não configurados; confirme que o serviço permanece restrito a localhost ou atrás de TLS confiável.")
         else:
             _, valid_until = certificate_dates(cert)
-            remaining = (valid_until - datetime.now(timezone.utc)).days
+            remaining = (valid_until - datetime.now(UTC)).days
             if remaining < 0:
                 add("Certificado HTTPS", "Erro", "Par certificado/chave corresponde, mas o certificado está expirado.")
             elif remaining <= 30:
@@ -4341,7 +4353,7 @@ if not _SCA_CATALOG_BOOTSTRAPPED:
             _sca_catalog_store.sync_builtin_profiles(
                 _sca_conn, auto_approve=bool(_sca_boot_settings.get("auto_approve_builtin")))
         _SCA_CATALOG_BOOTSTRAPPED = True
-    except Exception:  # noqa: BLE001 - catálogo nunca deve impedir a inicialização do painel
+    except Exception:
         import logging as _sca_logging
         _sca_logging.getLogger("synapse_sca").warning("sca_catalog_bootstrap_failed", exc_info=True)
 if os.getenv("SYNAPSE_TICKET_WORKER_MANAGED") != "1" and os.getenv("SYNAPSE_DISABLE_INLINE_TICKET_WORKER") != "1":
@@ -4400,7 +4412,7 @@ if current_user() and not is_dashboard_viewer() and st.session_state.get("active
 active_user_for_alerts = current_user()
 if active_user_for_alerts and not is_dashboard_viewer():
     if can_receive_payment_alerts():
-        refresh_payment_notifications(active_user_for_alerts["id"])
+        refresh_payment_notifications_throttled(active_user_for_alerts["id"])
     unread_alerts = get_user_notifications(active_user_for_alerts["id"], unread_only=True)
     _, alert_column = st.columns([9, 1])
     with alert_column:
@@ -4685,7 +4697,7 @@ def _render_main_page_content():
                 st.markdown("#### Criar fatura ou rascunho de NFS-e")
                 if finance_can_edit:
                     with st.form("financial_invoice_create_form", clear_on_submit=True):
-                        client_choices = {label: client_id for label, client_id in client_map.items()}
+                        client_choices = dict(client_map.items())
                         chosen_label = st.selectbox("Cliente", ["Selecione um cliente", *client_choices], key="fin_invoice_client")
                         chosen_client_id = client_choices.get(chosen_label)
                         inv_type = st.selectbox("Tipo", ["Fatura", "NFS-e"], key="fin_invoice_type")
@@ -4896,7 +4908,7 @@ def _render_main_page_content():
             st.dataframe(contract_rows, width="stretch", hide_index=True)
             if finance_can_edit:
                 active_edit = st.session_state.get("active_record_edit")
-                contract_options = {label: client_id for label, client_id in client_map.items()}
+                contract_options = dict(client_map.items())
                 contract_client_label = st.selectbox("Cliente", ["Selecione um cliente", *contract_options], key="finance_contract_client")
                 contract_client_id = contract_options.get(contract_client_label)
                 if contract_client_id:
@@ -5745,7 +5757,7 @@ def _render_main_page_content():
                     st.session_state.pop(secret_key, None)
             st.session_state["_ticket_imap_provider_previous"] = provider
         is_password_provider = provider == "Conta comum de e-mail"
-        current_defaults = provider_defaults[provider]
+        provider_defaults[provider]
         with st.form("ticket_imap_settings_form"):
             configuration_name = st.text_input("Nome da configuração", max_chars=100, placeholder="Ex.: Caixa de suporte", key="ticket_imap_config_name")
             enabled = st.checkbox("Habilitar recebimento de chamados por esta caixa", key="ticket_imap_enabled")
@@ -6000,7 +6012,7 @@ def _render_main_page_content():
                         edit_count_key = f"ticket_rule_conditions_count_{rule_id}"
                         if st.session_state.pop(f"_ticket_rule_edit_clear_{rule_id}", False):
                             for key in list(st.session_state):
-                                if key.startswith(f"ticket_rule_name_{rule_id}") or key.startswith(f"ticket_rule_conditions_count_{rule_id}") or key.startswith(f"ticket_rule_condition_{rule_id}_") or key.startswith(f"ticket_rule_client_{rule_id}") or key.startswith(f"ticket_rule_enabled_{rule_id}") or key.startswith(f"ticket_rule_mode_{rule_id}"):
+                                if key.startswith((f"ticket_rule_name_{rule_id}", f"ticket_rule_conditions_count_{rule_id}", f"ticket_rule_condition_{rule_id}_", f"ticket_rule_client_{rule_id}", f"ticket_rule_enabled_{rule_id}", f"ticket_rule_mode_{rule_id}")):
                                     st.session_state.pop(key, None)
                         if edit_count_key not in st.session_state:
                             st.session_state[edit_count_key] = len(raw_conditions)
@@ -6761,7 +6773,7 @@ def _render_main_page_content():
                 for sla_row in ticket_rows:
                     if sla_row["is_archived"] or sla_row["status"] in ("Resolvido", "Fechado", "Cancelado"):
                         continue
-                    deadline = ticket_sla_deadline(sla_row["created_at"], sla_row["client_sla"])
+                    ticket_sla_deadline(sla_row["created_at"], sla_row["client_sla"])
                     should_be_overdue = sla_row["id"] in visible_due_ids
                     if should_be_overdue and not sla_row["sla_overdue"]:
                         conn.execute("UPDATE tickets SET sla_overdue=1 WHERE id=%s AND COALESCE(sla_overdue,0)=0 AND COALESCE(sla_overdue_cleared_at,'')=''", (sla_row["id"],))
@@ -7988,7 +8000,7 @@ def _render_main_page_content():
                         delete_clients_value = int(role_value == "admin" or (role_value == "operator" and allow_delete_clients_new))
                         delete_machines_value = int(role_value == "admin" or (role_value == "operator" and allow_delete_machines_new))
                         passwords_value = int(role_value == "admin" or (role_value == "operator" and allow_passwords_new))
-                        module_permissions_value = {module: (module_level_labels[label] if label in module_level_labels else label) for module, label in module_levels_new.items()}
+                        module_permissions_value = {module: (module_level_labels.get(label, label)) for module, label in module_levels_new.items()}
                         if role_value == "admin":
                             module_permissions_value = {module: "edit" for module in APP_MODULES}
                         elif dashboard_viewer_new:
@@ -8132,7 +8144,7 @@ def _render_main_page_content():
                             delete_clients_value = int(role_value == "admin" or (role_value == "operator" and del_clients_edit))
                             delete_machines_value = int(role_value == "admin" or (role_value == "operator" and del_machines_edit))
                             passwords_value = int(role_value == "admin" or (role_value == "operator" and passwords_edit))
-                            module_permissions_value = {module: (module_level_options[label] if label in module_level_options else label) for module, label in module_levels_edit.items()}
+                            module_permissions_value = {module: (module_level_options.get(label, label)) for module, label in module_levels_edit.items()}
                             if role_value == "admin":
                                 module_permissions_value = {module: "edit" for module in APP_MODULES}
                             elif dashboard_viewer_edit:
@@ -8325,7 +8337,7 @@ def _render_main_page_content():
             st.error(f"A configuração de certificado existente está incompleta ou inválida: {exc}")
         if active_cert:
             valid_from, valid_until = certificate_dates(active_cert)
-            remaining_days = (valid_until - datetime.now(timezone.utc)).days
+            remaining_days = (valid_until - datetime.now(UTC)).days
             self_signed = active_cert.issuer == active_cert.subject
             st.write(f"**Emissor:** {'Autoassinado' if self_signed else active_cert.issuer.rfc4514_string()}")
             st.write(f"**Nome do certificado:** {active_cert.subject.rfc4514_string()}")
@@ -9492,7 +9504,7 @@ def _render_main_page_content():
                 else:
                     st.caption("Nenhuma atividade cadastrada.")
         else:
-            view_activities = {}
+            pass
         if selected_machine_id is None and not view_machines:
             st.info("Nenhuma máquina cadastrada para esta empresa.")
         if selected_machine_id is None:
@@ -10330,7 +10342,7 @@ def _render_main_page_content():
         for access in accesses:
             group_key = (access["machine_pk"], access["client_company"] or access["client_name"], access["machine_name"], access["machine_id_display"])
             grouped_accesses.setdefault(group_key, []).append(access)
-        for (machine_pk, company_name, machine_name, machine_number), machine_accesses in grouped_accesses.items():
+        for (_machine_pk, company_name, machine_name, machine_number), machine_accesses in grouped_accesses.items():
             with st.expander(f"{company_name} · {machine_name} (ID{machine_number:04d})", expanded=bool(active_edit)):
                 for access in machine_accesses:
                     with st.container(border=True):

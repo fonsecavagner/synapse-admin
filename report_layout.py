@@ -65,3 +65,14 @@ def report_column_widths(headers, rows, available, font_size=7, padding=8, min_w
     return widths
 
 
+
+
+def pdf_page_footer(canvas, doc, page_width, margin=12 * 2.8346456692913385, font_size=8):
+    """Rodapé padrão dos PDFs: "Página N" alinhado à direita (``margin`` em pontos)."""
+    from reportlab.lib import colors
+
+    canvas.saveState()
+    canvas.setFont("Helvetica", font_size)
+    canvas.setFillColor(colors.HexColor("#52606d"))
+    canvas.drawRightString(page_width - margin, 7 * 2.8346456692913385, f"Página {doc.page}")
+    canvas.restoreState()

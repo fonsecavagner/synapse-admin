@@ -15,7 +15,6 @@ License: GNU AGPL-3.0; see the project LICENSE file.
 from __future__ import annotations
 
 import hashlib
-import json
 import os
 import re
 import shutil

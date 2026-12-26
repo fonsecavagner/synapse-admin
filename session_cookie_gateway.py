@@ -17,7 +17,7 @@ from database import connect, Error, default_database_target
 from session_logging import configure_session_logger, log_session_event
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Callable
+from collections.abc import Callable
 from urllib.parse import parse_qs, quote, urlsplit
 
 AUTH_COOKIE_NAME = "synapse_admin_session_v2"
