@@ -29,6 +29,12 @@ APPLY_SYSCTL=""
 APPLY_SYSTEMD=""
 APPLY_APPARMOR="no"
 RESTART_SERVICE=""
+NGINX_CERT_KIND=""   # "own" (TLS_CERT_PATH/tls/server.crt) ou "letsencrypt"
+LE_DOMAIN=""
+SERVER_NAME=""
+AGENT_VIA_PROXY="nao"  # agentes usam /api/agent/ na 443 em vez da porta 8766
+AGENT_PROXY_ACTIVE="nao"
+AGENT_BIND="0.0.0.0"
 
 c_reset=$'\033[0m'; c_bold=$'\033[1m'; c_green=$'\033[32m'; c_yellow=$'\033[33m'; c_red=$'\033[31m'; c_cyan=$'\033[36m'
 
@@ -105,6 +111,15 @@ ask_text() {
   printf '%s' "${reply:-$default}"
 }
 
+public_host_from_env() {
+  # Host de PUBLIC_APP_URL ou SESSION_COOKIE_GATEWAY_ALLOWED_ORIGIN do .env, se houver.
+  local url host
+  url="$(grep -E '^[[:space:]]*(PUBLIC_APP_URL|SESSION_COOKIE_GATEWAY_ALLOWED_ORIGIN)=' "${PROJECT_DIR}/.env" \
+    | head -1 | cut -d= -f2- | tr -d "\"'")"
+  host="$(printf '%s' "$url" | sed -E 's#^[a-zA-Z]+://##; s#/.*$##; s#:[0-9]+$##')"
+  printf '%s' "${host:-controle.vagner.local}"
+}
+
 # ---------------------------------------------------------------- inventário
 info "Synapse Admin - instalador de proteção do servidor"
 info "Projeto: ${PROJECT_DIR}"
@@ -126,6 +141,19 @@ case "$(ask_choice "Qual firewall usar?" "1" "ufw" "iptables")" in
   1) FIREWALL="ufw" ;; 2) FIREWALL="iptables" ;;
 esac
 
+if [[ "$MODE" == "proxy" ]]; then
+  case "$(ask_choice "Qual certificado HTTPS o nginx vai usar?" "1" \
+    "Certificado próprio (TLS_CERT_PATH/TLS_KEY_PATH do .env, padrão tls/server.crt)" \
+    "Let's Encrypt (certbot; arquivos em /etc/letsencrypt/live/<domínio>/)" )" in
+    1) NGINX_CERT_KIND="own" ;; 2) NGINX_CERT_KIND="letsencrypt" ;;
+  esac
+  if [[ "$NGINX_CERT_KIND" == "letsencrypt" ]]; then
+    LE_DOMAIN="$(ask_text "Domínio público do certificado Let's Encrypt (ex.: monitor.suaempresa.com)" \
+      "$(public_host_from_env)")"
+  fi
+  AGENT_VIA_PROXY="$(ask_yes_no "Agentes pela mesma porta 443 do nginx (fecha a 8766 para fora)?" "sim")"
+fi
+
 LAN_CIDR="$(ask_text "Rede local confiável (CIDR) que pode acessar as portas do Synapse e o SSH" "192.168.0.0/16")"
 INSTALL_FAIL2BAN="$(ask_yes_no "Instalar/configurar fail2ban (bane IPs de força bruta no firewall)?" "sim")"
 APPLY_SYSCTL="$(ask_yes_no "Aplicar ajustes de kernel contra DDoS/spoofing (sysctl)?" "sim")"
@@ -138,7 +166,12 @@ else
 fi
 
 if [[ "$MODE" == "proxy" ]]; then
-  PORTS=(22 443 8766); STREAMLIT_BIND="127.0.0.1"; GATEWAY_BIND="127.0.0.1"
+  STREAMLIT_BIND="127.0.0.1"; GATEWAY_BIND="127.0.0.1"
+  if [[ "$AGENT_VIA_PROXY" == "sim" ]]; then
+    PORTS=(22 443); AGENT_BIND="127.0.0.1"; AGENT_PROXY_ACTIVE="sim"
+  else
+    PORTS=(22 443 8766); AGENT_BIND="0.0.0.0"
+  fi
 else
   PORTS=(22 8501 8766 8767); STREAMLIT_BIND="0.0.0.0"; GATEWAY_BIND="0.0.0.0"
 fi
@@ -146,6 +179,14 @@ fi
 say ""
 say "${c_bold}Resumo:${c_reset}"
 say "  Modo de acesso ........ ${MODE}"
+if [[ "$MODE" == "proxy" ]]; then
+  if [[ "$NGINX_CERT_KIND" == "letsencrypt" ]]; then
+    say "  Certificado HTTPS ..... Let's Encrypt (${LE_DOMAIN})"
+  else
+    say "  Certificado HTTPS ..... próprio (tls/server.crt ou TLS_CERT_PATH)"
+  fi
+  say "  Agentes na 443 ........ ${AGENT_VIA_PROXY} (API em ${AGENT_BIND}:8766)"
+fi
 say "  Firewall .............. ${FIREWALL}"
 say "  Rede confiável ........ ${LAN_CIDR}"
 say "  Portas liberadas ...... ${PORTS[*]} (TCP, somente da rede confiável)"
@@ -178,6 +219,22 @@ apply_env() {
     set_env SYNAPSE_STREAMLIT_BIND "$STREAMLIT_BIND"
     set_env SESSION_COOKIE_GATEWAY_BIND "$GATEWAY_BIND"
     set_env SYNAPSE_BEHIND_TRUSTED_PROXY "$([[ "$MODE" == "proxy" ]] && echo 1 || echo 0)"
+    if [[ "$MODE" == "proxy" ]]; then
+      # Atrás do nginx a API de agentes não precisa escutar em 0.0.0.0 quando o
+      # nginx encaminha /api/agent/. Com o proxy, o IP real do agente vem do
+      # X-Forwarded-For, e só do próprio nginx (127.0.0.1).
+      set_env SYNAPSE_AGENT_API_BIND "$AGENT_BIND"
+      if [[ "$AGENT_PROXY_ACTIVE" == "sim" ]]; then
+        set_env SYNAPSE_AGENT_TRUSTED_PROXIES "127.0.0.1"
+      fi
+      # Só preenche o que estiver vazio: não sobrescreve configuração do administrador.
+      local origin="https://${SERVER_NAME}"
+      for key in PUBLIC_APP_URL SESSION_COOKIE_GATEWAY_ALLOWED_ORIGIN SESSION_COOKIE_GATEWAY_URL; do
+        if ! grep -qE "^[[:space:]]*${key}=.+[^[:space:]\"']" "$env_file"; then
+          set_env "$key" "$origin"
+        fi
+      done
+    fi
     # SYNAPSE_ALLOWED_HOSTS: run_https.sh mescla automaticamente o host da origem
     # do gateway; não gravamos uma lista fixa aqui (rejeitava o acesso real).
     chown "$(stat -c %U "$env_file")":"$(stat -c %G "$env_file")" "$env_file"
@@ -198,11 +255,25 @@ install_nginx() {
   backup_path /etc/nginx/snippets/synapse-proxy.conf
   backup_path /etc/nginx/conf.d/00-synapse-http.conf
   local cert key server_name
-  cert="$(grep -E '^[[:space:]]*TLS_CERT_PATH=' "${PROJECT_DIR}/.env" | cut -d= -f2- | tr -d "\"'" || true)"
-  key="$(grep -E '^[[:space:]]*TLS_KEY_PATH=' "${PROJECT_DIR}/.env" | cut -d= -f2- | tr -d "\"'" || true)"
-  cert="${cert:-${PROJECT_DIR}/tls/server.crt}"; key="${key:-${PROJECT_DIR}/tls/server.key}"
-  [[ -f "$cert" && -f "$key" ]] || die "certificado/chave TLS não encontrados ($cert / $key)."
-  server_name="$(ask_text "Nome usado no navegador (Hostname)" "controle.vagner.local")"
+  if [[ "$NGINX_CERT_KIND" == "letsencrypt" ]]; then
+    cert="/etc/letsencrypt/live/${LE_DOMAIN}/fullchain.pem"
+    key="/etc/letsencrypt/live/${LE_DOMAIN}/privkey.pem"
+    if [[ ! -f "$cert" || ! -f "$key" ]]; then
+      die "certificado Let's Encrypt não encontrado ($cert). Emita antes com:
+  sudo apt-get install -y certbot
+  sudo certbot certonly --webroot -w /var/www/html -d ${LE_DOMAIN}
+e rode o instalador de novo."
+    fi
+    server_name="$(ask_text "Nome usado no navegador (Hostname)" "$LE_DOMAIN")"
+  else
+    cert="$(grep -E '^[[:space:]]*TLS_CERT_PATH=' "${PROJECT_DIR}/.env" | cut -d= -f2- | tr -d "\"'" || true)"
+    key="$(grep -E '^[[:space:]]*TLS_KEY_PATH=' "${PROJECT_DIR}/.env" | cut -d= -f2- | tr -d "\"'" || true)"
+    cert="${cert:-${PROJECT_DIR}/tls/server.crt}"; key="${key:-${PROJECT_DIR}/tls/server.key}"
+    [[ -f "$cert" && -f "$key" ]] || die "certificado/chave TLS não encontrados ($cert / $key)."
+    server_name="$(ask_text "Nome usado no navegador (Hostname)" "$(public_host_from_env)")"
+  fi
+  server_name="${server_name:-controle.vagner.local}"
+  SERVER_NAME="$server_name"
   if [[ $DRY_RUN -eq 0 ]]; then
     install -d -m 0755 /etc/nginx/snippets
     install -m 0644 "${DEPLOY}/nginx/synapse-http.conf" /etc/nginx/conf.d/00-synapse-http.conf
@@ -211,6 +282,17 @@ install_nginx() {
         -e "s#/opt/Synapse/tls/server.crt#${cert}#g" \
         -e "s#/opt/Synapse/tls/server.key#${key}#g" \
         "${DEPLOY}/nginx/synapse-admin.conf" > /etc/nginx/sites-available/synapse-admin.conf
+    if [[ "$AGENT_VIA_PROXY" != "sim" ]]; then
+      sed -i '/^[[:space:]]*# BEGIN synapse-agent-proxy$/,/^[[:space:]]*# END synapse-agent-proxy$/d' \
+        /etc/nginx/sites-available/synapse-admin.conf
+    fi
+    if [[ "$NGINX_CERT_KIND" == "letsencrypt" ]]; then
+      # webroot não recarrega o nginx na renovação: gancho de deploy.
+      install -d -m 0755 /var/www/html   # webroot do certbot (nginx serve /.well-known)
+      install -d -m 0755 /etc/letsencrypt/renewal-hooks/deploy
+      printf '#!/bin/sh\nsystemctl reload nginx\n' > /etc/letsencrypt/renewal-hooks/deploy/synapse-nginx-reload.sh
+      chmod 0755 /etc/letsencrypt/renewal-hooks/deploy/synapse-nginx-reload.sh
+    fi
     ln -sf /etc/nginx/sites-available/synapse-admin.conf /etc/nginx/sites-enabled/synapse-admin.conf
     rm -f /etc/nginx/sites-enabled/default
     if ! nginx -t >>"$LOG_FILE" 2>&1; then
@@ -220,7 +302,9 @@ install_nginx() {
     fi
     systemctl enable --now nginx >/dev/null 2>&1 || true
     systemctl reload nginx
-    ok "  nginx configurado para ${server_name} (443 -> 127.0.0.1:8501/8767)"
+    local agent_msg="8766 só rede local"
+    [[ "$AGENT_VIA_PROXY" == "sim" ]] && agent_msg="agentes também na 443 (/api/agent/)"
+    ok "  nginx configurado para ${server_name} (443 -> 127.0.0.1:8501/8767; ${agent_msg})"
   else
     say "   [dry-run] instalaria /etc/nginx/... com server_name=${server_name}"
   fi
@@ -229,7 +313,7 @@ if [[ "$MODE" == "proxy" ]]; then
   info "[2/7] Proxy reverso nginx"
   if ! install_nginx; then
     warn "  Continuando sem nginx; modo direto permanece válido."
-    MODE="direct"; PORTS=(22 8501 8766 8767)
+    MODE="direct"; PORTS=(22 8501 8766 8767); AGENT_PROXY_ACTIVE="nao"
   fi
 else
   info "[2/7] Proxy reverso nginx: ignorado (modo direto)"
@@ -301,7 +385,7 @@ if [[ "$FIREWALL" == "ufw" ]]; then apply_ufw; else apply_iptables; fi
 # ---------------------------------------------------------------- 4. fail2ban
 install_fail2ban() {
   command -v fail2ban-client >/dev/null 2>&1 || run apt-get install -y fail2ban
-  for f in filter.d/synapse-security.conf filter.d/synapse-nginx.conf jail.d/synapse.local; do
+  for f in filter.d/synapse-security.conf filter.d/synapse-agent.conf filter.d/synapse-nginx.conf jail.d/synapse.local; do
     backup_path "/etc/fail2ban/${f}"
     if [[ $DRY_RUN -eq 0 ]]; then
       install -D -m 0644 "${DEPLOY}/fail2ban/${f}" "/etc/fail2ban/${f}"
@@ -310,7 +394,16 @@ install_fail2ban() {
     fi
   done
   if [[ $DRY_RUN -eq 0 ]]; then
-    sed -i "s#^logpath   = /opt/Synapse/logs/security.log#logpath   = ${PROJECT_DIR}/logs/security.log#; s#^logpath   = /opt/Synapse/agent_api.log#logpath   = ${PROJECT_DIR}/agent_api.log#" /etc/fail2ban/jail.d/synapse.local
+    sed -i "s#^logpath   = /opt/Synapse/logs/security.log#logpath   = ${PROJECT_DIR}/logs/security.log#; s#^logpath   = /opt/Synapse/agent_api.log#logpath   = ${PROJECT_DIR}/logs/security.log#" /etc/fail2ban/jail.d/synapse.local
+    # Rede confiável do instalador também nunca é banida (SSH, painel e agentes da LAN).
+    if ! grep -qwF "$LAN_CIDR" /etc/fail2ban/jail.d/synapse.local; then
+      sed -i -E "s#^ignoreip  =(.*)#ignoreip  =\\1 ${LAN_CIDR}#" /etc/fail2ban/jail.d/synapse.local
+    fi
+    # ufw: o fail2ban bane com o cliente do ufw em vez de regras iptables próprias.
+    if [[ "$FIREWALL" == "ufw" ]]; then
+      sed -i -E "s#^banaction = iptables-multiport#banaction = ufw#; s#^banaction_allports = iptables-allports#banaction_allports = ufw#" \
+        /etc/fail2ban/jail.d/synapse.local
+    fi
     # O fail2ban precisa ler logs 0600 do serviço: executa como root.
     mkdir -p "${PROJECT_DIR}/logs"; touch "${PROJECT_DIR}/agent_api.log"
     chown -R "$(stat -c %U "${PROJECT_DIR}/.env")":"$(stat -c %G "${PROJECT_DIR}/.env")" "${PROJECT_DIR}/logs" "${PROJECT_DIR}/agent_api.log"
@@ -398,11 +491,11 @@ say "  curl -skI https://<hostname>/ | grep -i strict-transport-security"
 say "  sudo fail2ban-client status synapse-security"
 if [[ "$MODE" == "proxy" ]]; then
   say ""
-  say "${c_bold}Ajuste o .env do modo proxy (origem sem porta):${c_reset}"
-  say "  SESSION_COOKIE_GATEWAY_ALLOWED_ORIGIN=https://<hostname>"
-  say "  SESSION_COOKIE_GATEWAY_URL=https://<hostname>"
-  say "  PUBLIC_APP_URL=https://<hostname>"
-  say "  e reinicie o serviço."
+  say "${c_bold}Modo proxy:${c_reset} o .env recebeu (quando vazias) PUBLIC_APP_URL,"
+  say "  SESSION_COOKIE_GATEWAY_ALLOWED_ORIGIN e SESSION_COOKIE_GATEWAY_URL com https://${SERVER_NAME}."
+  if [[ "$AGENT_PROXY_ACTIVE" == "sim" ]]; then
+    say "  Agentes: --server \"https://${SERVER_NAME}\" (sem porta); SYNAPSE_AGENT_TRUSTED_PROXIES=127.0.0.1."
+  fi
 fi
 say ""
 say "Para desfazer: restaure os arquivos de ${BACKUP_DIR} nos caminhos originais e rode"

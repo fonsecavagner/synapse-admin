@@ -70,7 +70,7 @@ Depois desta versão, a proteção existe em cinco camadas (aplicação, transpo
 ## 5. Tentativas de invasão
 
 - **Login:** bloqueio automático da conta após N tentativas (padrão 4 em 4 h, configurável), limite por IP com hash HMAC e MFA TOTP. Cada falha é gravada em `logs/security.log`.
-- **fail2ban:** lê `logs/security.log` (eventos `auth_failure`, `mfa_failure`, `login_blocked`, `agent_auth_failure`, `agent_rate_limited`, `gateway_forbidden`, `streamlit_rate_limited`, `security_scan_blocked`) e o log do nginx (status 400/403/404/405/429/444). Bane o IP no firewall por tempo crescente, e a jail `recidive` bane por 1 semana quem for banido 3 vezes. O SSH tem jail própria.
+- **fail2ban:** lê `logs/security.log` com dois filtros: `synapse-security` (eventos `auth_failure`, `mfa_failure`, `login_blocked`, `gateway_forbidden`, `streamlit_rate_limited`, `security_scan_blocked`: 10 em 10 min) e `synapse-agent` (`agent_auth_failure`, `agent_rate_limited`: 20 em 10 min, para não banir um escritório por uma tentativa legítima de agente), além do log do nginx (status 400/403/404/405/429/444: 40 em 5 min). Bane o IP no firewall por tempo crescente, e a jail `recidive` bane por 1 semana quem for banido 3 vezes. O SSH tem jail própria.
 - **Firewall:** fechado por padrão (ufw `deny incoming`), com portas liberadas só para a rede confiável (`LAN_CIDR`, padrão `192.168.0.0/16`). No modo nginx, o Streamlit e o gateway escutam apenas em `127.0.0.1`.
 - **systemd:** o serviço roda como usuário `synapse`, sem root, com `NoNewPrivileges=yes`, `ProtectSystem=strict` (sistema de arquivos somente leitura, exceto `/opt/Synapse`), `ProtectHome=yes`, `PrivateTmp=yes`, `CapabilityBoundingSet=` vazio, `RestrictAddressFamilies` limitado, `SystemCallFilter=@system-service` sem as syscalls privilegiadas, `MemoryDenyWriteExecute=yes`, `MemoryMax=6G`, `TasksMax` e `CPUQuota=600%`.
 - **AppArmor (opcional):** perfil `opt.Synapse.app.py` em modo complain, para observar e depois impor regras de arquivos.
@@ -186,13 +186,15 @@ sudo bash scripts/install_protection.sh             # modo interativo
 
 O administrador escolhe:
 1. O modo de acesso: direto (portas 8501, 8766 e 8767, como hoje) ou atrás do nginx na porta 443 (recomendado).
-2. O firewall: **ufw** ou **iptables**. Não há opção de nftables.
-3. A rede confiável (CIDR) que pode acessar o SSH e as portas do Synapse.
-4. Se instala o fail2ban.
-5. Se aplica os ajustes de sysctl.
-6. Se aplica o endurecimento do systemd.
-7. Se carrega o AppArmor em modo complain.
-8. Se reinicia o serviço no final.
+2. No modo proxy: o certificado HTTPS, próprio (`TLS_CERT_PATH`/`TLS_KEY_PATH`, padrão `tls/server.crt`) ou **Let's Encrypt** (informa o domínio e usa `/etc/letsencrypt/live/<domínio>/`; se o certificado não existir, o instalador mostra o comando `certbot certonly --webroot -w /var/www/html -d <domínio>` e para). O template já responde ao desafio ACME na porta 80, e um gancho de renovação (`/etc/letsencrypt/renewal-hooks/deploy/synapse-nginx-reload.sh`) recarrega o nginx.
+3. No modo proxy: se os agentes usam a mesma 443 (`location /api/agent/` → `127.0.0.1:8766`, padrão sim). Aí a porta 8766 sai do firewall, o `.env` recebe `SYNAPSE_AGENT_API_BIND=127.0.0.1` e `SYNAPSE_AGENT_TRUSTED_PROXIES=127.0.0.1` (o IP real do agente vem do `X-Forwarded-For`, só do próprio nginx); senão, o bloco é removido do nginx e a 8766 continua liberada para a rede confiável. Também preenche `PUBLIC_APP_URL`, `SESSION_COOKIE_GATEWAY_ALLOWED_ORIGIN` e `SESSION_COOKIE_GATEWAY_URL` com `https://<hostname>` quando estiverem vazias.
+4. O firewall: **ufw** ou **iptables**. Não há opção de nftables. Com ufw, o fail2ban passa a banir pelo próprio ufw (`banaction = ufw`).
+5. A rede confiável (CIDR) que pode acessar o SSH e as portas do Synapse. Ela também entra em `ignoreip` do fail2ban, então nunca é banida.
+6. Se instala o fail2ban.
+7. Se aplica os ajustes de sysctl.
+8. Se aplica o endurecimento do systemd.
+9. Se carrega o AppArmor em modo complain.
+10. Se reinicia o serviço no final.
 
 O instalador faz backup de tudo em `/root/synapse-protection-backup-<data>/` e grava o log em `/root/synapse-protection-<data>.log`. Também atualiza o `.env` (`SYNAPSE_STREAMLIT_BIND` e `SESSION_COOKIE_GATEWAY_BIND`).
 

@@ -3,7 +3,8 @@
 #
 # Destino: /etc/fail2ban/jail.d/synapse.local
 # Bloqueia no firewall (nftables/iptables via fail2ban) IPs que abusam de:
-#   - senha/MFA do Synapse (logs/security.log)
+#   - senha/MFA do Synapse (logs/security.log; jail synapse-security)
+#   - API de agentes (logs/security.log, eventos agent_*; jail synapse-agent-auth)
 #   - acesso web (nginx: 400/403/404/405/429/444)
 #   - SSH
 # e bane reincidentes por uma semana.
@@ -12,8 +13,11 @@
 bantime   = 1h
 findtime  = 10m
 maxretry  = 10
-# Rede local sempre liberada (ajuste para a sua faixa).
+# Rede local sempre liberada. O install_protection.sh troca pelo CIDR escolhido.
 ignoreip  = 127.0.0.1/8 ::1 192.168.0.0/16
+# O install_protection.sh troca por ufw quando o firewall for ufw.
+banaction = iptables-multiport
+banaction_allports = iptables-allports
 
 [synapse-security]
 enabled   = true
@@ -27,8 +31,8 @@ bantime   = 4h
 [synapse-agent-auth]
 enabled   = true
 backend   = polling
-logpath   = /opt/Synapse/agent_api.log
-filter    = synapse-security
+logpath   = /opt/Synapse/logs/security.log
+filter    = synapse-agent
 maxretry  = 20
 findtime  = 10m
 bantime   = 4h

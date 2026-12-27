@@ -4,12 +4,13 @@ Arquivos de configuração do sistema operacional usados por `scripts/install_pr
 
 | Arquivo | Destino no servidor | Função |
 |---|---|---|
-| `nginx/synapse-admin.conf` | `/etc/nginx/sites-available/synapse-admin.conf` | Proxy reverso TLS 1.3/1.2 na porta 443, limite de requisições e conexões por IP, timeouts anti-slowloris, bloqueio de sondagens |
+| `nginx/synapse-admin.conf` | `/etc/nginx/sites-available/synapse-admin.conf` | Proxy reverso TLS 1.3/1.2 na porta 443, limite de requisições e conexões por IP, timeouts anti-slowloris, bloqueio de sondagens, desafio ACME (Let's Encrypt) na porta 80 e `location /api/agent/` para os agentes na 443 (bloco removido pelo instalador quando os agentes usam a 8766) |
 | `nginx/synapse-http.conf` | `/etc/nginx/sites-available/synapse-http.conf` | Redireciona HTTP (80) para HTTPS e responde ao desafio ACME |
 | `nginx/synapse-proxy.conf` | `/etc/nginx/conf.d/synapse-proxy.conf` | Zonas `limit_req_zone`/`limit_conn_zone` compartilhadas |
-| `fail2ban/filter.d/synapse-security.conf` | `/etc/fail2ban/filter.d/` | Filtro de `logs/security.log` (falhas de login, MFA, agentes, limites) |
+| `fail2ban/filter.d/synapse-security.conf` | `/etc/fail2ban/filter.d/` | Filtro de `logs/security.log` (falhas de login, MFA, gateway e limites do painel); eventos de agente ficam fora dele |
+| `fail2ban/filter.d/synapse-agent.conf` | `/etc/fail2ban/filter.d/` | Eventos `agent_auth_failure`/`agent_rate_limited` de `logs/security.log`, lidos pela jail `synapse-agent-auth` (limite maior, 20 em 10 min) |
 | `fail2ban/filter.d/synapse-nginx.conf` | `/etc/fail2ban/filter.d/` | Filtro do access log do nginx (400/403/404/405/429/444) |
-| `fail2ban/jail.d/synapse.local` | `/etc/fail2ban/jail.d/` | Jails `synapse-security`, `synapse-agent-auth`, `synapse-nginx`, `sshd` e `recidive` |
+| `fail2ban/jail.d/synapse.local` | `/etc/fail2ban/jail.d/` | Jails `synapse-security`, `synapse-agent-auth`, `synapse-nginx`, `sshd` e `recidive`; o instalador ajusta `ignoreip` (rede confiável) e `banaction` (ufw quando o firewall for ufw) |
 | `sysctl/90-synapse-hardening.conf` | `/etc/sysctl.d/` | SYN cookies, backlog, anti-spoofing, `kptr_restrict`, `dmesg_restrict`, `ptrace_scope` |
 | `systemd/synapse-admin.service.d/90-hardening.conf` | `/etc/systemd/system/synapse-admin.service.d/` | Usuário sem privilégios, `NoNewPrivileges`, `ProtectSystem=strict`, syscalls restritas, `MemoryDenyWriteExecute`, limites de memória, CPU e tasks |
 | `systemd/synapse-backup-worker.service.d/90-hardening.conf` | `/etc/systemd/system/synapse-backup-worker.service.d/` | O mesmo endurecimento para o worker de backup |

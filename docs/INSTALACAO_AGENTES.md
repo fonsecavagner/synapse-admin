@@ -115,7 +115,7 @@ O agente **sempre exige HTTPS** e valida o certificado como um cliente TLS comum
 | B. Através do nginx (mesma porta 443 do painel) | `https://monitor.suaempresa.com` (sem porta) | O certificado do nginx, porque é o nginx que encerra o TLS |
 | Domínio interno (`*.local`, `*.lan`) | igual a A ou B | Let's Encrypt não emite para domínios internos: use uma CA interna (ex.: `step-ca`, `mkcert`) ou certificado autoassinado com `--ca-cert` no agente |
 
-**Recomendado em produção:** cenário B, com domínio público e Let's Encrypt. Não é preciso certificado próprio na 8766, a porta pode ficar fechada para fora e o agente usa a mesma porta 443. Exemplo de bloco nginx:
+**Recomendado em produção:** cenário B, com domínio público e Let's Encrypt. Não é preciso certificado próprio na 8766, a porta pode ficar fechada para fora e o agente usa a mesma porta 443. O `scripts/install_protection.sh` já pergunta se os agentes ficam na 443 (removendo a 8766 do firewall, com `SYNAPSE_AGENT_API_BIND=127.0.0.1` e `SYNAPSE_AGENT_TRUSTED_PROXIES=127.0.0.1`) e qual certificado usar (próprio ou Let's Encrypt, com o desafio ACME na porta 80 e recarga do nginx na renovação). O bloco que ele instala (equivalente ao exemplo abaixo):
 
 ```nginx
 server {
@@ -129,7 +129,7 @@ server {
         proxy_pass https://127.0.0.1:8766;
         proxy_ssl_verify off;                 # trecho local nginx -> API
         proxy_set_header X-Forwarded-For $remote_addr;
-        client_max_body_size 16m;             # telemetria com inventário SCA
+        client_max_body_size 4m;              # a API aceita 2 MiB por envio
         proxy_read_timeout 60s;
     }
     # location / e /gateway para o painel web, como já configurado
