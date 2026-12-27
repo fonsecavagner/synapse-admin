@@ -26,6 +26,7 @@ from database import connect, default_database_target
 from dotenv import load_dotenv
 
 import predictive
+import prediction_outcomes
 
 WORKER_LOCK_KEY = 0x50524544  # "PRED"
 DEFAULT_INTERVAL_MINUTES = 15
@@ -76,7 +77,10 @@ def run_once(path: str | None = None, *, now: datetime | None = None, force: boo
                     app_conn.close()
                 except Exception:
                     pass
-        result = predictive.run_analysis(tconn, labels=labels, settings=settings, now=now, force=force)
+        # O chamado vinculado ao host (banco principal) é lido só na abertura de cada ocorrência.
+        lookup = prediction_outcomes.TicketLookup(lambda: _app_conn(db_path))
+        result = predictive.run_analysis(tconn, labels=labels, settings=settings, now=now, force=force,
+                                         ticket_lookup=lookup)
         result["interval_minutes"] = max(MIN_INTERVAL_MINUTES, int(settings.get("run_interval_minutes") or DEFAULT_INTERVAL_MINUTES))
         return result
 

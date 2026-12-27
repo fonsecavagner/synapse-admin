@@ -23,6 +23,7 @@ daemon em ``predictive_worker.py``.
 from __future__ import annotations
 
 import json
+import logging
 import math
 import re
 import statistics
@@ -30,7 +31,10 @@ from datetime import datetime, timedelta, UTC
 from typing import Any, Iterable
 
 import monitoring_operations as ops
+import prediction_outcomes as outcomes
 from server_time import parse_timestamp
+
+LOGGER = logging.getLogger("synapse.predictive")
 
 MAX_TEXT = 400
 BUCKET_FORMAT = "%Y-%m-%dT%H:00"
@@ -97,6 +101,12 @@ SETTING_SPECS: dict[str, tuple[Any, str, float, float, str, str]] = {
                      "Mostra margem até a meta e risco dos próximos 7 dias no SLA."),
     "keep_days": ("90", "int", 7, 400, "Retenção das estatísticas (dias)",
                   "Estatísticas horárias e previsões resolvidas mais antigas são apagadas."),
+    "events_keep_days": ("0", "int", 0, 3650, "Retenção do histórico de ocorrências (dias)",
+                         "Ocorrências encerradas (com desfecho do operador e chamado) acima dessa idade são "
+                         "apagadas. 0 = nunca apagar. As estatísticas acima continuam no prazo próprio."),
+    "episode_gap_hours": ("24", "int", 1, 168, "Reunião de reaparições (horas)",
+                          "Ocorrências da mesma previsão separadas por menos que isso contam como um só "
+                          "incidente nas contagens de qualidade."),
 }
 DEFAULT_SETTINGS: dict[str, Any] = {
     key: (bool(int(spec[0])) if spec[1] == "bool" else (int(spec[0]) if spec[1] == "int" else float(spec[0])))
@@ -326,7 +336,7 @@ def record_smart_snapshots(tconn: Any, observations: Iterable[dict[str, Any]]) -
     return written
 
 
-def prune_history(tconn: Any, *, now: datetime, keep_days: int) -> dict[str, int]:
+def prune_history(tconn: Any, *, now: datetime, keep_days: int, events_keep_days: int = 0) -> dict[str, int]:
     cutoff_bucket = (now - timedelta(days=int(keep_days))).strftime(BUCKET_FORMAT)
     cutoff_iso = ops.utc_stamp(now - timedelta(days=int(keep_days)))
     hourly = tconn.execute("DELETE FROM monitoring_hourly_stats WHERE bucket_hour < %s", (cutoff_bucket,)).rowcount
@@ -334,8 +344,10 @@ def prune_history(tconn: Any, *, now: datetime, keep_days: int) -> dict[str, int
         "DELETE FROM monitoring_predictions WHERE status<>'open' AND last_seen < %s", (cutoff_iso,)).rowcount
     runs = tconn.execute(
         "DELETE FROM predictive_runs WHERE id NOT IN (SELECT id FROM predictive_runs ORDER BY id DESC LIMIT 200)").rowcount
+    events = outcomes.prune_events(tconn, now=now, keep_days=int(events_keep_days or 0))
     tconn.commit()
-    return {"hourly": max(0, int(hourly or 0)), "predictions": max(0, int(preds or 0)), "runs": max(0, int(runs or 0))}
+    return {"hourly": max(0, int(hourly or 0)), "predictions": max(0, int(preds or 0)), "runs": max(0, int(runs or 0)),
+            "events": max(0, int(events or 0))}
 
 
 def parse_bucket(value: Any) -> datetime | None:
@@ -652,18 +664,112 @@ def make_prediction(*, host_kind: str, host_key: str, host_label: str, client_id
     }
 
 
-def upsert_predictions(tconn: Any, predictions: Iterable[dict[str, Any]], *, now: datetime) -> dict[str, int]:
+class _HostContext:
+    """Contexto do host guardado no ``open_json`` da ocorrência.
+
+    Uma consulta por host por análise e uma por incidente (``incident_key``). Como as estatísticas horárias são
+    apagadas na retenção (90 dias por padrão), sem isto as médias do momento do
+    alerta se perderiam. Tudo fica em savepoint: uma consulta que falhe não
+    derruba a transação da análise.
+    """
+
+    def __init__(self, tconn: Any, labels: dict[str, Any] | None, now: datetime):
+        self.tconn, self.labels, self.now, self.cache = tconn, labels or {}, now, {}
+        self.ikey_cache: dict[str, int] = {}
+
+    def __call__(self, pred: dict[str, Any]) -> dict[str, Any]:
+        kind, key = str(pred.get("host_kind") or ""), str(pred.get("host_key") or "")
+        if (kind, key) not in self.cache:
+            info: dict[str, Any] = {"os": "", "host_category": ""}
+            try:
+                if kind == "agent":
+                    machine = (self.labels.get("machines") or {}).get(int(key)) or {}
+                    info["os"] = str(machine.get("os") or "")[:80]
+                    info["host_category"] = str(machine.get("category") or "")[:80]
+                elif kind == "snmp":
+                    info["host_category"] = "snmp"
+                    info["snmp_target"] = str((self.labels.get("snmp") or {}).get(key) or key.split(":", 1)[-1])[:120]
+            except (TypeError, ValueError):
+                pass
+            since_bucket = (self.now - timedelta(hours=24)).strftime(BUCKET_FORMAT)
+            try:
+                with self.tconn.transaction():
+                    rows = self.tconn.execute(
+                        "SELECT item_key, avg(avg_value) AS v FROM monitoring_hourly_stats WHERE host_kind=%s "
+                        "AND host_key=%s AND item_key IN ('cpu','ram','disk') AND bucket_hour>=%s GROUP BY item_key",
+                        (kind, key, since_bucket)).fetchall()
+                info["avg_24h"] = {str(r["item_key"]): round(float(r["v"]), 1) for r in rows if r["v"] is not None}
+            except Exception:
+                info["avg_24h"] = {}
+            self.cache[(kind, key)] = info
+        info = dict(self.cache[(kind, key)])
+        # Incidentes anteriores: por incidente, não por host (a RAM não herda o disco).
+        ikey = outcomes.incident_key_for(pred)
+        if ikey not in self.ikey_cache:
+            try:
+                cutoff = ops.utc_stamp(self.now - timedelta(days=30))
+                with self.tconn.transaction():
+                    row = self.tconn.execute(
+                        "SELECT count(DISTINCT coalesce(episode_id, id)) AS n FROM prediction_events "
+                        "WHERE incident_key=%s AND opened_at>=%s", (ikey, cutoff)).fetchone()
+                self.ikey_cache[ikey] = int(row["n"] or 0) if row else 0
+            except Exception:
+                LOGGER.debug("Contexto do incidente indisponível (%s)", ikey, exc_info=True)
+        if ikey in self.ikey_cache:
+            info["prior_incidents_30d"] = self.ikey_cache[ikey]
+        return info
+
+
+def _open(tconn: Any, pred: dict[str, Any], open_events: dict[str, dict[str, Any]], key: str, now_stamp: str,
+          ticket_lookup: Any, episode_gap_hours: int, host_context: Any = None) -> None:
+    context = host_context(pred) if callable(host_context) else None
+    event_id = outcomes.open_event(tconn, pred, now_stamp=now_stamp, ticket_id=_lookup_ticket(ticket_lookup, pred),
+                                   episode_gap_hours=episode_gap_hours, context=context)
+    episode = tconn.execute("SELECT episode_id FROM prediction_events WHERE id=%s", (event_id,)).fetchone()
+    open_events[key] = {"dedupe_key": key, "id": event_id, "severity_peak": pred.get("severity"),
+                        "ticket_id": None, "outcome": outcomes.OUTCOME_UNRATED,
+                        "episode_id": (episode["episode_id"] if episode else event_id)}
+
+
+def _lookup_ticket(ticket_lookup: Any, pred: dict[str, Any]) -> int | None:
+    if ticket_lookup is None:
+        return None
+    try:
+        value = ticket_lookup(pred)
+        return int(value) if value else None
+    except Exception:
+        return None
+
+
+def upsert_predictions(tconn: Any, predictions: Iterable[dict[str, Any]], *, now: datetime,
+                       ticket_lookup: Any = None,
+                       episode_gap_hours: int = outcomes.DEFAULT_EPISODE_GAP_HOURS,
+                       labels: dict[str, Any] | None = None) -> dict[str, int]:
     """Cria, atualiza e resolve previsões.
 
     * Previsão nova → ``open``;
     * Previsão existente → atualiza detalhe/ETA/severidade mantendo início,
       reconhecimento e adiamento;
     * Previsão descartada só volta se piorar além da severidade descartada;
-    * Previsão aberta que não foi produzida no ciclo → ``resolved``.
+    * Previsão aberta que não foi produzido no ciclo → ``resolved``.
+
+    Desde a 1.6.42 cada ocorrência também vira um registro somente inclusão em
+    ``prediction_events`` (abertura → fechamento), com o chamado aberto pela
+    monitoração para o host, quando houver. O histórico não altera nenhuma
+    decisão deste upsert.
     """
     ensure_predictive_schema(tconn)
+    outcomes.ensure_events_schema(tconn)
     now_stamp = ops.utc_stamp(now)
     existing = {str(r["dedupe_key"]): dict(r) for r in tconn.execute("SELECT * FROM monitoring_predictions").fetchall()}
+    open_events = outcomes.open_events_by_key(tconn, existing.keys())
+    host_ctx: list[Any] = [None]
+
+    def host_context(pred: dict[str, Any]) -> dict[str, Any]:
+        if host_ctx[0] is None:
+            host_ctx[0] = _HostContext(tconn, labels, now)
+        return host_ctx[0](pred)
+
     counts = {"created": 0, "updated": 0, "resolved": 0, "kept_dismissed": 0}
     seen: set[str] = set()
     for pred in predictions:
@@ -682,6 +788,8 @@ def upsert_predictions(tconn: Any, predictions: Iterable[dict[str, Any]], *, now
                  pred["title"], pred["detail"], pred["recommendation"], pred["eta_at"], pred["metric_value"],
                  pred["context_json"], now_stamp, now_stamp),
             )
+            if key not in open_events:
+                _open(tconn, pred, open_events, key, now_stamp, ticket_lookup, episode_gap_hours, host_context)
             counts["created"] += 1
             continue
         status = str(current.get("status") or STATUS_OPEN)
@@ -689,6 +797,10 @@ def upsert_predictions(tconn: Any, predictions: Iterable[dict[str, Any]], *, now
             escalated = SEVERITY_RANK.get(pred["severity"], 0) > SEVERITY_RANK.get(str(current.get("dismiss_severity") or "INFO"), 0)
             if not escalated:
                 tconn.execute("UPDATE monitoring_predictions SET last_seen=%s WHERE id=%s", (now_stamp, current["id"]))
+                if key in open_events:
+                    outcomes.sync_open_event(tconn, pred, now_stamp=now_stamp)
+                else:  # descartada que sumiu e voltou: nova ocorrência, o descarte da previsão continua
+                    _open(tconn, pred, open_events, key, now_stamp, ticket_lookup, episode_gap_hours, host_context)
                 counts["kept_dismissed"] += 1
                 continue
             tconn.execute("UPDATE monitoring_predictions SET status='open', dismissed_by='', dismissed_at='', dismiss_severity='' WHERE id=%s",
@@ -701,13 +813,27 @@ def upsert_predictions(tconn: Any, predictions: Iterable[dict[str, Any]], *, now
              pred["severity"], pred["title"], pred["detail"], pred["recommendation"], pred["eta_at"],
              pred["metric_value"], pred["context_json"], now_stamp, current["id"]),
         )
+        if key in open_events:
+            outcomes.sync_open_event(tconn, pred, now_stamp=now_stamp, ticket_id=_lookup_ticket(ticket_lookup, pred))
+        else:  # reaberta à mão ou vinda de versão anterior sem histórico: começa nova ocorrência
+            _open(tconn, pred, open_events, key, now_stamp, ticket_lookup, episode_gap_hours, host_context)
         counts["updated"] += 1
     for key, row in existing.items():
-        if key in seen or str(row.get("status")) != STATUS_OPEN:
+        if key in seen:
+            continue
+        if str(row.get("status")) != STATUS_OPEN:
+            # Descartada que deixou de aparecer: a ocorrência encerra (o descarte da previsão fica como está).
+            if key in open_events:
+                outcomes.close_open_event(tconn, key, closed_at=now_stamp)
             continue
         tconn.execute("UPDATE monitoring_predictions SET status='resolved', resolved_at=%s WHERE id=%s",
                       (now_stamp, row["id"]))
+        if key in open_events:
+            outcomes.close_open_event(tconn, key, closed_at=now_stamp)
         counts["resolved"] += 1
+    for key in open_events:  # previsão removida pela limpeza não deixa ocorrência aberta
+        if key not in existing and key not in seen:
+            outcomes.close_open_event(tconn, key, closed_at=now_stamp)
     tconn.commit()
     return counts
 
@@ -726,13 +852,19 @@ def clear_prediction_ack(tconn: Any, pred_id: int) -> None:
 
 
 def dismiss_prediction(tconn: Any, pred_id: int, *, user: str) -> None:
-    row = tconn.execute("SELECT severity FROM monitoring_predictions WHERE id=%s", (int(pred_id),)).fetchone()
+    row = tconn.execute("SELECT severity, dedupe_key FROM monitoring_predictions WHERE id=%s", (int(pred_id),)).fetchone()
     sev = str(row["severity"] if row else "WARN")
     tconn.execute(
         "UPDATE monitoring_predictions SET status='dismissed', dismissed_by=%s, dismissed_at=%s, dismiss_severity=%s, "
         "acked_by='', acked_at='', snooze_until='' WHERE id=%s",
         (str(user or "operador")[:120], ops.utc_stamp(), sev, int(pred_id)),
     )
+    if row is not None:
+        try:  # o descarte é o retorno do operador ("não é relevante"); a ocorrência continua aberta
+            outcomes.mark_open_outcome(tconn, str(row["dedupe_key"]), outcome=outcomes.OUTCOME_DISMISSED,
+                                       actor=str(user or "operador"))
+        except Exception:
+            LOGGER.warning("Falha ao registrar o desfecho de descarte da previsão %s", pred_id, exc_info=True)
     tconn.commit()
 
 
@@ -1396,7 +1528,7 @@ def load_context(tconn: Any, labels: dict[str, Any], settings: dict[str, Any], n
 
 
 def run_analysis(tconn: Any, *, labels: dict[str, Any], settings: dict[str, Any] | None = None,
-                 now: datetime | None = None, force: bool = False) -> dict[str, Any]:
+                 now: datetime | None = None, force: bool = False, ticket_lookup: Any = None) -> dict[str, Any]:
     """Executa um ciclo completo (agregação → previsões → persistência → limpeza)."""
     now = (now or datetime.now(UTC)).astimezone(UTC)
     settings = settings or load_settings(tconn)
@@ -1410,8 +1542,12 @@ def run_analysis(tconn: Any, *, labels: dict[str, Any], settings: dict[str, Any]
         ctx = load_context(tconn, labels, settings, now)
         predictions, observations = build_predictions(ctx)
         record_smart_snapshots(tconn, observations)
-        counts = upsert_predictions(tconn, predictions, now=now)
-        pruned = prune_history(tconn, now=now, keep_days=int(settings["keep_days"]))
+        counts = upsert_predictions(tconn, predictions, now=now, ticket_lookup=ticket_lookup,
+                                    episode_gap_hours=int(settings.get("episode_gap_hours",
+                                                                       outcomes.DEFAULT_EPISODE_GAP_HOURS) or 0),
+                                    labels=labels)
+        pruned = prune_history(tconn, now=now, keep_days=int(settings["keep_days"]),
+                               events_keep_days=int(settings.get("events_keep_days", 0) or 0))
         by_cat: dict[str, int] = {}
         for pred in predictions:
             by_cat[pred["category"]] = by_cat.get(pred["category"], 0) + 1
@@ -1431,3 +1567,7 @@ def run_analysis(tconn: Any, *, labels: dict[str, Any], settings: dict[str, Any]
         except Exception:
             pass
         raise
+    finally:
+        closer = getattr(ticket_lookup, "close", None)
+        if callable(closer):
+            closer()

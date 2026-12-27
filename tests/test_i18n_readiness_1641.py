@@ -1,5 +1,5 @@
-# SPDX-License-Identifier: AGPL-3.0-or-later
-# Copyright (C) 2026 Synapse Admin Project
+# Copyright (C) 2026 Vagner Fonseca / Synapse Admin Project.
+# SPDX-License-Identifier: AGPL-3.0-only; see LICENSE for the full text.
 """Regressões da preparação para internacionalização (1.6.41).
 
 Cobrem os quatro resíduos corrigidos: texto como valor, dados gravados como

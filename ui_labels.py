@@ -1,5 +1,5 @@
-# SPDX-License-Identifier: AGPL-3.0-or-later
-# Copyright (C) 2026 Synapse Admin Project
+# Copyright (C) 2026 Vagner Fonseca / Synapse Admin Project.
+# SPDX-License-Identifier: AGPL-3.0-only; see LICENSE for the full text.
 """Valores internos e rótulos de tela (separação valor × rótulo).
 
 Regra do projeto: a lógica (comparações, navegação, gravações) usa apenas os
