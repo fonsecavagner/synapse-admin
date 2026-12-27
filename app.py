@@ -66,6 +66,7 @@ from activity_reporting import (
 from pagination_state import page_input_value, reset_page_on_signature_change
 from ticket_notifications import format_ticket_notification, send_telegram_message, validate_telegram_settings
 from ticket_worker import start_background_worker
+from predictive_worker import start_background_worker as start_predictive_worker
 from record_locks import acquire_record_lock, check_record_lock, ensure_lock_schema, get_record_lock, release_record_lock, release_session_locks, renew_record_lock
 from record_locks import (
     DEFAULT_EDIT_LOCK_TIMEOUT_MINUTES,
@@ -4372,6 +4373,8 @@ if not _SCA_CATALOG_BOOTSTRAPPED:
         _sca_logging.getLogger("synapse_sca").warning("sca_catalog_bootstrap_failed", exc_info=True)
 if os.getenv("SYNAPSE_TICKET_WORKER_MANAGED") != "1" and os.getenv("SYNAPSE_DISABLE_INLINE_TICKET_WORKER") != "1":
     start_background_worker(DB_PATH)
+if os.getenv("SYNAPSE_PREDICTIVE_WORKER_MANAGED") != "1" and os.getenv("SYNAPSE_DISABLE_INLINE_PREDICTIVE_WORKER") != "1":
+    start_predictive_worker(DB_PATH)
 auth_cookie_controller = HttpOnlyAuthCookieController(key=AUTH_COOKIE_CONTROLLER_KEY)
 logged_user = current_user()
 if logged_user:

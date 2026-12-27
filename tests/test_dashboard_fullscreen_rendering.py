@@ -258,9 +258,11 @@ def test_fullscreen_ratio_centers_canvas_and_preserves_bottom_clearance():
 
 
 def test_tabs_reorganized_package_c():
-    # Abas principais: Visão Geral, Problemas ativos, Dashboards, Dispositivos,
+    # Abas principais: Visão Geral, Problemas ativos, Previsões, Dashboards, Dispositivos,
     # Administração, Agendas de manutenção e Relatórios.
-    assert 'tab_names = [MON_MAIN_TAB_OVERVIEW, MON_MAIN_TAB_PROBLEMS, MON_MAIN_TAB_DASHBOARDS]' in MONITORING_UI
+    assert ('tab_names = [MON_MAIN_TAB_OVERVIEW, MON_MAIN_TAB_PROBLEMS, MON_MAIN_TAB_PREDICTIONS, '
+            'MON_MAIN_TAB_DASHBOARDS]') in MONITORING_UI
+    assert 'render_predictions_tab(' in MONITORING_UI
     assert 'tab_names.append(MON_MAIN_TAB_DEVICES)' in MONITORING_UI
     assert 'tab_names.append(MON_MAIN_TAB_ADMIN)' in MONITORING_UI
     assert 'tab_names.append(MON_MAIN_TAB_MAINTENANCE)' in MONITORING_UI

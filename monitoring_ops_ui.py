@@ -1396,6 +1396,39 @@ def _out_of_target_seconds(host: dict[str, Any] | None) -> float:
     return float(secs.get("WARN") or 0) + float(secs.get("CRIT") or 0)
 
 
+def _sla_margin_text(fc: dict[str, Any]) -> str:
+    remaining = float(fc.get("remaining") or 0)
+    if fc.get("margin_status") == "perdida":
+        return "meta já perdida"
+    return _humanize(remaining)
+
+
+def _sla_forecast_map(rows: list[dict[str, Any]], db_path: str, enriched: list[dict[str, Any]], *,
+                      start: datetime, end: datetime, target: float, main_conn: Any = None) -> dict[int, dict[str, Any]]:
+    """Margem até a meta e risco dos 7 dias por host (``predictive.sla_forecast``)."""
+    from telemetry import open_telemetry_db
+    import predictive
+
+    try:
+        with open_telemetry_db(db_path) as tconn:
+            if not predictive.load_settings(tconn).get("sla_forecast", True):
+                return {}
+    except Exception:
+        return {}
+    now = datetime.now(UTC)
+    period_seconds = max(1.0, (end - start).total_seconds())
+    partial = end >= now - timedelta(minutes=2)
+    seven = {r["machine_id"]: r.get("host_availability")
+             for r in compute_sla_rows(db_path, enriched, start=now - timedelta(days=7), end=now, main_conn=main_conn)}
+    out: dict[int, dict[str, Any]] = {}
+    for row in rows:
+        out[int(row["machine_id"])] = predictive.sla_forecast(
+            row.get("host_availability"), period_seconds=period_seconds, target=float(target),
+            partial=partial, seven_day=seven.get(int(row["machine_id"])),
+        )
+    return out
+
+
 def build_sla_pdf(rows: list[dict[str, Any]], *, title: str, period: str, target: float,
                   company: str = "", logo_bytes: bytes | None = None) -> bytes:
     from reportlab.lib import colors
@@ -1415,7 +1448,7 @@ def build_sla_pdf(rows: list[dict[str, Any]], *, title: str, period: str, target
     usable = page[0] - 2 * margin
     base = ParagraphStyle("sla_base", fontName="Helvetica", fontSize=8.5, leading=10.5, alignment=TA_LEFT, wordWrap="CJK")
     cell = ParagraphStyle("sla_cell", parent=base)
-    head = ParagraphStyle("sla_head", parent=base, textColor=colors.white, fontName="Helvetica-Bold")
+    head = ParagraphStyle("sla_head", parent=base, textColor=colors.white, fontName="Helvetica-Bold", fontSize=7.8, leading=9.6, wordWrap=None)
     num = ParagraphStyle("sla_num", parent=base, alignment=TA_CENTER)
     num_head = ParagraphStyle("sla_num_head", parent=head, alignment=TA_CENTER)
     title_style = ParagraphStyle("sla_title", parent=base, fontName="Helvetica-Bold", fontSize=16, leading=19, alignment=TA_CENTER, spaceBefore=4, spaceAfter=2)
@@ -1441,18 +1474,22 @@ def build_sla_pdf(rows: list[dict[str, Any]], *, title: str, period: str, target
     story.append(Spacer(1, 6 * mm))
 
     # Larguras proporcionais à área útil (paisagem A4 sem margens), todas em pt.
-    weights = [2.0, 1.6, 1.2, 1.4, 1.2, 0.9, 3.0]
+    weights = [1.5, 1.4, 1.35, 1.2, 1.35, 1.2, 1.35, 1.0, 1.7]
     widths = [usable * w / sum(weights) for w in weights]
-    headers = ["Cliente", "Host", "Disponibilidade", "Fora da meta (WARN+CRIT)", "Manutenção excluída", "Itens abaixo da meta", "Pior item"]
-    numeric_cols = {2, 3, 4, 5}
+    headers = ["Cliente", "Host", "Disponibilidade", "Fora da meta (WARN+CRIT)", "Manutenção excluída", "Itens abaixo da meta",
+               "Margem até a meta", "Risco 7 dias", "Pior item"]
+    numeric_cols = {2, 3, 4, 5, 6, 7}
     data: list[list[Any]] = [[Paragraph(h, num_head if i in numeric_cols else head) for i, h in enumerate(headers)]]
     below_rows: list[int] = []
+    margin_rows: list[int] = []
+    risk_rows: list[int] = []
     for idx, row in enumerate(rows, start=1):
         host = row.get("host_availability") or {}
         items = row.get("items") or []
         below = [i for i in items if float(i.get("availability") or 0) < target]
         worst = min(items, key=lambda i: float(i.get("availability") or 0)) if items else None
         avail = float(host.get("availability") or 0)
+        fc = row.get("sla_forecast") or {}
         values = [
             str(row.get("client") or "—"),
             str(row.get("host") or "—"),
@@ -1460,11 +1497,17 @@ def build_sla_pdf(rows: list[dict[str, Any]], *, title: str, period: str, target
             _humanize(_out_of_target_seconds(host)) if host else "—",
             _humanize(host.get("maintenance_seconds") or 0) if host else "—",
             str(len(below)),
+            _sla_margin_text(fc) if fc else "—",
+            str(fc.get("risk_7d") or "—") if fc else "—",
             f"{worst['service_name']} ({float(worst['availability']):.2f}%)" if worst else "—",
         ]
         data.append([Paragraph(html.escape(v), num if i in numeric_cols else cell) for i, v in enumerate(values)])
         if host and avail < target:
             below_rows.append(idx)
+        if fc and fc.get("margin_status") == "perdida":
+            margin_rows.append(idx)
+        if fc and fc.get("risk_7d") == "Alto":
+            risk_rows.append(idx)
 
     style = [
         ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1F2937")),
@@ -1480,11 +1523,18 @@ def build_sla_pdf(rows: list[dict[str, Any]], *, title: str, period: str, target
         style.append(("BACKGROUND", (0, idx), (-1, idx), colors.HexColor("#F3F4F6")))
     for idx in below_rows:
         style.append(("TEXTCOLOR", (2, idx), (2, idx), colors.HexColor("#B91C1C")))
+    for idx in margin_rows:
+        style.append(("TEXTCOLOR", (6, idx), (6, idx), colors.HexColor("#B91C1C")))
+    for idx in risk_rows:
+        style.append(("TEXTCOLOR", (7, idx), (7, idx), colors.HexColor("#B91C1C")))
     table = Table(data, colWidths=widths, repeatRows=1, style=TableStyle(style))
     story.append(KeepTogether([table]) if len(data) <= 6 else table)
     story.append(Paragraph(
         "Disponibilidade do host calculada pelas coletas dos itens monitorados (CRIT = todos os itens em crítico; "
-        "WARN = algum item em atenção). Janelas de manutenção com 'Excluir do SLA' não contam como indisponibilidade.",
+        "WARN = algum item em atenção). Janelas de manutenção com 'Excluir do SLA' não contam como indisponibilidade. "
+        "Margem até a meta = indisponibilidade que ainda pode ser gasta no período sem perder a meta "
+        "(no mês em curso, considera o tempo já decorrido); Risco 7 dias = disponibilidade da última semana "
+        "comparada à meta (Alto = já abaixo, Médio = margem menor que 0,2 ponto).",
         note,
     ))
     doc.build(story)
@@ -1526,6 +1576,10 @@ def render_sla_report(st: Any, *, db_ctx: Any, db_path: str, scoped_enriched: li
     period_txt = f"{start.astimezone().strftime('%d/%m/%Y')} – {end.astimezone().strftime('%d/%m/%Y')}"
     with db_ctx() as main_conn:
         rows = compute_sla_rows(db_path, scoped_enriched, start=start, end=end, main_conn=main_conn)
+        forecasts = _sla_forecast_map(rows, db_path, scoped_enriched, start=start, end=end, target=float(target),
+                                      main_conn=main_conn)
+    for row in rows:
+        row["sla_forecast"] = forecasts.get(int(row["machine_id"]))
     if generate:
         pdf = build_sla_pdf(rows, title="Relatório de SLA · Monitoração", period=period_txt, target=float(target),
                             company=report_company_name, logo_bytes=report_logo_bytes)
@@ -1542,12 +1596,19 @@ def render_sla_report(st: Any, *, db_ctx: Any, db_path: str, scoped_enriched: li
                       "Fora da meta": _humanize(_out_of_target_seconds(host)),
                       "Manutenção excluída": _humanize(host.get("maintenance_seconds") or 0),
                       "Itens abaixo da meta": len(below),
+                      "Margem até a meta": _sla_margin_text(row["sla_forecast"]) if row.get("sla_forecast") else "—",
+                      "Risco 7 dias": (row.get("sla_forecast") or {}).get("risk_7d", "—"),
                       "Pior item": f"{worst['service_name']} ({float(worst['availability']):.2f}%)" if worst else "—",
                       "machine_id": row["machine_id"]})
     if not table:
         st.info("Nenhuma máquina no filtro atual.")
         return
     st.dataframe([{k: v for k, v in r.items() if k != "machine_id"} for r in table], hide_index=True, width="stretch")
+    if forecasts:
+        st.caption("**Margem até a meta**: indisponibilidade que ainda pode ser gasta no período sem perder a meta. "
+                   "**Risco 7 dias**: disponibilidade da última semana frente à meta (Alto = já abaixo; Médio = margem < 0,2 ponto).")
+    else:
+        st.caption("Previsão de SLA desativada na aba Previsões (Monitoração).")
     labels = {r["machine_id"]: f"{r['Cliente']} · {r['Host']}" for r in table}
     if labels:
         chosen = st.selectbox("Detalhar itens do host", list(labels), format_func=lambda i: labels[i], key="mon_sla_detail")

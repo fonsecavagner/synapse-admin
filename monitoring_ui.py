@@ -1597,6 +1597,7 @@ def _machines_in_allowed_scope(db_ctx, machine_ids: list[int] | set[int], allowe
 # "Administração" (Agentes, chaves e SNMP + Downloads do agente).
 MON_MAIN_TAB_OVERVIEW = "Visão Geral"
 MON_MAIN_TAB_PROBLEMS = "Problemas ativos"
+MON_MAIN_TAB_PREDICTIONS = "Previsões"
 MON_MAIN_TAB_DASHBOARDS = "Dashboards"
 MON_MAIN_TAB_DEVICES = "Dispositivos"
 MON_MAIN_TAB_ADMIN = "Administração"
@@ -4464,7 +4465,7 @@ def render_monitoring_page(
         if global_client_label is None or client_selector_label(c) == global_client_label
     ]
 
-    tab_names = [MON_MAIN_TAB_OVERVIEW, MON_MAIN_TAB_PROBLEMS, MON_MAIN_TAB_DASHBOARDS]
+    tab_names = [MON_MAIN_TAB_OVERVIEW, MON_MAIN_TAB_PROBLEMS, MON_MAIN_TAB_PREDICTIONS, MON_MAIN_TAB_DASHBOARDS]
     admin_tab_names: list[str] = []
     if not dashboard_viewer:
         tab_names.append(MON_MAIN_TAB_DEVICES)
@@ -4527,6 +4528,15 @@ def render_monitoring_page(
             st, db_ctx=db_ctx, db_path=db_path, enriched=enriched, snmp_rows=snmp_rows,
             scoped_clients=scoped_clients, user=user, can_edit=bool(can_edit_monitoring or is_admin_user),
             palette=palette, can_ticket=not dashboard_viewer,
+        )
+
+    # ABA "Previsões": análise preditiva (capacidade, anomalia, SMART, sinais, causa)
+    if MON_MAIN_TAB_PREDICTIONS in main_tabs and _tab_is_open(main_tabs[MON_MAIN_TAB_PREDICTIONS]):
+        import predictive_ui
+        predictive_ui.render_predictions_tab(
+            st, db_ctx=db_ctx, db_path=db_path, scoped_clients=scoped_clients, user=user,
+            can_edit=bool(can_edit_monitoring or is_admin_user), is_admin_user=is_admin_user,
+            audit_event=audit_event,
         )
 
     # ABA "Dashboards": DASHBOARDS CONFIGURÁVEIS (GRADE / MAPA / ROTAÇÃO)
