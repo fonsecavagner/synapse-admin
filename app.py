@@ -3,6 +3,9 @@
 
 from __future__ import annotations
 from ui_labels import (
+    SELECT_ANY, SMTP_NEW_ACCOUNT,
+    TICKET_VIEW_DASHBOARD, TICKET_VIEW_LIST, TICKET_VIEW_OPTIONS, TICKET_VIEW_LABELS, TICKET_VIEW_LEGACY,
+    MACHINE_VIRT_OPTIONS, MACHINE_VIRT_LABELS, VIRTUALIZATION_ROLE_STORED, label_func as ui_label_func,
     NAV_OVERVIEW, NAV_MONITORING, NAV_LICENSES, NAV_CRM, NAV_PROPOSALS, NAV_FINANCE, NAV_TICKETS, NAV_REPORTS,
     NAV_COMPANY, NAV_HTTPS_CERT, NAV_USERS, NAV_AUDIT, NAV_BACKUP, NAV_RECREATE_DB, NAV_EMAIL, NAV_EMAIL_TICKETS,
     NAV_TICKET_FIELDS, NAV_TELEGRAM, NAV_TICKET_ALERTS, NAV_CLIENTS_VIEW, NAV_CLIENTS_CREATE, NAV_MACHINES_VIEW,
@@ -5689,15 +5692,18 @@ def _render_main_page_content():
           template_rule_options = {row["name"]: int(row["id"]) for row in enabled_reply_templates}
           with st.form("ticket_reply_suggestion_rule_create"):
               rule_template_label = st.selectbox("Resposta pronta", list(template_rule_options))
-              rule_status = st.selectbox("Sugerir quando o status for", ["Qualquer status", *TICKET_STATUS_SELECTABLE],
-                                           format_func=lambda v: v if v == "Qualquer status" else ticket_status_label(v))
-              rule_mode = st.selectbox("Forma de atendimento", ["Qualquer forma", *SERVICE_MODES])
-              rule_cause = st.selectbox("Causa", ["Qualquer causa", *WORK_CAUSES])
+              # SELECT_ANY ("") = qualquer valor; nunca o texto "Qualquer …".
+              rule_status = st.selectbox("Sugerir quando o status for", [SELECT_ANY, *TICKET_STATUS_SELECTABLE],
+                                           format_func=lambda v: "Qualquer status" if v == SELECT_ANY else ticket_status_label(v))
+              rule_mode = st.selectbox("Forma de atendimento", [SELECT_ANY, *SERVICE_MODES],
+                                       format_func=lambda v: "Qualquer forma" if v == SELECT_ANY else v)
+              rule_cause = st.selectbox("Causa", [SELECT_ANY, *WORK_CAUSES],
+                                        format_func=lambda v: "Qualquer causa" if v == SELECT_ANY else v)
               save_suggestion_rule = st.form_submit_button("Salvar padrão de sugestão")
           if save_suggestion_rule:
               try:
                   with db() as conn:
-                      conn.execute("INSERT INTO ticket_reply_suggestion_rules(template_id,status,service_mode,cause,updated_by) VALUES(%s,%s,%s,%s,%s) ON CONFLICT(template_id,status,service_mode,cause) DO UPDATE SET enabled=TRUE,updated_at=CURRENT_TIMESTAMP,updated_by=EXCLUDED.updated_by", (template_rule_options[rule_template_label], "" if rule_status == "Qualquer status" else rule_status, "" if rule_mode == "Qualquer forma" else rule_mode, "" if rule_cause == "Qualquer causa" else rule_cause, current_user()["username"]))
+                      conn.execute("INSERT INTO ticket_reply_suggestion_rules(template_id,status,service_mode,cause,updated_by) VALUES(%s,%s,%s,%s,%s) ON CONFLICT(template_id,status,service_mode,cause) DO UPDATE SET enabled=TRUE,updated_at=CURRENT_TIMESTAMP,updated_by=EXCLUDED.updated_by", (template_rule_options[rule_template_label], rule_status, rule_mode, rule_cause, current_user()["username"]))
                   audit_event("UPSERT_TICKET_REPLY_SUGGESTION_RULE", "ticket_reply_template", template_rule_options[rule_template_label], {"status": rule_status, "service_mode": rule_mode, "cause": rule_cause})
                   st.success("Padrão salvo. Ele apenas sugere o texto no editor.")
                   st.rerun(scope="fragment")
@@ -6278,8 +6284,9 @@ def _render_main_page_content():
                     st.rerun(scope="fragment")
                 active_accounts = [a for a in smtp_accounts if a.get("enabled")]
                 st.caption(f"{len(active_accounts)} de {len(smtp_accounts)} conta(s) ativa(s)." + ("" if active_accounts else " Sem conta ativa, os envios por e-mail do sistema ficam desligados."))
-            account_choice = st.selectbox("Conta para criar ou editar", ["Nova conta", *[f"{a.get('name')} · {a.get('id')}" for a in smtp_accounts]], key="smtp_named_edit_choice")
-            editing_id = account_choice.rsplit(" · ", 1)[-1] if account_choice != "Nova conta" else ""
+            account_choice = st.selectbox("Conta para criar ou editar", [SMTP_NEW_ACCOUNT, *[f"{a.get('name')} · {a.get('id')}" for a in smtp_accounts]], key="smtp_named_edit_choice",
+                                          format_func=lambda v: "Nova conta" if v == SMTP_NEW_ACCOUNT else v)
+            editing_id = account_choice.rsplit(" · ", 1)[-1] if account_choice != SMTP_NEW_ACCOUNT else ""
             editing_account = next((a for a in smtp_accounts if str(a.get("id")) == editing_id), {})
             named_default_provider = smtp_auth_provider_from_config(editing_account)
             named_provider = st.selectbox(
@@ -6424,8 +6431,12 @@ def _render_main_page_content():
         if notice_failure:
             st.warning("A atividade foi registrada, mas o aviso ao cliente falhou: " + str(notice_failure)[:220] + ". Confira Email do sistema e a auditoria.")
         st.caption("Chamados de e-mail são categorizados apenas quando o domínio corresponde a um único cliente. Associação de máquina e registro de trabalho realizado são ações explícitas.")
-        ticket_main_view = st.radio("Visão de chamados", ["Dashboard", "Lista de chamados"], index=1, horizontal=True, key="ticket_main_view")
-        if ticket_main_view == "Dashboard":
+        _ticket_view_initial = TICKET_VIEW_LEGACY.get(st.session_state.get("ticket_main_view") or "", TICKET_VIEW_LIST)
+        if st.session_state.get("ticket_main_view") not in TICKET_VIEW_OPTIONS:
+            st.session_state["ticket_main_view"] = _ticket_view_initial  # códigos; rótulos antigos convertidos
+        ticket_main_view = st.radio("Visão de chamados", list(TICKET_VIEW_OPTIONS), index=TICKET_VIEW_OPTIONS.index(_ticket_view_initial),
+                                    horizontal=True, key="ticket_main_view", format_func=lambda v: TICKET_VIEW_LABELS.get(v, v))
+        if ticket_main_view == TICKET_VIEW_DASHBOARD:
             with db() as conn:
                 stats_allowed_clients = current_user_allowed_client_ids(conn)
                 stats_scope, stats_scope_params = sql_client_filter("t.client_id", stats_allowed_clients)
@@ -9602,8 +9613,8 @@ def _render_main_page_content():
                 new_client_id = client_map[owner_label]
                 category_options = ["Servidor", "Desktop", "Notebook", "Firewall", "Roteador", "NAS/Storage", "Máquina virtual", "Outro"]
                 category = st.selectbox("Tipo", category_options, key="new_machine_category")
-                virtualization_role_choice = st.selectbox("Classificação de virtualização", ["Nenhuma", "Virtualizador", "VM"], disabled=category != "Servidor", help="Disponível quando o tipo da máquina é Servidor.", key="new_machine_virtualization_role")
-                virtualization_role = virtualization_role_choice if category == "Servidor" and virtualization_role_choice != "Nenhuma" else ""
+                virtualization_role_choice = st.selectbox("Classificação de virtualização", list(MACHINE_VIRT_OPTIONS), format_func=ui_label_func(MACHINE_VIRT_LABELS, "Nenhuma"), disabled=category != "Servidor", help="Disponível quando o tipo da máquina é Servidor.", key="new_machine_virtualization_role")
+                virtualization_role = VIRTUALIZATION_ROLE_STORED[virtualization_role_choice] if category == "Servidor" else ""
                 virtualization_platform = ""
                 virtualization_host_id = None
                 selected_vm_ids = []
@@ -9820,10 +9831,10 @@ def _render_main_page_content():
                 owner_id = client_map[owner]
                 category_options = ["Servidor", "Desktop", "Notebook", "Firewall", "Roteador", "NAS/Storage", "Máquina virtual", "Outro"]
                 cat = st.selectbox("Tipo", category_options, index=category_options.index(machine["category"]) if machine["category"] in category_options else 7, key=f"edit_machine_category_{machine['id']}")
-                role_options = ["Nenhuma", "Virtualizador", "VM"]
-                initial_role = machine["virtualization_role"] if machine["virtualization_role"] in role_options else "Nenhuma"
-                virtualization_role_choice = st.selectbox("Classificação de virtualização", role_options, index=role_options.index(initial_role), disabled=cat != "Servidor", help="Disponível quando o tipo da máquina é Servidor.", key=f"edit_machine_virtualization_role_{machine['id']}")
-                virtualization_role = virtualization_role_choice if cat == "Servidor" and virtualization_role_choice != "Nenhuma" else ""
+                stored_to_code = {v: k for k, v in VIRTUALIZATION_ROLE_STORED.items()}
+                initial_role = stored_to_code.get(str(machine["virtualization_role"] or ""), MACHINE_VIRT_OPTIONS[0])
+                virtualization_role_choice = st.selectbox("Classificação de virtualização", list(MACHINE_VIRT_OPTIONS), index=MACHINE_VIRT_OPTIONS.index(initial_role), format_func=ui_label_func(MACHINE_VIRT_LABELS, "Nenhuma"), disabled=cat != "Servidor", help="Disponível quando o tipo da máquina é Servidor.", key=f"edit_machine_virtualization_role_{machine['id']}")
+                virtualization_role = VIRTUALIZATION_ROLE_STORED[virtualization_role_choice] if cat == "Servidor" else ""
                 virtualization_platform = ""
                 virtualization_host_id = None
                 selected_vm_ids = []

@@ -110,7 +110,9 @@ def test_ticket_selection_reset_clears_open_record_and_dataframe_selection():
 
 def test_app_exposes_dashboard_and_click_to_open_ticket_table():
     source = APP.read_text(encoding="utf-8")
-    assert 'st.radio("Visão de chamados", ["Dashboard", "Lista de chamados"]' in source
+    # Valores do seletor são códigos de ui_labels (rótulos "Dashboard"/"Lista de chamados")
+    assert 'st.radio("Visão de chamados", list(TICKET_VIEW_OPTIONS)' in source
+    assert 'if ticket_main_view == TICKET_VIEW_DASHBOARD:' in source
     assert 'st.radio("Situação", queue_categories' in source
     assert 'on_select="rerun"' in source
     assert 'selection_mode="single-row"' in source

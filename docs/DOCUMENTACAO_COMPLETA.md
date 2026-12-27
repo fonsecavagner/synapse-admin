@@ -456,6 +456,18 @@ Preparação para a troca de idioma da interface (pt-BR, en-US, es-419, zh-CN). 
 
 Os agentes não mudam (1.6.7).
 
+## Versão 1.6.42 · Auditoria de prontidão para tradução (Monitoração → Previsões e deploy)
+
+Conferência de tudo o que a 1.6.42 criou (ocorrências históricas, avaliações, retenção, implantação atrás de proxy) contra o padrão da 1.6.41. Nada é traduzido ainda.
+
+- **Conforme desde a criação.** Ocorrências guardam códigos (`category`, `signal`, `item_key`, `severity` WARN/CRIT/INFO), as avaliações guardam `useful`, `false_positive`, `mitigated`, `dismissed`, `unrated` (rótulos em `OUTCOME_LABELS`), as famílias de falhas sem aviso são códigos de `prediction_outcomes.MISS_FAMILIES`, e retenção e janela de incidentes são números. A implantação (nginx, fail2ban, sysctl, systemd, AppArmor e `install_protection.sh`) não tem texto de interface: os prompts são do operador. Os agentes (1.6.7) seguem com mensagens técnicas sem tradução.
+- **Seletores passam a guardar códigos.** O formulário de falhas sem aviso usava o texto "— qualquer item —" e "outro…" como valor. Agora o valor é `ui_labels.MISS_ITEM_ANY` (`""`, gravado como item vazio) ou `ui_labels.MISS_ITEM_OTHER` (`__other__`), e o rótulo fica em `ui_labels.MISS_ITEM_LABELS`. Os rótulos das famílias também foram para `ui_labels.MISS_FAMILY_LABELS`.
+- **Resíduos antigos corrigidos na mesma revisão.** Seletores que comparavam texto: "Qualquer status/forma/causa" nas regras de resposta (agora `SELECT_ANY = ""`), "Nova conta" em Email do sistema (`SMTP_NEW_ACCOUNT`), a visão de Chamados "Dashboard"/"Lista de chamados" (`TICKET_VIEW_*`, com conversão de sessões antigas), a classificação de virtualização da máquina (`MACHINE_VIRT_*`; o banco continua com `Virtualizador`/`VM` via `VIRTUALIZATION_ROLE_STORED`), o tipo de página de dashboard "Grade"/"Mapa" (`DASH_TYPE_*`) e o tipo de monitoração no pareamento "Agente"/"SNMP" (`PAIR_MODE_*`).
+- **Guarda mais rígida.** `tests/test_label_value_separation.py` agora também reconhece reticências, travessão e palavras como "outro", "Nenhuma", "Mapa" e "Qualquer" como rótulo, para que um sentinela em texto seja detectado mesmo sem acento. `tests/test_i18n_readiness_1642.py` fixa os códigos novos e os valores gravados.
+- **Pendências conhecidas (anteriores a esta revisão).** (1) Os títulos e detalhes das previsões (`predictive.py`) são gerados em português e gravados em `monitoring_predictions`/`prediction_events`; o código do sinal fica ao lado, então a tradução poderá exibir o título a partir do sinal quando a etapa de Monitoração for traduzida. (2) Datas na tela de Previsões usam `_fmt_dt` (dd/mm), como o restante da Monitoração; passam para `locale_format` na tradução do módulo. (3) Cabeçalhos dos CSV de exportação (inclusive falhas sem aviso) são em português; serão trocados junto com a tradução dos relatórios. (4) Fatura (`Fatura`/`NFS-e`), tipo de atividade (`Entrada`/`Saída`), canais (`E-mail`/`Telegram`), tipo de documento (CPF/CNPJ), forma de atendimento e causa seguem o mesmo padrão da 1.6.41: valor gravado em português como chave canônica, que nunca é traduzida.
+
+Os agentes não mudam (1.6.7).
+
 ## Versão 1.6.40 · Monitoração preditiva (estatística, sem IA generativa)
 
 Monitoração ganha a aba **Previsões**, entre **Problemas ativos** e **Dashboards**. Todo o cálculo é feito no próprio servidor com estatística clássica: média de médias diárias e **regressão linear** para tendência, **mediana e MAD** (desvio absoluto mediano) para anomalias, limiares SMART e regras fixas para sinais operacionais. Nenhum dado é enviado para serviços externos e não há modelo de linguagem: as recomendações vêm de uma base de conhecimento estática (código do sinal → causa provável → ações sugeridas).

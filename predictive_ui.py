@@ -18,6 +18,7 @@ from typing import Any
 
 import predictive
 import prediction_outcomes as outcomes
+import ui_labels
 from monitoring_ops_ui import _PROBLEM_ROW_CSS, _client_ids, _fmt_dt, _humanize, _pill, _safe_key, _severity_badge
 from server_time import parse_timestamp
 
@@ -207,11 +208,8 @@ def _signal_family(signal: str) -> str:
     return str(signal or "").split(":", 1)[0]
 
 
-MISS_FAMILY_LABELS = {
-    "capacity": "Capacidade (disco, memória, CPU)", "anomaly": "Comportamento fora do padrão",
-    "hardware": "Hardware (SMART)", "operational": "Operacional (agente, coleta, certificado, backup)",
-    "security": "Segurança (SCA)",
-}
+# Rótulos em ui_labels.py (os códigos continuam em prediction_outcomes.MISS_FAMILIES).
+MISS_FAMILY_LABELS = ui_labels.MISS_FAMILY_LABELS
 
 
 def _render_misses(st: Any, *, db_path: str, db_ctx: Any, user: str, can_edit: bool, scoped_clients: list[dict[str, Any]],
@@ -335,13 +333,18 @@ def _miss_form(st: Any, *, db_path: str, db_ctx: Any, user: str, clients: list[d
         default = _MISS_DEFAULTS.get(family)
         if default and default not in items:
             items = [default, *items]
-        item_any = "— qualquer item —"
+        # Valores do seletor são códigos: "" = qualquer item, "__other__" = digitado (nunca o texto da tela).
+        item_any_label = ui_labels.MISS_ITEM_LABELS[ui_labels.MISS_ITEM_ANY]
+        if st.session_state.get("pred_miss_item") not in ("", *items, None, ui_labels.MISS_ITEM_OTHER):
+            st.session_state.pop("pred_miss_item", None)  # valor antigo em texto: volta ao vazio
         f3, f4 = st.columns(2, vertical_alignment="bottom")
-        item = f3.selectbox("Item", [item_any, *items, "outro…"], key="pred_miss_item", index=None,
-                            placeholder=item_any if not host else "— qualquer item —",
+        item = f3.selectbox("Item", [ui_labels.MISS_ITEM_ANY, *items, ui_labels.MISS_ITEM_OTHER], key="pred_miss_item",
+                            index=None, placeholder=item_any_label,
+                            format_func=ui_labels.label_func(ui_labels.MISS_ITEM_LABELS),
                             disabled=not host, help=None if host else "Escolha o host primeiro.")
-        other_item = f4.text_input("Item (escrever)", key="pred_miss_item_other", disabled=item != "outro…",
-                                   placeholder="nome do item") if item == "outro…" else ""
+        is_other = item == ui_labels.MISS_ITEM_OTHER
+        other_item = f4.text_input("Item (escrever)", key="pred_miss_item_other", disabled=not is_other,
+                                   placeholder="nome do item") if is_other else ""
         with st.form("pred_miss_form", clear_on_submit=True):
             f5, f6, f7, f8 = st.columns(4, vertical_alignment="bottom")
             occurred = f5.date_input("Data da ocorrência", key="pred_miss_date")
@@ -356,8 +359,8 @@ def _miss_form(st: Any, *, db_path: str, db_ctx: Any, user: str, clients: list[d
     if not host:
         st.warning("Selecione o host.")
         return
-    item_key = "" if item in (None, item_any) else (other_item.strip() if item == "outro…" else str(item))
-    if item == "outro…" and not item_key:
+    item_key = (other_item.strip() if is_other else str(item or "")).strip()
+    if is_other and not item_key:
         st.warning("Escreva o item ou escolha \"qualquer item\".")
         return
     # Hora digitada é a do relógio do servidor; record_miss converte para UTC.

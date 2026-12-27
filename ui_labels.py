@@ -273,6 +273,52 @@ SLA_PERIOD_LABELS = {
 }
 SLA_PERIOD_LEGACY = {label: code for code, label in SLA_PERIOD_LABELS.items()}
 
+# Previsões · falhas sem aviso (códigos em prediction_outcomes.MISS_FAMILIES)
+MISS_FAMILY_LABELS = {
+    "capacity": "Capacidade (disco, memória, CPU)",
+    "anomaly": "Comportamento fora do padrão",
+    "hardware": "Hardware (SMART)",
+    "operational": "Operacional (agente, coleta, certificado, backup)",
+    "security": "Segurança (SCA)",
+}
+MISS_ITEM_ANY = ""  # "qualquer item" (gravado como item_key vazio)
+MISS_ITEM_OTHER = "__other__"  # "outro…": o item é digitado
+MISS_ITEM_LABELS = {MISS_ITEM_ANY: "— qualquer item —", MISS_ITEM_OTHER: "outro…"}
+
+# Sentinela "qualquer" nos seletores de regras de resposta (gravado como "" no banco)
+SELECT_ANY = ""
+
+# Conta de e-mail a criar/editar (Email do sistema)
+SMTP_NEW_ACCOUNT = "__new__"
+
+# Visão principal de Chamados
+TICKET_VIEW_DASHBOARD = "dashboard"
+TICKET_VIEW_LIST = "list"
+TICKET_VIEW_OPTIONS = (TICKET_VIEW_DASHBOARD, TICKET_VIEW_LIST)
+TICKET_VIEW_LABELS = {TICKET_VIEW_DASHBOARD: "Dashboard", TICKET_VIEW_LIST: "Lista de chamados"}
+TICKET_VIEW_LEGACY = {label: code for code, label in TICKET_VIEW_LABELS.items()}
+
+# Classificação de virtualização da máquina (valor gravado = VIRTUALIZATION_ROLE_STORED)
+MACHINE_VIRT_NONE = ""
+MACHINE_VIRT_HYPERVISOR = "hypervisor"
+MACHINE_VIRT_VM = "vm"
+MACHINE_VIRT_OPTIONS = (MACHINE_VIRT_NONE, MACHINE_VIRT_HYPERVISOR, MACHINE_VIRT_VM)
+MACHINE_VIRT_LABELS = {MACHINE_VIRT_NONE: "Nenhuma", MACHINE_VIRT_HYPERVISOR: "Virtualizador", MACHINE_VIRT_VM: "VM"}
+VIRTUALIZATION_ROLE_STORED = {MACHINE_VIRT_NONE: "", MACHINE_VIRT_HYPERVISOR: "Virtualizador", MACHINE_VIRT_VM: "VM"}
+
+# Tipo de página de dashboard
+DASH_TYPE_GRID = "grid"
+DASH_TYPE_MAP = "map"
+DASH_TYPE_OPTIONS = (DASH_TYPE_GRID, DASH_TYPE_MAP)
+DASH_TYPE_LABELS = {DASH_TYPE_GRID: "Grade", DASH_TYPE_MAP: "Mapa"}
+
+# Tipo de monitoração no pareamento de máquina
+PAIR_MODE_AGENT = "agent"
+PAIR_MODE_SNMP = "snmp"
+PAIR_MODE_OPTIONS = (PAIR_MODE_AGENT, PAIR_MODE_SNMP)
+PAIR_MODE_LABELS = {PAIR_MODE_AGENT: "Agente", PAIR_MODE_SNMP: "SNMP"}
+
+
 # Modo visual do tema (valores gravados em interface_preferences)
 THEME_DARK = "Escuro"
 THEME_LIGHT = "Claro"

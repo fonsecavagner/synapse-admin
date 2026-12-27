@@ -107,8 +107,12 @@ def test_host_choice_updates_items_other_field_and_registration(app_db):
     assert not at.exception, at.exception
     assert "disk" in at.selectbox(key="pred_miss_item").options  # lista atualizada na hora
 
+    import ui_labels
+
+    # O AppTest mostra os rótulos; o valor guardado é o código (nunca o texto da tela).
     at.selectbox(key="pred_miss_item").select("outro…")
     at = at.run()
+    assert at.selectbox(key="pred_miss_item").value == ui_labels.MISS_ITEM_OTHER
     assert not at.exception, at.exception
     assert at.text_input(key="pred_miss_item_other").value == ""  # campo para escrever aparece
 
@@ -144,3 +148,20 @@ def test_item_from_list_is_saved_exactly(app_db):
     assert not at.exception, at.exception
     rows = _misses(app_db)
     assert len(rows) == 1 and rows[0]["item_key"] == "disk" and rows[0]["related_event_id"] is not None
+
+
+def test_any_item_sentinel_is_stored_empty(app_db):
+    """"— qualquer item —" é um código (""), não o texto; grava item_key vazio."""
+    import ui_labels
+
+    at = _run(app_db)
+    at.selectbox(key="pred_miss_host").set_value(at.selectbox(key="pred_miss_host").options[0])
+    at = at.run()
+    at.selectbox(key="pred_miss_item").select("— qualquer item —")
+    at = at.run()
+    assert at.selectbox(key="pred_miss_item").value == ui_labels.MISS_ITEM_ANY
+    at.button(key="pred_miss_submit").click()
+    at = at.run()
+    assert not at.exception, at.exception
+    rows = _misses(app_db)
+    assert len(rows) == 1 and rows[0]["item_key"] == ""

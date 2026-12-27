@@ -3,7 +3,8 @@
 
 """Interactive Monitoring, Configurable estilo Grade Dashboards, Mapa Maps, SNMP & Asymmetric Agent Keys UI."""
 from __future__ import annotations
-from ui_labels import NAV_MONITORING, FILTER_ALL, label_func
+from ui_labels import (NAV_MONITORING, FILTER_ALL, label_func, DASH_TYPE_GRID, DASH_TYPE_MAP, DASH_TYPE_OPTIONS, DASH_TYPE_LABELS,
+                       PAIR_MODE_AGENT, PAIR_MODE_SNMP, PAIR_MODE_OPTIONS, PAIR_MODE_LABELS)
 
 import html
 import hashlib
@@ -2956,14 +2957,14 @@ def _render_custom_dashboards_tab(
             with st.form(f"create_dash_form_{client_id}"):
                 c1, c2, c3, c4 = st.columns([2.2, 1.4, 1.2, 1.2])
                 new_dash_name = c1.text_input("Nome da página", placeholder="Ex.: NOC Geral ou Planta Datacenter")
-                new_dash_type_label = c2.selectbox("Tipo de página", ["Grade", "Mapa"])
+                new_dash_type_label = c2.selectbox("Tipo de página", list(DASH_TYPE_OPTIONS), format_func=label_func(DASH_TYPE_LABELS))
                 new_dash_rot_en = c3.checkbox("Incluir na rotação", value=True)
                 new_dash_rot_sec = c4.selectbox("Tempo padrão (s)", list(ROTATION_OPTIONS), index=2)
                 if st.form_submit_button("Criar página de dashboard", type="primary"):
                     if not new_dash_name.strip():
                         st.error("Informe um nome para a página.")
                     else:
-                        dtype = "map" if new_dash_type_label == "Mapa" else "grid"
+                        dtype = DASH_TYPE_MAP if new_dash_type_label == DASH_TYPE_MAP else DASH_TYPE_GRID
                         first_mid = int(client_machines[0]["machine_id"]) if client_machines else None
                         init_layout = build_default_grid_layout(first_mid) if dtype == "grid" else []
                         with db_ctx() as conn:
@@ -5641,14 +5642,18 @@ def render_monitoring_page(
                             }
                             target_label = st.selectbox("Máquina cadastrada", list(row_by_label), key="mon_pair_target", persist_state="page")
                             target_row = row_by_label[target_label]
+                            # Sessões antigas guardavam o rótulo ("Agente"/"SNMP"): converte para o código.
+                            if st.session_state.get("mon_pair_mode") not in PAIR_MODE_OPTIONS:
+                                st.session_state["mon_pair_mode"] = PAIR_MODE_AGENT if st.session_state.get("mon_pair_mode") == PAIR_MODE_LABELS[PAIR_MODE_AGENT] else None
                             pair_mode = st.radio(
                                 "Tipo de monitoração a configurar",
-                                ["Agente", "SNMP"],
+                                list(PAIR_MODE_OPTIONS),
+                                format_func=label_func(PAIR_MODE_LABELS),
                                 index=1 if target_row.get("monitoring_mode") == "snmp" else 0,
                                 horizontal=True,
                                 key="mon_pair_mode", persist_state="page",
                             )
-                            if pair_mode == "Agente":
+                            if pair_mode == PAIR_MODE_AGENT:
                                 with st.form("provision_agent_form"):
                                     interval_new = st.selectbox(
                                         "Intervalo de atualização do agente",

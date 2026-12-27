@@ -15,7 +15,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SELECT_WIDGETS = {"selectbox", "radio", "segmented_control", "multiselect", "pills"}
-PT = re.compile(r"[ãõçáéíóúâêôàÃÕÇÁÉÍÓÚ]|\b(de|do|da|para|com|não|em|uma|os|as|Todos|Todas|Sim|Não)\b", re.I)
+# Marcadores de português e de rótulo de tela que nunca devem virar valor:
+# acentos e palavras comuns do português, reticências ("outro…") e travessão
+# ("— qualquer item —"). Assim, sentinelas de seletor em texto são detectadas
+# mesmo sem acento, e a regra vale também depois da tradução.
+PT = re.compile(r"[ãõçáéíóúâêôàÃÕÇÁÉÍÓÚ…—]|\b(de|do|da|para|com|não|em|uma|os|as|Todos|Todas|Sim|Não|outro|outra|Nenhuma|Nenhum|Mapa|Qualquer)\b", re.I)
 
 # Valores legitimamente comparados e exibidos (rótulos de coluna de tabela,
 # status gravados no banco). São chaves canônicas; não são opções de seletor.
