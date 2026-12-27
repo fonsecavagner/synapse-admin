@@ -17,6 +17,7 @@ from urllib.parse import quote, urlsplit
 
 from client_scope import client_selector_options, get_allowed_client_ids, is_client_allowed, sql_client_filter
 from crm import normalize_email, money_to_cents
+from locale_format import format_brl as _format_brl_locale
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_CENTER
 from reportlab.lib.pagesizes import A4, landscape
@@ -161,7 +162,7 @@ def _canonical_payload(payload: dict[str, Any]) -> str:
 
 def _format_brl(cents: int) -> str:
     value = int(cents or 0) / 100
-    return "R$ " + f"{value:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+    return _format_brl_locale(cents)
 
 
 def _format_hours(hundredths: int | None) -> str:

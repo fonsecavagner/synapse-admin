@@ -34,6 +34,7 @@ _HEAD = textwrap.dedent(
     from reportlab.graphics.shapes import Drawing, Line, Rect, String
     from reportlab.platypus import Flowable, Image as ReportImage, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
     from report_layout import report_column_widths
+    from locale_format import pdf_fonts
     """
 )
 

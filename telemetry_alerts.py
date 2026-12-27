@@ -11,6 +11,8 @@ item específico falhou, e não apenas uma mensagem genérica.
 """
 from __future__ import annotations
 
+from domain_codes import METRIC_BREACH_CRIT, METRIC_BREACH_WARN
+
 import math
 from typing import Any
 from collections.abc import Iterable
@@ -129,9 +131,9 @@ def _metric_breached(metric: dict[str, Any]) -> str:
     crit_f = _metric_limit(metric.get("crit"))
     direction = metric_direction(metric)
     if _breaches(value, crit_f, direction):
-        return "crítico"
+        return METRIC_BREACH_CRIT
     if _breaches(value, warn_f, direction):
-        return "alerta"
+        return METRIC_BREACH_WARN
     return ""
 
 
@@ -139,7 +141,7 @@ def _plugin_broken_metrics(plugin: dict[str, Any], level: str) -> list[str]:
     """Describe the specific plugin metrics outside the configured thresholds."""
     out: list[str] = []
     metrics = plugin.get("metrics") if isinstance(plugin.get("metrics"), list) else []
-    wanted = {"crítico"} if str(level).upper() == "CRIT" else {"alerta"}
+    wanted = {METRIC_BREACH_CRIT} if str(level).upper() == "CRIT" else {METRIC_BREACH_WARN}
     for metric in metrics[:24]:
         if not isinstance(metric, dict):
             continue
@@ -152,7 +154,7 @@ def _plugin_broken_metrics(plugin: dict[str, Any], level: str) -> list[str]:
             continue
         unit = _clean(metric.get("unit"), 12)
         name = _clean(metric.get("name"), 60) or "métrica"
-        limit_key = "crit" if kind == "crítico" else "warn"
+        limit_key = "crit" if kind == METRIC_BREACH_CRIT else "warn"
         try:
             limit = _fmt_number(float(metric.get(limit_key)))
         except (TypeError, ValueError):

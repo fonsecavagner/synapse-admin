@@ -8,6 +8,7 @@ import re
 from collections.abc import Callable
 
 from finance_integrations import send_configured_email
+from ticket_email import format_ticket_reply_subject
 from ticket_notifications import format_ticket_notification, send_telegram_message
 
 EVENT_FLAGS = {
@@ -84,7 +85,8 @@ def dispatch_internal_ticket_event(
         for recipient in recipients:
             result["email_attempted"] += 1
             try:
-                email_sender(smtp_config, recipient, f"Synapse Admin · Chamado #{int(ticket.get('id', 0))}", message)
+                email_sender(smtp_config, recipient,
+                             format_ticket_reply_subject(int(ticket.get('id', 0)), f"Synapse Admin · {ticket.get('subject') or ''}"), message)
                 result["email_count"] += 1
             except Exception:
                 result["failed"] += 1

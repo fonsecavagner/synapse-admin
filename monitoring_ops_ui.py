@@ -36,6 +36,7 @@ import plotly.graph_objects as go
 import monitoring_operations as ops
 from client_scope import client_selector_label
 from server_time import parse_timestamp, server_now
+from locale_format import format_date, format_datetime, format_month, pdf_fonts
 
 _LOGGER = logging.getLogger("synapse_monitoring_ops")
 
@@ -1056,7 +1057,7 @@ def forecast_summary(db_path: str, machine_id: int, days: int = 14) -> list[dict
             "Item": name, "Amostras": len(samples),
             "Tendência": f"{result['per_day']:+.2f} %/dia" if abs(result["per_day"]) >= 0.01 else "estável",
             "R²": f"{result['r2']:.2f}", "Atual": round(result["current"], 2),
-            "Previsto CRIT": eta.strftime("%d/%m/%Y %H:%M") if eta else "fora de 60 dias",
+            "Previsto CRIT": format_datetime(eta) if eta else "fora de 60 dias",
         })
     return out
 
@@ -1446,12 +1447,13 @@ def build_sla_pdf(rows: list[dict[str, Any]], *, title: str, period: str, target
         topMargin=10 * mm, bottomMargin=10 * mm,
     )
     usable = page[0] - 2 * margin
-    base = ParagraphStyle("sla_base", fontName="Helvetica", fontSize=8.5, leading=10.5, alignment=TA_LEFT, wordWrap="CJK")
+    _pdf_font, _pdf_font_bold = pdf_fonts()
+    base = ParagraphStyle("sla_base", fontName=_pdf_font, fontSize=8.5, leading=10.5, alignment=TA_LEFT, wordWrap="CJK")
     cell = ParagraphStyle("sla_cell", parent=base)
-    head = ParagraphStyle("sla_head", parent=base, textColor=colors.white, fontName="Helvetica-Bold", fontSize=7.8, leading=9.6, wordWrap=None)
+    head = ParagraphStyle("sla_head", parent=base, textColor=colors.white, fontName=_pdf_font_bold, fontSize=7.8, leading=9.6, wordWrap=None)
     num = ParagraphStyle("sla_num", parent=base, alignment=TA_CENTER)
     num_head = ParagraphStyle("sla_num_head", parent=head, alignment=TA_CENTER)
-    title_style = ParagraphStyle("sla_title", parent=base, fontName="Helvetica-Bold", fontSize=16, leading=19, alignment=TA_CENTER, spaceBefore=4, spaceAfter=2)
+    title_style = ParagraphStyle("sla_title", parent=base, fontName=_pdf_font_bold, fontSize=16, leading=19, alignment=TA_CENTER, spaceBefore=4, spaceAfter=2)
     sub = ParagraphStyle("sla_sub", parent=base, fontSize=9.5, leading=12, alignment=TA_CENTER, textColor=colors.HexColor("#374151"))
     note = ParagraphStyle("sla_note", parent=base, fontSize=8, leading=10, textColor=colors.HexColor("#4B5563"), spaceBefore=6)
 
@@ -1555,7 +1557,7 @@ def render_sla_report(st: Any, *, db_ctx: Any, db_path: str, scoped_enriched: li
     c1, c2, c3 = st.columns([1.6, 1, 1.2], vertical_alignment="bottom")
     period_label = c1.selectbox("Período", list(SLA_PERIOD_OPTIONS) + [m.strftime("%m/%Y") for m in months],
                                 key="mon_sla_period", persist_state="page",
-                                format_func=label_func({**SLA_PERIOD_LABELS, **{m.strftime("%m/%Y"): m.strftime("%m/%Y") for m in months}}))
+                                format_func=label_func({**SLA_PERIOD_LABELS, **{m.strftime("%m/%Y"): format_month(m) for m in months}}))
     target = c2.number_input("Meta (%)", min_value=90.0, max_value=100.0, value=99.5, step=0.1, key="mon_sla_target")
     generate = c3.button("Gerar PDF do SLA", key="mon_sla_pdf", width="stretch")
     if period_label == SLA_PERIOD_CURRENT_MONTH:
@@ -1573,7 +1575,7 @@ def render_sla_report(st: Any, *, db_ctx: Any, db_path: str, scoped_enriched: li
         month, year = (int(x) for x in period_label.split("/"))
         start = datetime(year, month, 1, tzinfo=now.tzinfo).astimezone(UTC)
         end = min(datetime(year + (month == 12), (month % 12) + 1, 1, tzinfo=now.tzinfo).astimezone(UTC), now.astimezone(UTC))
-    period_txt = f"{start.astimezone().strftime('%d/%m/%Y')} – {end.astimezone().strftime('%d/%m/%Y')}"
+    period_txt = f"{format_date(start.astimezone())} – {format_date(end.astimezone())}"
     with db_ctx() as main_conn:
         rows = compute_sla_rows(db_path, scoped_enriched, start=start, end=end, main_conn=main_conn)
         forecasts = _sla_forecast_map(rows, db_path, scoped_enriched, start=start, end=end, target=float(target),

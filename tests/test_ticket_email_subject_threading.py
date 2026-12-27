@@ -154,9 +154,13 @@ class SubjectThreadingTests(unittest.TestCase):
     def test_subject_token_and_reply_subject_keep_id_even_for_long_subject(self):
         generated = format_ticket_reply_subject(42, "x" * 500)
         self.assertLessEqual(len(generated), 250)
-        self.assertTrue(generated.startswith("[Chamado #42]"))
+        self.assertTrue(generated.startswith("[SA-#42]"))
+        self.assertEqual(extract_ticket_id_from_subject("[Chamado #42] A rede caiu"), 42)  # legado pt-BR
+        self.assertEqual(extract_ticket_id_from_subject("Re: [sa-#7] English reply"), 7)
         self.assertEqual(extract_ticket_id_from_subject(generated), 42)
         self.assertEqual(extract_ticket_id_from_subject("Atualização do chamado #42: assunto antigo"), 42)
+        # dois identificadores diferentes = ambíguo, não anexa
+        self.assertIsNone(extract_ticket_id_from_subject("[SA-#42] Re: [SA-#43] assunto"))
         self.assertIsNone(extract_ticket_id_from_subject("Falha no host 42"))
         self.assertIsNone(extract_ticket_id_from_subject("[Chamado #42] Re: [Chamado #43] assunto"))
 

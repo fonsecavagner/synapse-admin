@@ -5,6 +5,13 @@
 
 from reportlab.pdfbase.pdfmetrics import stringWidth as _pdf_string_width
 
+from locale_format import pdf_fonts
+
+
+def _pdf_font_name(bold: bool) -> str:
+    """Fonte do PDF (TrueType com glifos CJK quando disponível; senão Helvetica)."""
+    return pdf_fonts()[1 if bold else 0]
+
 
 def report_column_widths(headers, rows, available, font_size=7, padding=8, min_width=36, max_share=0.4):
     """Size PDF table columns from their content and give the remaining space to long text columns.
@@ -23,15 +30,15 @@ def report_column_widths(headers, rows, available, font_size=7, padding=8, min_w
 
     def longest_word(text):
         words = str(text or "").split()
-        return max((_pdf_string_width(word, "Helvetica", font_size) for word in words), default=0.0)
+        return max((_pdf_string_width(word, _pdf_font_name(False), font_size) for word in words), default=0.0)
 
     minimums, reference, weight = [], [], []
     for index, head in enumerate(headers):
-        header_width = _pdf_string_width(str(head), "Helvetica-Bold", font_size)
+        header_width = _pdf_string_width(str(head), _pdf_font_name(True), font_size)
         floor = max(min_width, header_width + padding + 2)
         values = [row[index] if index < len(row) else "" for row in normalized_rows]
         word_floor = max([longest_word(value) for value in values[:400]] + [0.0]) + padding
-        longest_text = max([_pdf_string_width(str(value or ""), "Helvetica", font_size) for value in values[:400]] + [0.0]) + padding
+        longest_text = max([_pdf_string_width(str(value or ""), _pdf_font_name(False), font_size) for value in values[:400]] + [0.0]) + padding
         minimums.append(max(floor, min(word_floor, floor * 3)))
         reference.append(max(minimums[-1], longest_text))
         weight.append(sum(len(str(value or "")) for value in values[:400]))
@@ -72,7 +79,7 @@ def pdf_page_footer(canvas, doc, page_width, margin=12 * 2.8346456692913385, fon
     from reportlab.lib import colors
 
     canvas.saveState()
-    canvas.setFont("Helvetica", font_size)
+    canvas.setFont(_pdf_font_name(False), font_size)
     canvas.setFillColor(colors.HexColor("#52606d"))
     canvas.drawRightString(page_width - margin, 7 * 2.8346456692913385, f"Página {doc.page}")
     canvas.restoreState()

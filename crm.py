@@ -9,8 +9,9 @@ from datetime import date, datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Any
 from client_scope import client_selector_options, get_allowed_client_ids, sql_client_filter
+from domain_codes import CRM_STAGES, crm_stage_label, coerce_crm_stage
+from locale_format import format_brl as _format_brl_locale, format_date as _format_date, parse_date_input
 
-CRM_STAGES = ("Novo", "Qualificação", "Proposta", "Negociação", "Ganho", "Perdido")
 CRM_STAGE_PROBABILITY = {
     "Novo": 10,
     "Qualificação": 25,
@@ -50,10 +51,10 @@ def parse_br_date(value: Any, field_label: str = "Data") -> str:
     if not raw:
         return ""
     try:
-        parsed = datetime.strptime(raw, "%d/%m/%Y").date()
+        parsed = parse_date_input(raw)
     except ValueError as exc:
         raise ValueError(f"{field_label}: informe uma data real no formato DD/MM/AAAA.") from exc
-    if parsed.strftime("%d/%m/%Y") != raw:
+    if parsed is None:
         raise ValueError(f"{field_label}: informe a data no formato DD/MM/AAAA.")
     return parsed.isoformat()
 
@@ -79,7 +80,7 @@ def validate_opportunity(data: dict[str, Any]) -> dict[str, Any]:
     contact_name = str(data.get("contact_name") or "").strip()
     contact_phone = str(data.get("contact_phone") or "").strip()
     source = str(data.get("source") or "Outro").strip()
-    stage = str(data.get("stage") or "Novo").strip()
+    stage = coerce_crm_stage(data.get("stage") or CRM_STAGES[0])
     notes = str(data.get("notes") or "").strip()
     lost_reason = str(data.get("lost_reason") or "").strip()
     if not title or len(title) > MAX_CRM_TITLE:
@@ -224,7 +225,7 @@ def _display_date(value: str) -> str:
     if not value:
         return "—"
     try:
-        return date.fromisoformat(value).strftime("%d/%m/%Y")
+        return _format_date(date.fromisoformat(value))
     except ValueError:
         return "—"
 
@@ -283,13 +284,13 @@ def render_crm_page(st, db, user, clients, company_label, audit_event, now, curr
     metric_columns = st.columns(len(CRM_STAGES))
     for column, stage in zip(metric_columns, CRM_STAGES):
         count, amount = metric_summary.get(stage, (0, 0))
-        column.metric(stage, count, currency(amount / 100) if amount else None)
+        column.metric(crm_stage_label(stage), count, currency(amount / 100) if amount else None)
     st.caption(f"Previsão ponderada de oportunidades abertas: {currency(weighted_cents / 100)}. Estimativa comercial; não é lançamento financeiro.")
 
     archive_filter = st.selectbox("Oportunidades", ["active", "archived", "all"], key="crm_archive_filter",
                                   format_func=lambda v: {"active": "Ativas", "archived": "Arquivadas", "all": "Todas"}[v])
     stage_filter = st.selectbox("Filtrar etapa", ["", *CRM_STAGES], key="crm_stage_filter",
-                                format_func=lambda v: v or "Todas")
+                                format_func=lambda v: crm_stage_label(v) or "Todas")
     search_query = st.text_input("Buscar por oportunidade, empresa ou contato", max_chars=200, key="crm_search")
     where_parts = []
     query_params = []
@@ -426,10 +427,11 @@ def render_crm_page(st, db, user, clients, company_label, audit_event, now, curr
                     edit_contact_email = edit_contact2.text_input("E-mail do contato (opcional)", value=row["contact_email"], max_chars=254, key=f"crm_contact_email_{row['id']}")
                     edit_contact_phone = st.text_input("Telefone do contato (opcional)", value=row["contact_phone"], max_chars=50, key=f"crm_contact_phone_{row['id']}")
                     edit_source = st.selectbox("Origem", CRM_SOURCES, index=CRM_SOURCES.index(row["source"]) if row["source"] in CRM_SOURCES else len(CRM_SOURCES)-1, key=f"crm_source_{row['id']}")
-                    edit_stage = st.selectbox("Etapa", CRM_STAGES, index=CRM_STAGES.index(row["stage"]) if row["stage"] in CRM_STAGES else 0, key=f"crm_stage_{row['id']}")
+                    edit_stage = st.selectbox("Etapa", CRM_STAGES, index=CRM_STAGES.index(row["stage"]) if row["stage"] in CRM_STAGES else 0, key=f"crm_stage_{row['id']}",
+                                              format_func=crm_stage_label)
                     edit_value = st.number_input("Valor estimado (R$)", min_value=0.0, value=int(row["expected_value_cents"] or 0) / 100, step=100.0, format="%.2f", key=f"crm_value_{row['id']}")
                     edit_probability = st.slider("Probabilidade (%)", 0, 100, int(row["probability"] or 0), key=f"crm_probability_{row['id']}")
-                    edit_close_date = st.text_input("Data prevista de fechamento (DD/MM/AAAA, opcional)", value=(datetime.strptime(row["expected_close_date"], "%Y-%m-%d").strftime("%d/%m/%Y") if row["expected_close_date"] else ""), max_chars=10, key=f"crm_close_date_{row['id']}")
+                    edit_close_date = st.text_input("Data prevista de fechamento (DD/MM/AAAA, opcional)", value=(_format_date(date.fromisoformat(row["expected_close_date"])) if row["expected_close_date"] else ""), max_chars=10, key=f"crm_close_date_{row['id']}")
                     edit_assignee_label = st.selectbox("Responsável", list(assignee_options), index=list(assignee_options).index(current_assignee_label), key=f"crm_assignee_{row['id']}")
                     edit_lost_reason = st.text_input("Motivo da perda (obrigatório se Perdido)", value=row["lost_reason"], max_chars=500, key=f"crm_lost_reason_{row['id']}")
                     edit_notes = st.text_area("Observações", value=row["notes"], max_chars=MAX_CRM_NOTES, height=100, key=f"crm_notes_{row['id']}")

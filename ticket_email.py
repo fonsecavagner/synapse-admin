@@ -4,6 +4,9 @@
 """Utilities for deterministic email triage, IMAP intake and post-commit mailbox processing."""
 from __future__ import annotations
 
+from domain_codes import (CATEGORY_STATUS_AMBIGUOUS, CATEGORY_STATUS_DOMAIN, CATEGORY_STATUS_NONE,
+                          CATEGORY_STATUS_RULE)
+
 import email
 import hashlib
 import html
@@ -74,7 +77,7 @@ def normalize_sender_address(value: str) -> str:
 def match_client_domain(sender: str, clients: list[dict]) -> tuple[int | None, str]:
     domain = sender_domain(sender)
     if not domain:
-        return None, "Sem categorização"
+        return None, CATEGORY_STATUS_NONE
     matched_ids = set()
     for client in clients:
         for configured in client.get("domains", []):
@@ -85,10 +88,10 @@ def match_client_domain(sender: str, clients: list[dict]) -> tuple[int | None, s
             if domain == normalized or domain.endswith("." + normalized):
                 matched_ids.add(int(client["id"]))
     if len(matched_ids) == 1:
-        return next(iter(matched_ids)), "Automática por domínio"
+        return next(iter(matched_ids)), CATEGORY_STATUS_DOMAIN
     if len(matched_ids) > 1:
-        return None, "Ambígua"
-    return None, "Sem categorização"
+        return None, CATEGORY_STATUS_AMBIGUOUS
+    return None, CATEGORY_STATUS_NONE
 
 
 CLASSIFICATION_RULE_TYPES = {
@@ -278,18 +281,18 @@ def classify_client_by_email_rules(message: dict, clients: list[dict], rules: li
 
     target_ids = {rule["client_id"] for rule in matches}
     if len(target_ids) == 1:
-        return next(iter(target_ids)), "Automática por regra", "Regra administrativa de classificação aplicada."
+        return next(iter(target_ids)), CATEGORY_STATUS_RULE, "Regra administrativa de classificação aplicada."
     if len(target_ids) > 1:
-        return None, "Ambígua", "Regras correspondentes apontam para clientes diferentes; classifique manualmente."
+        return None, CATEGORY_STATUS_AMBIGUOUS, "Regras correspondentes apontam para clientes diferentes; classifique manualmente."
     # No rule matched (or none exists): fall back to the domains registered on
     # the clients, using the same From -> Reply-To resolution as the rules.
     sender_for_domain = parsed_sender or normalize_sender_address(message.get("reply_to") or "")
     client_id, status = match_client_domain(sender_for_domain, clients)
     if client_id is not None:
         return client_id, status, "Domínio cadastrado no cliente aplicado como regra de domínio."
-    if status == "Ambígua":
+    if status == CATEGORY_STATUS_AMBIGUOUS:
         return None, status, "O domínio corresponde a mais de um cliente; classifique manualmente."
-    return None, "Sem categorização", "Nenhuma regra correspondeu; classifique manualmente."
+    return None, CATEGORY_STATUS_NONE, "Nenhuma regra correspondeu; classifique manualmente."
 
 
 def _safe_regex_search(pattern: str, text: str) -> bool:
@@ -304,7 +307,7 @@ def normalize_email_subject(value: str) -> str:
     subject = " ".join(str(value or "").casefold().split())
     while True:
         stripped = re.sub(
-            r"^(?:(?:re|fw|fwd|enc)\s*:\s*|\[[^\]]{1,40}\]\s*|atualiza[cç][aã]o\s+do\s+chamado\s+#\d+\s*:\s*)",
+            r"^(?:(?:re|fw|fwd|enc)\s*:\s*|\[[^\]]{1,40}\]\s*|atualiza[cç][aã]o\s+do\s+chamado\s+#\d+\s*:\s*|ticket\s+update\s+#\d+\s*:\s*)",
             "", subject, count=1, flags=re.IGNORECASE,
         )
         if stripped == subject:
@@ -314,8 +317,12 @@ def normalize_email_subject(value: str) -> str:
 
 
 def format_ticket_reply_subject(ticket_id: int, subject: str) -> str:
-    """Keep the stable ticket token at the start, even for long subjects."""
-    prefix = f"[Chamado #{int(ticket_id)}] "
+    """Keep the language-neutral ticket token at the start, even for long subjects.
+
+    The token ``[SA-#N]`` is accepted in any language; legacy subjects with
+    ``[Chamado #N]`` are still recognized by ``extract_ticket_id_from_subject``.
+    """
+    prefix = f"[SA-#{int(ticket_id)}] "
     return prefix + str(subject or "").strip()[: max(0, 250 - len(prefix))]
 
 
@@ -323,6 +330,7 @@ def extract_ticket_id_from_subject(subject: str) -> int | None:
     """Extract only explicit ticket tokens in current or legacy subject formats."""
     text = str(subject or "")[:2000]
     patterns = (
+        r"\[\s*sa-\s*#(\d{1,18})\s*\]",
         r"\[\s*chamado\s*#(\d{1,18})\s*\]",
         r"\batualiza[cç][aã]o\s+do\s+chamado\s*#(\d{1,18})\b",
         r"\bchamado\s*#(\d{1,18})\b",

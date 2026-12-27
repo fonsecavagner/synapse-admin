@@ -57,6 +57,15 @@ from ticket_timeline import SERVICE_MODES, TIMELINE_KIND_LABELS, WORK_CAUSES, WO
 from ticket_fields_admin import ticket_field_removal_plan
 from ticket_field_presets import INDEPENDENT_FIELDS, SUPPORT_TREE, import_ticket_field_preset, preset_definition, preset_summary
 from report_layout import report_column_widths
+from domain_codes import (ACTIVITY_MODE_MACHINE, ACTIVITY_MODE_TICKET, AUDIT_RESULT_ERROR, AUDIT_RESULT_OK,
+                          AUDIT_RESULT_WARN, CATEGORY_STATUS_AMBIGUOUS, CATEGORY_STATUS_DOMAIN,
+                          CATEGORY_STATUS_NONE, CATEGORY_STATUS_RULE, TICKET_STATUS_ACTIVE,
+                          TICKET_STATUS_CANCELED, TICKET_STATUS_CLOSED, TICKET_STATUS_IN_PROGRESS,
+                          TICKET_STATUS_NEW, TICKET_STATUS_READ_ONLY, TICKET_STATUS_RESOLVED,
+                          TICKET_STATUS_SELECTABLE, TICKET_STATUS_TERMINAL, TICKET_STATUS_TRIAGE,
+                          TICKET_STATUS_WAITING_CLIENT,
+                          activity_mode_label, ticket_status_label)
+from locale_format import currency_symbol, format_brl as _format_brl_locale, pdf_fonts
 from activity_reporting import (
     ACTIVITY_ORDER_NEWEST_FIRST,
     ACTIVITY_ORDER_OPTIONS,
@@ -387,10 +396,10 @@ def build_horizontal_bar_chart(entries: list[tuple[str, int]]):
     for index, (label, count) in enumerate(entries):
         y = height - top_margin - (index + 1) * row_height + 4
         shown_label = label if len(label) <= 30 else label[:27] + "..."
-        drawing.add(String(label_width - 8, y + 3, shown_label, fontName="Helvetica", fontSize=7, fillColor=colors.HexColor("#293b49"), textAnchor="end"))
+        drawing.add(String(label_width - 8, y + 3, shown_label, fontName=pdf_fonts()[0], fontSize=7, fillColor=colors.HexColor("#293b49"), textAnchor="end"))
         bar_width = max(2, plot_width * count / maximum)
         drawing.add(Rect(label_width, y, bar_width, 11, strokeColor=None, fillColor=colors.HexColor("#2878a9")))
-        drawing.add(String(label_width + bar_width + 4, y + 2, str(count), fontName="Helvetica-Bold", fontSize=8, fillColor=colors.HexColor("#17212b")))
+        drawing.add(String(label_width + bar_width + 4, y + 2, str(count), fontName=pdf_fonts()[1], fontSize=8, fillColor=colors.HexColor("#17212b")))
     return drawing
 
 
@@ -544,18 +553,18 @@ def build_report_artifacts(title: str, summary: list[str], sections: list[dict],
     output = BytesIO()
     page_size = landscape(A4)
     styles = getSampleStyleSheet()
-    title_style = ParagraphStyle("ReportTitle", parent=styles["Title"], fontName="Helvetica-Bold", fontSize=18, leading=22, alignment=TA_CENTER, spaceAfter=8)
-    summary_style = ParagraphStyle("ReportSummary", parent=styles["BodyText"], fontName="Helvetica", fontSize=9, leading=13, spaceAfter=2)
-    section_style = ParagraphStyle("ReportSection", parent=styles["Heading2"], fontName="Helvetica-Bold", fontSize=12, leading=15, spaceBefore=10, spaceAfter=5)
-    cell_style = ParagraphStyle("ReportCell", parent=styles["BodyText"], fontName="Helvetica", fontSize=7, leading=9, wordWrap="CJK")
-    header_style = ParagraphStyle("ReportHeader", parent=cell_style, fontName="Helvetica-Bold", textColor=colors.white)
+    title_style = ParagraphStyle("ReportTitle", parent=styles["Title"], fontName=pdf_fonts()[1], fontSize=18, leading=22, alignment=TA_CENTER, spaceAfter=8)
+    summary_style = ParagraphStyle("ReportSummary", parent=styles["BodyText"], fontName=pdf_fonts()[0], fontSize=9, leading=13, spaceAfter=2)
+    section_style = ParagraphStyle("ReportSection", parent=styles["Heading2"], fontName=pdf_fonts()[1], fontSize=12, leading=15, spaceBefore=10, spaceAfter=5)
+    cell_style = ParagraphStyle("ReportCell", parent=styles["BodyText"], fontName=pdf_fonts()[0], fontSize=7, leading=9, wordWrap="CJK")
+    header_style = ParagraphStyle("ReportHeader", parent=cell_style, fontName=pdf_fonts()[1], textColor=colors.white)
     story = []
     if logo_bytes:
         logo_image = ReportImage(BytesIO(logo_bytes), width=42 * mm, height=22 * mm, kind="proportional")
         logo_image.hAlign = "CENTER"
         story.extend([logo_image, Spacer(1, 2 * mm)])
     if company_name.strip():
-        story.append(Paragraph(_report_escape(company_name.strip()), ParagraphStyle("ReportCompany", parent=summary_style, fontName="Helvetica-Bold", fontSize=11, alignment=TA_CENTER, spaceAfter=4)))
+        story.append(Paragraph(_report_escape(company_name.strip()), ParagraphStyle("ReportCompany", parent=summary_style, fontName=pdf_fonts()[1], fontSize=11, alignment=TA_CENTER, spaceAfter=4)))
     story.extend([Paragraph(_report_escape(title), title_style), Paragraph(f"Gerado em {datetime.now().astimezone().strftime('%d/%m/%Y %H:%M %Z')}", summary_style), Spacer(1, 3 * mm)])
     for item in summary:
         story.append(Paragraph(_report_escape(item), summary_style))
@@ -1656,7 +1665,8 @@ def money_from_cents(value) -> float:
 
 
 def format_brl(value) -> str:
-    return "R$ " + f"{float(value or 0):,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+    """Valor monetário no formato do idioma da empresa (padrão pt-BR: R$ 1.234,56)."""
+    return _format_brl_locale(value)
 
 
 def previous_calendar_month(today: date | None = None) -> tuple[date, date]:
@@ -2302,7 +2312,7 @@ def store_incoming_ticket_messages(messages, mailbox_key):
 
 
 CLASSIFICATION_RECENT_DAYS = 15
-CLASSIFICATION_SIMILAR_STATUSES = ("Resolvido", "Fechado")
+CLASSIFICATION_SIMILAR_STATUSES = tuple(TICKET_STATUS_READ_ONLY)
 
 
 def load_ticket_classification(conn, ticket_id=None):
@@ -3631,13 +3641,13 @@ def run_security_self_audit(full_integrity=False):
         except FileNotFoundError:
             return
         except OSError:
-            add(label, "Atenção", "Não foi possível consultar as permissões do arquivo.")
+            add(label, AUDIT_RESULT_WARN, "Não foi possível consultar as permissões do arquivo.")
             return
         permissions = format(mode, "04o")
         if mode & 0o077:
-            add(label, "Atenção", f"Permissão {permissions}; grupo/outros têm acesso. Recomendada: 0600.")
+            add(label, AUDIT_RESULT_WARN, f"Permissão {permissions}; grupo/outros têm acesso. Recomendada: 0600.")
         else:
-            add(label, "OK", f"Permissão {permissions}; sem acesso para grupo/outros.")
+            add(label, AUDIT_RESULT_OK, f"Permissão {permissions}; sem acesso para grupo/outros.")
 
     def check_not_group_writable(path, label):
         if os.name != "posix" or not path.exists():
@@ -3645,11 +3655,11 @@ def run_security_self_audit(full_integrity=False):
         try:
             mode = stat.S_IMODE(path.stat().st_mode)
             if mode & 0o022:
-                add(label, "Atenção", f"Permissão {format(mode, '04o')} permite modificação por grupo/outros.")
+                add(label, AUDIT_RESULT_WARN, f"Permissão {format(mode, '04o')} permite modificação por grupo/outros.")
             else:
-                add(label, "OK", f"Permissão {format(mode, '04o')} não permite modificação por grupo/outros.")
+                add(label, AUDIT_RESULT_OK, f"Permissão {format(mode, '04o')} não permite modificação por grupo/outros.")
         except OSError:
-            add(label, "Atenção", "Não foi possível consultar as permissões.")
+            add(label, AUDIT_RESULT_WARN, "Não foi possível consultar as permissões.")
 
     def check_private_directory(path, label):
         if os.name != "posix":
@@ -3661,21 +3671,21 @@ def run_security_self_audit(full_integrity=False):
             add(label, "Informativo", "Diretório ainda não existe; nenhuma alteração foi feita pela auditoria.")
             return
         except OSError:
-            add(label, "Atenção", "Não foi possível consultar as permissões do diretório.")
+            add(label, AUDIT_RESULT_WARN, "Não foi possível consultar as permissões do diretório.")
             return
         if mode & 0o077:
-            add(label, "Atenção", f"Permissão {format(mode, '04o')}; grupo/outros têm acesso. Recomendada: 0700.")
+            add(label, AUDIT_RESULT_WARN, f"Permissão {format(mode, '04o')}; grupo/outros têm acesso. Recomendada: 0700.")
         else:
-            add(label, "OK", f"Permissão {format(mode, '04o')}; sem acesso para grupo/outros.")
+            add(label, AUDIT_RESULT_OK, f"Permissão {format(mode, '04o')}; sem acesso para grupo/outros.")
 
     encryption_key = os.getenv("APP_ENCRYPTION_KEY", "").strip()
     try:
         if not encryption_key:
             raise ValueError
         Fernet(encryption_key.encode("utf-8"))
-        add("Chave de criptografia", "OK", "Chave Fernet configurada e com formato válido; valor ocultado.")
+        add("Chave de criptografia", AUDIT_RESULT_OK, "Chave Fernet configurada e com formato válido; valor ocultado.")
     except Exception:
-        add("Chave de criptografia", "Erro", "Chave Fernet ausente ou inválida; nenhum conteúdo da chave foi exibido.")
+        add("Chave de criptografia", AUDIT_RESULT_ERROR, "Chave Fernet ausente ou inválida; nenhum conteúdo da chave foi exibido.")
 
     env_path = BASE_DIR / ".env"
     if env_path.exists():
@@ -3693,7 +3703,7 @@ def run_security_self_audit(full_integrity=False):
         disk = shutil.disk_usage(BASE_DIR)
         free_ratio = disk.free / max(1, disk.total)
         free_gib = disk.free / (1024 ** 3)
-        disk_status = "Atenção" if free_ratio < 0.05 or free_gib < 1 else "OK"
+        disk_status = AUDIT_RESULT_WARN if free_ratio < 0.05 or free_gib < 1 else "OK"
         add("Espaço no volume do aplicativo", disk_status, f"Espaço livre local: {free_gib:.1f} GiB ({free_ratio:.1%}); não representa necessariamente o volume de dados do PostgreSQL.")
     except OSError:
         add("Espaço no volume do aplicativo", "Informativo", "Não foi possível consultar o espaço livre do volume local.")
@@ -3706,26 +3716,26 @@ def run_security_self_audit(full_integrity=False):
             tables = {row[0] for row in conn.execute("SELECT table_name FROM information_schema.tables WHERE table_schema=%s AND table_type='BASE TABLE'", (schema,))}
             required_tables = {"users", "auth_sessions", "audit_logs", "clients", "machines", "accesses", "machine_activities", "system_control", "login_rate_limits"}
             missing_tables = sorted(required_tables - tables)
-            add("Estrutura PostgreSQL", "Erro" if missing_tables else "OK", "Tabelas essenciais ausentes: " + ", ".join(missing_tables) if missing_tables else "Tabelas essenciais presentes no schema configurado.")
+            add("Estrutura PostgreSQL", AUDIT_RESULT_ERROR if missing_tables else "OK", "Tabelas essenciais ausentes: " + ", ".join(missing_tables) if missing_tables else "Tabelas essenciais presentes no schema configurado.")
             required_columns = {"users": {"id", "username", "role", "password_hash", "active"}, "machines": {"id", "client_id", "client_machine_number"}, "accesses": {"id", "machine_id", "password_encrypted"}, "audit_logs": {"id", "username", "action", "created_at"}, "system_control": {"id", "maintenance_enabled"}}
             missing_columns = []
             for table, columns in required_columns.items():
                 if table in tables:
                     present = {row[0] for row in conn.execute("SELECT column_name FROM information_schema.columns WHERE table_schema=%s AND table_name=%s", (schema, table))}
                     missing_columns.extend(f"{table}.{column}" for column in sorted(columns - present))
-            add("Colunas essenciais PostgreSQL", "Erro" if missing_columns else "OK", "Colunas ausentes: " + ", ".join(missing_columns) if missing_columns else "Colunas críticas presentes.")
+            add("Colunas essenciais PostgreSQL", AUDIT_RESULT_ERROR if missing_columns else "OK", "Colunas ausentes: " + ", ".join(missing_columns) if missing_columns else "Colunas críticas presentes.")
             indexes = {row[0] for row in conn.execute("SELECT indexname FROM pg_indexes WHERE schemaname=%s", (schema,))}
             required_indexes = {"idx_machines_client_number", "idx_machines_client", "idx_accesses_machine", "idx_machine_activities_machine_date", "idx_audit_created", "idx_audit_user", "idx_auth_sessions_user"}
             missing_indexes = sorted(required_indexes - indexes)
-            add("Índices PostgreSQL", "Atenção" if missing_indexes else "OK", "Índices recomendados ausentes: " + ", ".join(missing_indexes) if missing_indexes else "Índices essenciais presentes.")
+            add("Índices PostgreSQL", AUDIT_RESULT_WARN if missing_indexes else "OK", "Índices recomendados ausentes: " + ", ".join(missing_indexes) if missing_indexes else "Índices essenciais presentes.")
             unvalidated = conn.execute("SELECT COUNT(*) FROM pg_constraint c JOIN pg_class t ON t.oid=c.conrelid JOIN pg_namespace n ON n.oid=t.relnamespace WHERE n.nspname=%s AND c.contype='f' AND NOT c.convalidated", (schema,)).fetchone()[0]
-            add("Restrições de chave estrangeira PostgreSQL", "Erro" if unvalidated else "OK", f"Restrições FK não validadas: {int(unvalidated)}.")
+            add("Restrições de chave estrangeira PostgreSQL", AUDIT_RESULT_ERROR if unvalidated else "OK", f"Restrições FK não validadas: {int(unvalidated)}.")
             admins = conn.execute("SELECT COUNT(*) FROM users WHERE role='admin' AND active=1").fetchone()[0] if "users" in tables else 0
-            add("Administradores ativos", "OK" if admins else "Erro", f"Quantidade de contas admin ativas: {admins}.")
+            add("Administradores ativos", AUDIT_RESULT_OK if admins else AUDIT_RESULT_ERROR, f"Quantidade de contas admin ativas: {admins}.")
             user_columns = {row[0] for row in conn.execute("SELECT column_name FROM information_schema.columns WHERE table_schema=%s AND table_name=%s", (schema, "users"))} if "users" in tables else set()
             if "mfa_enabled" in user_columns:
                 mfa_admins = conn.execute("SELECT COUNT(*) FROM users WHERE role='admin' AND active=1 AND mfa_enabled=1").fetchone()[0]
-                add("MFA de administradores", "Atenção" if admins and mfa_admins < admins else "OK", f"Administradores ativos com MFA habilitado: {int(mfa_admins)} de {int(admins)}.")
+                add("MFA de administradores", AUDIT_RESULT_WARN if admins and mfa_admins < admins else "OK", f"Administradores ativos com MFA habilitado: {int(mfa_admins)} de {int(admins)}.")
             else:
                 add("MFA de administradores", "Informativo", "A coluna de estado MFA não existe no schema; nenhuma alteração foi feita.")
             login_columns = {row[0] for row in conn.execute("SELECT column_name FROM information_schema.columns WHERE table_schema=%s AND table_name=%s", (schema, "login_rate_limits"))} if "login_rate_limits" in tables else set()
@@ -3739,49 +3749,49 @@ def run_security_self_audit(full_integrity=False):
                 if db_stats:
                     deadlocks = int(db_stats[0] or 0)
                     hits, reads = int(db_stats[1] or 0), int(db_stats[2] or 0)
-                    add("Deadlocks PostgreSQL", "Atenção" if deadlocks else "OK", f"Deadlocks acumulados desde o último reset das estatísticas: {deadlocks}.")
+                    add("Deadlocks PostgreSQL", AUDIT_RESULT_WARN if deadlocks else "OK", f"Deadlocks acumulados desde o último reset das estatísticas: {deadlocks}.")
                     total_blocks = hits + reads
                     if total_blocks < 1000:
                         add("Cache de leitura PostgreSQL", "Informativo", "Amostra ainda pequena para avaliar a taxa de cache (menos de 1.000 blocos).")
                     else:
                         cache_ratio = hits / total_blocks
-                        add("Cache de leitura PostgreSQL", "Atenção" if cache_ratio < 0.90 else "OK", f"Taxa de acerto estimada do cache: {cache_ratio:.1%}; métrica global desde o último reset.")
+                        add("Cache de leitura PostgreSQL", AUDIT_RESULT_WARN if cache_ratio < 0.90 else "OK", f"Taxa de acerto estimada do cache: {cache_ratio:.1%}; métrica global desde o último reset.")
             except Exception:
                 add("Métricas PostgreSQL", "Informativo", "Estatísticas de desempenho não estão disponíveis para o usuário do banco.")
             try:
                 idle_transactions = int(conn.execute("SELECT COUNT(*) FROM pg_stat_activity WHERE datname=current_database() AND state='idle in transaction' AND clock_timestamp()-state_change > interval '5 minutes'").fetchone()[0] or 0)
-                add("Transações ociosas PostgreSQL", "Atenção" if idle_transactions else "OK", f"Conexões em transação ociosa por mais de 5 minutos: {idle_transactions}; nenhum SQL ou usuário foi exibido.")
+                add("Transações ociosas PostgreSQL", AUDIT_RESULT_WARN if idle_transactions else "OK", f"Conexões em transação ociosa por mais de 5 minutos: {idle_transactions}; nenhum SQL ou usuário foi exibido.")
             except Exception:
                 add("Transações PostgreSQL", "Informativo", "Não foi possível consultar a atividade; a permissão de observabilidade pode estar restrita.")
     except Exception as exc:
-        add("Banco PostgreSQL", "Erro", f"Não foi possível concluir as verificações somente leitura ({type(exc).__name__}).")
+        add("Banco PostgreSQL", AUDIT_RESULT_ERROR, f"Não foi possível concluir as verificações somente leitura ({type(exc).__name__}).")
     check_private_file(TLS_KEY_PATH, "Chave privada TLS")
     check_private_file(TLS_CERT_PATH, "Certificado TLS")
     check_not_group_writable(TLS_KEY_PATH.parent, "Diretório de certificados")
     try:
         cert = current_tls_certificate()
         if cert is None:
-            add("Certificado HTTPS", "Atenção", "Certificado/chave não configurados; confirme que o serviço permanece restrito a localhost ou atrás de TLS confiável.")
+            add("Certificado HTTPS", AUDIT_RESULT_WARN, "Certificado/chave não configurados; confirme que o serviço permanece restrito a localhost ou atrás de TLS confiável.")
         else:
             _, valid_until = certificate_dates(cert)
             remaining = (valid_until - datetime.now(UTC)).days
             if remaining < 0:
-                add("Certificado HTTPS", "Erro", "Par certificado/chave corresponde, mas o certificado está expirado.")
+                add("Certificado HTTPS", AUDIT_RESULT_ERROR, "Par certificado/chave corresponde, mas o certificado está expirado.")
             elif remaining <= 30:
-                add("Certificado HTTPS", "Atenção", f"Par certificado/chave válido; expira em {remaining} dia(s).")
+                add("Certificado HTTPS", AUDIT_RESULT_WARN, f"Par certificado/chave válido; expira em {remaining} dia(s).")
             else:
-                add("Certificado HTTPS", "OK", f"Par certificado/chave corresponde e está válido por mais {remaining} dia(s).")
+                add("Certificado HTTPS", AUDIT_RESULT_OK, f"Par certificado/chave corresponde e está válido por mais {remaining} dia(s).")
     except Exception as exc:
-        add("Certificado HTTPS", "Erro", f"Certificado/chave ausentes parcialmente, inválidos ou incompatíveis ({type(exc).__name__}).")
-    add("Transporte HTTPS", "Atenção", "A autoauditoria local não consegue confirmar TLS efetivo, proxy confiável, firewall ou exposição da porta; valide a implantação.")
+        add("Certificado HTTPS", AUDIT_RESULT_ERROR, f"Certificado/chave ausentes parcialmente, inválidos ou incompatíveis ({type(exc).__name__}).")
+    add("Transporte HTTPS", AUDIT_RESULT_WARN, "A autoauditoria local não consegue confirmar TLS efetivo, proxy confiável, firewall ou exposição da porta; valide a implantação.")
     try:
         origin_detected = bool(st.context.ip_address)
     except Exception:
         origin_detected = False
     if origin_detected:
-        add("Rate limiting", "OK", "IP de origem disponível pelo contexto Streamlit; o endereço bruto não é persistido.")
+        add("Rate limiting", AUDIT_RESULT_OK, "IP de origem disponível pelo contexto Streamlit; o endereço bruto não é persistido.")
     else:
-        add("Rate limiting", "Atenção", "IP de origem não disponível; permanece o limite pela conta digitada, mas o limite por origem não será aplicado.")
+        add("Rate limiting", AUDIT_RESULT_WARN, "IP de origem não disponível; permanece o limite pela conta digitada, mas o limite por origem não será aplicado.")
     return results
 
 
@@ -4762,7 +4772,7 @@ def _render_main_page_content():
                 if not invoices:
                     st.info("Nenhuma fatura ou NFS-e cadastrada.")
                 for inv in invoices:
-                    label = f"#{inv['id']} · {inv['company'] or inv['name']} · {inv['invoice_type']} · R$ {money_from_cents(inv['amount_cents']):.2f} · vence {display_date(inv['due_date'])} · {inv['status']}"
+                    label = f"#{inv['id']} · {inv['company'] or inv['name']} · {inv['invoice_type']} · {currency_symbol()} {money_from_cents(inv['amount_cents']):.2f} · vence {display_date(inv['due_date'])} · {inv['status']}"
                     with st.expander(label):
                         st.write(inv["description"] or "Sem descrição")
                         st.caption(f"Cliente: {inv['company'] or inv['name']} · Forma de pagamento: {inv['payment_method'] or '—'}")
@@ -4772,7 +4782,7 @@ def _render_main_page_content():
                             st.info("Preparação manual: confira prestador, município, regime tributário, serviço, alíquota e demais campos no portal fiscal. O aplicativo não transmite nem emite NFS-e.")
                         with db() as conn:
                             reconciled = conn.execute("SELECT COALESCE(SUM(amount_cents),0) FROM financial_reconciliations WHERE invoice_id=%s", (inv["id"],)).fetchone()[0]
-                        st.caption(f"Valor conciliado com o extrato: R$ {money_from_cents(reconciled):.2f} · saldo da fatura: R$ {money_from_cents(max(0, inv['amount_cents']-reconciled)):.2f}")
+                        st.caption(f"Valor conciliado com o extrato: {currency_symbol()} {money_from_cents(reconciled):.2f} · saldo da fatura: R$ {money_from_cents(max(0, inv['amount_cents']-reconciled)):.2f}")
                         st.caption("A cobrança Nubank/Inter é acompanhada manualmente. O aplicativo não transmite nem confirma cobranças.")
                         with st.expander("Detalhes de acompanhamento da cobrança"):
                             st.caption(f"Canal: {inv['bank_provider'] or 'Manual'}")
@@ -4790,7 +4800,7 @@ def _render_main_page_content():
                     st.info("Não há faturas ou NFS-e cadastradas para editar ou remover.")
                 else:
                     active_edit = st.session_state.get("active_record_edit")
-                    invoice_choices = {f"#{inv['id']} · {inv['company'] or inv['name']} · {inv['invoice_type']} · R$ {money_from_cents(inv['amount_cents']):.2f} · {inv['status']}": inv["id"] for inv in invoices}
+                    invoice_choices = {f"#{inv['id']} · {inv['company'] or inv['name']} · {inv['invoice_type']} · {currency_symbol()} {money_from_cents(inv['amount_cents']):.2f} · {inv['status']}": inv["id"] for inv in invoices}
                     selected_invoice_label = st.selectbox("Selecione um registro", list(invoice_choices), key="fin_invoice_manage_select")
                     selected_invoice_id = invoice_choices[selected_invoice_label]
                     inv = next(row for row in invoices if row["id"] == selected_invoice_id)
@@ -5022,9 +5032,9 @@ def _render_main_page_content():
                 entries = conn.execute("SELECT e.id,e.client_id,e.entry_type,e.category,e.description,e.amount_cents,e.payment_method,e.entry_date,e.source,e.bank_provider,e.external_fitid,EXISTS(SELECT 1 FROM financial_reconciliations r WHERE r.target_entry_id=e.id) AS reconciled_as_target FROM financial_entries e" + entry_where + " ORDER BY e.entry_date DESC,e.id DESC LIMIT 500", entry_scope_params).fetchall()
                 totals = conn.execute("SELECT COALESCE(SUM(CASE WHEN e.entry_type='Entrada' THEN e.amount_cents ELSE 0 END),0) AS incoming,COALESCE(SUM(CASE WHEN e.entry_type='Saída' THEN e.amount_cents ELSE 0 END),0) AS outgoing FROM financial_entries e WHERE NOT EXISTS(SELECT 1 FROM financial_reconciliations r WHERE r.target_entry_id=e.id)" + (f" AND {entry_scope}" if entry_scope else ""), entry_scope_params).fetchone()
             m1, m2, m3 = st.columns(3)
-            m1.metric("Entradas", f"R$ {money_from_cents(totals['incoming']):,.2f}")
-            m2.metric("Saídas", f"R$ {money_from_cents(totals['outgoing']):,.2f}")
-            m3.metric("Saldo", f"R$ {money_from_cents(totals['incoming']-totals['outgoing']):,.2f}")
+            m1.metric("Entradas", f"{currency_symbol()} {money_from_cents(totals['incoming']):,.2f}")
+            m2.metric("Saídas", f"{currency_symbol()} {money_from_cents(totals['outgoing']):,.2f}")
+            m3.metric("Saldo", f"{currency_symbol()} {money_from_cents(totals['incoming']-totals['outgoing']):,.2f}")
             st.dataframe([{"Data": display_date(r["entry_date"]), "Tipo": r["entry_type"], "Categoria": r["category"], "Descrição": r["description"], "Valor (R$)": money_from_cents(r["amount_cents"]), "Pagamento": r["payment_method"] or "—", "Origem": r["source"], "Banco": r["bank_provider"] or "—", "Conciliação": "Vinculado" if r["reconciled_as_target"] else "—"} for r in entries], width="stretch", hide_index=True)
             if finance_can_edit:
                 active_edit = st.session_state.get("active_record_edit")
@@ -5035,7 +5045,7 @@ def _render_main_page_content():
                         st.caption(f"Lançamento manual #{entry['id']} está conciliado e não pode ser editado até desfazer a conciliação.")
                         continue
                     entry_edit_target = ("financial_entry", entry["id"])
-                    with st.expander(f"Editar lançamento manual #{entry['id']} · {entry['entry_type']} · R$ {money_from_cents(entry['amount_cents']):.2f}", expanded=active_edit == entry_edit_target):
+                    with st.expander(f"Editar lançamento manual #{entry['id']} · {entry['entry_type']} · {currency_symbol()} {money_from_cents(entry['amount_cents']):.2f}", expanded=active_edit == entry_edit_target):
                         if active_edit != entry_edit_target:
                             if st.button("Editar lançamento", key=f"open_edit_entry_{entry['id']}", disabled=active_edit is not None):
                                 if acquire_ui_record_lock("financial_entry", entry["id"]):
@@ -5158,7 +5168,7 @@ def _render_main_page_content():
             if not unmatched_bank:
                 st.info("Não há transações OFX pendentes de conciliação.")
             for bank_row in unmatched_bank:
-                with st.expander(f"OFX #{bank_row['id']} · {display_date(bank_row['entry_date'])} · {bank_row['entry_type']} · R$ {money_from_cents(bank_row['amount_cents']):.2f} · {bank_row['description'][:80]}"):
+                with st.expander(f"OFX #{bank_row['id']} · {display_date(bank_row['entry_date'])} · {bank_row['entry_type']} · {currency_symbol()} {money_from_cents(bank_row['amount_cents']):.2f} · {bank_row['description'][:80]}"):
                     if finance_can_edit:
                         options = {"Não conciliar": None}
                         with db() as conn:
@@ -5224,7 +5234,7 @@ def _render_main_page_content():
                 st.info("Nenhuma conciliação registrada.")
             for reconciliation in reconciled_rows:
                 target_label = f"fatura #{reconciliation['invoice_id']}" if reconciliation["invoice_id"] else f"lançamento #{reconciliation['target_entry_id']}"
-                st.write(f"OFX #{reconciliation['bank_id']} → {target_label} · R$ {money_from_cents(reconciliation['amount_cents']):.2f} · {display_date(reconciliation['reconciled_at'][:10])}")
+                st.write(f"OFX #{reconciliation['bank_id']} → {target_label} · {currency_symbol()} {money_from_cents(reconciliation['amount_cents']):.2f} · {display_date(reconciliation['reconciled_at'][:10])}")
                 if finance_can_edit and st.button("Desfazer conciliação", key=f"undo_reconciliation_{reconciliation['id']}"):
                     if not can_edit_finance():
                         st.error("A permissão de edição foi revogada. Recarregue a página.")
@@ -5650,7 +5660,8 @@ def _render_main_page_content():
                     except Exception:
                         st.error("Não foi possível salvar; verifique se o nome já está em uso.")
                 quick_col, quick_status_col, quick_btn_col = st.columns([1.2, 1, 1])
-                quick_status = quick_status_col.selectbox("Sugerir quando o status for", ["Novo", "Em triagem", "Em andamento", "Resolvido", "Fechado", "Cancelado"], key=f"reply_quick_status_{template['id']}")
+                quick_status = quick_status_col.selectbox("Sugerir quando o status for", ["Novo", "Em triagem", "Em andamento", "Resolvido", "Fechado", "Cancelado"], key=f"reply_quick_status_{template['id']}",
+                                                                         format_func=ticket_status_label)
                 if quick_btn_col.button("Usar como sugestão", key=f"reply_quick_btn_{template['id']}"):
                     with db() as conn:
                         conn.execute("INSERT INTO ticket_reply_suggestion_rules(template_id,status,service_mode,cause,updated_by) VALUES(%s,%s,'','',%s) ON CONFLICT(template_id,status,service_mode,cause) DO UPDATE SET enabled=TRUE,updated_at=CURRENT_TIMESTAMP,updated_by=EXCLUDED.updated_by", (int(template["id"]), quick_status, current_user()["username"]))
@@ -5678,7 +5689,8 @@ def _render_main_page_content():
           template_rule_options = {row["name"]: int(row["id"]) for row in enabled_reply_templates}
           with st.form("ticket_reply_suggestion_rule_create"):
               rule_template_label = st.selectbox("Resposta pronta", list(template_rule_options))
-              rule_status = st.selectbox("Sugerir quando o status for", ["Qualquer status", "Novo", "Em triagem", "Em andamento", "Resolvido", "Fechado", "Cancelado"])
+              rule_status = st.selectbox("Sugerir quando o status for", ["Qualquer status", *TICKET_STATUS_SELECTABLE],
+                                           format_func=lambda v: v if v == "Qualquer status" else ticket_status_label(v))
               rule_mode = st.selectbox("Forma de atendimento", ["Qualquer forma", *SERVICE_MODES])
               rule_cause = st.selectbox("Causa", ["Qualquer causa", *WORK_CAUSES])
               save_suggestion_rule = st.form_submit_button("Salvar padrão de sugestão")
@@ -6462,15 +6474,15 @@ def _render_main_page_content():
                 amount = int(row["total"])
                 status_value = str(row["status"] or "")
                 item["Total"] += amount
-                if status_value in {"Novo", "Em triagem", "Em andamento", "Aguardando cliente"}:
+                if status_value in set(TICKET_STATUS_ACTIVE):
                     item["Abertos"] += amount
                 if status_value == "Aguardando cliente":
                     item["Aguardando cliente"] += amount
-                if status_value == "Resolvido":
+                if status_value == TICKET_STATUS_RESOLVED:
                     item["Resolvidos"] += amount
-                if status_value == "Fechado":
+                if status_value == TICKET_STATUS_CLOSED:
                     item["Fechados"] += amount
-                if status_value == "Cancelado":
+                if status_value == TICKET_STATUS_CANCELED:
                     item["Cancelados"] += amount
             if stats_user_id is None:
                 selected_stats = {key: sum(value[key] for value in stats_by_user.values()) for key in ("Total", "Abertos", "Aguardando cliente", "Resolvidos", "Fechados", "Cancelados")}
@@ -6506,7 +6518,7 @@ def _render_main_page_content():
                 st.plotly_chart(fig_month, width="stretch", config={"displayModeBar": False})
             with stat_cols[1]:
                 st.markdown("**Distribuição por status**")
-                status_names = ["Novo", "Em triagem", "Em andamento", "Aguardando cliente", "Resolvido", "Fechado", "Cancelado"]
+                status_names = list(TICKET_STATUS_CODES)
                 if stats_user_id is None:
                     status_totals = {name: sum(int(row["total"]) for row in grouped_stats if row["status"] == name) for name in status_names}
                 else:
@@ -6518,8 +6530,8 @@ def _render_main_page_content():
                 else:
                     import plotly.graph_objects as go
                     status_colors = {
-                        "Novo": "#1F5EFF", "Em triagem": "#4389F5", "Em andamento": "#1648D8",
-                        "Aguardando cliente": "#7BB9F4", "Resolvido": "#21A36A", "Fechado": "#147A50", "Cancelado": "#D94A4A",
+                        TICKET_STATUS_NEW: "#1F5EFF", TICKET_STATUS_TRIAGE: "#4389F5", TICKET_STATUS_IN_PROGRESS: "#1648D8",
+                        TICKET_STATUS_WAITING_CLIENT: "#7BB9F4", TICKET_STATUS_RESOLVED: "#21A36A", TICKET_STATUS_CLOSED: "#147A50", TICKET_STATUS_CANCELED: "#D94A4A",
                     }
                     fig_status = go.Figure(go.Pie(
                         labels=status_frame.index.tolist(),
@@ -6789,7 +6801,7 @@ def _render_main_page_content():
                 visible_due_ids = visible_overdue_ticket_ids(ticket_rows, sla_now)
                 overdue_assigned_count = 0
                 for sla_row in ticket_rows:
-                    if sla_row["is_archived"] or sla_row["status"] in ("Resolvido", "Fechado", "Cancelado"):
+                    if sla_row["is_archived"] or sla_row["status"] in TICKET_STATUS_TERMINAL:
                         continue
                     ticket_sla_deadline(sla_row["created_at"], sla_row["client_sla"])
                     should_be_overdue = sla_row["id"] in visible_due_ids
@@ -7134,12 +7146,12 @@ def _render_main_page_content():
                                 st.info("Formulário limpo. Nada foi registrado.")
                             machine_option_available = bool(ticket["machine_id"]) and not ticket["activity_id"]
                             kind_key = f"ticket_activity_kind_{tid}_{activity_gen}"
-                            kind_options = ["Atividade do chamado", "Atividade de máquina executada"] if machine_option_available else ["Atividade do chamado"]
+                            kind_options = [ACTIVITY_MODE_TICKET, ACTIVITY_MODE_MACHINE] if machine_option_available else [ACTIVITY_MODE_TICKET]
                             if st.session_state.get(kind_key) not in kind_options:
                                 st.session_state[kind_key] = kind_options[0]
                             top_cols = st.columns([1.3, 1, 1.1])
                             activity_mode = top_cols[0].selectbox("Tipo", kind_options, key=kind_key,
-                                                                  help="A atividade de máquina entra no histórico da máquina associada ao chamado.")
+                                                                  help="A atividade de máquina entra no histórico da máquina associada ao chamado.", format_func=activity_mode_label)
                             activity_day = top_cols[1].date_input("Data da atividade", value=date.today(), key=f"ticket_unified_date_{tid}_{activity_gen}")
                             time_mode_key = f"ticket_time_mode_{tid}_{activity_gen}"
                             if time_mode_code(st.session_state.get(time_mode_key)) != st.session_state.get(time_mode_key):
@@ -7163,7 +7175,7 @@ def _render_main_page_content():
                                 st.session_state[result_widget_key] = FILTER_ALL
                             activity_result = category_cols[2].selectbox("Resultado do atendimento", result_options, key=result_widget_key, format_func=label_func({}, empty_label="Não informado"), help="Descreve somente o desfecho operacional desta atividade; o status do chamado muda no painel Resumo do chamado.")
                             confirm_executed = True
-                            if activity_mode == "Atividade de máquina executada":
+                            if activity_mode == ACTIVITY_MODE_MACHINE:
                                 st.warning("A atividade será registrada no histórico da máquina associada ao chamado.")
                                 confirm_executed = st.checkbox("Confirmo que a atividade foi realmente executada", key=f"ticket_unified_confirm_{tid}_{activity_gen}")
                             notify_client = st.checkbox("Notificar o cliente sobre esta atividade", key=f"ticket_activity_notify_client_{tid}_{activity_gen}",
@@ -7236,7 +7248,7 @@ def _render_main_page_content():
                                 if len(activity_description.strip()) > MAX_ACTIVITY_DESCRIPTION:
                                     st.error(f"A descrição deve ter até {MAX_ACTIVITY_DESCRIPTION} caracteres.")
                                     st.stop()
-                                if activity_mode == "Atividade de máquina executada" and not confirm_executed:
+                                if activity_mode == ACTIVITY_MODE_MACHINE and not confirm_executed:
                                     st.error("Confirme que a atividade de máquina foi realmente executada.")
                                     st.stop()
                                 if notify_client and (not client_channels_selected or ("E-mail" in client_channels_selected and not client_email_options[client_email_label]) or ("Telegram" in client_channels_selected and not ticket["ticket_telegram_chat_id"])):
@@ -7251,7 +7263,7 @@ def _render_main_page_content():
                                     if ticket_is_read_only(fresh["status"]):
                                         st.error("Chamados resolvidos/fechados são somente leitura; use a reabertura administrativa.")
                                         st.stop()
-                                    if activity_mode == "Atividade de máquina executada":
+                                    if activity_mode == ACTIVITY_MODE_MACHINE:
                                         if not fresh["machine_id"] or fresh["activity_id"]:
                                             st.error("O chamado não tem máquina associada ou já possui atividade de máquina registrada.")
                                             st.stop()
@@ -7427,8 +7439,8 @@ def _render_main_page_content():
                     st.markdown("**Resumo do chamado**")
                     if st.session_state.get(f"ticket_situation_notice_{tid}"):
                         st.success(st.session_state.pop(f"ticket_situation_notice_{tid}"))
-                    status_options = ["Novo", "Em triagem", "Em andamento", "Resolvido", "Fechado", "Cancelado"]
-                    terminal_statuses = {"Resolvido", "Fechado", "Cancelado"}
+                    status_options = list(TICKET_STATUS_SELECTABLE)
+                    terminal_statuses = set(TICKET_STATUS_TERMINAL)
                     if ticket["status"] and ticket["status"] not in status_options:
                         status_options.insert(3, ticket["status"])  # status legado: mantém visível até trocar
                     current_status = ticket["status"] if ticket["status"] in status_options else "Novo"
@@ -7448,7 +7460,7 @@ def _render_main_page_content():
                         status_seeded = status_widget_key in st.session_state
                         with st.form(f"ticket_situation_form_{tid}"):
                             changed_status = st.selectbox("Status", visible_status_options, index=None if status_seeded else visible_status_options.index(current_status), key=status_widget_key,
-                                                          placeholder="Selecione o status",
+                                                          placeholder="Selecione o status", format_func=ticket_status_label,
                                                           disabled=current_status in terminal_statuses and not is_admin())
                             if changed_status is None:
                                 changed_status = st.session_state.get(status_widget_key) or current_status
@@ -7569,7 +7581,8 @@ def _render_main_page_content():
                             if ticket["is_archived"]:
                                 st.caption("Ao reabrir, este chamado arquivado também será restaurado para a fila ativa.")
                             with st.form(f"ticket_reopen_form_{ticket['id']}"):
-                                reopen_status = st.selectbox("Novo status", ["Em andamento", "Novo", "Em triagem"], key=f"ticket_reopen_status_{ticket['id']}")
+                                reopen_status = st.selectbox("Novo status", [TICKET_STATUS_IN_PROGRESS, TICKET_STATUS_NEW, TICKET_STATUS_TRIAGE], key=f"ticket_reopen_status_{ticket['id']}",
+                                                         format_func=ticket_status_label)
                                 reopen_reason = st.text_area("Justificativa da reabertura (obrigatória)", max_chars=500, key=f"ticket_reopen_reason_{ticket['id']}")
                                 submit_reopen = st.form_submit_button("Reabrir chamado", type="primary")
                             if submit_reopen:
@@ -7631,7 +7644,7 @@ def _render_main_page_content():
                             help="Selecione um cliente primeiro; somente as máquinas dele são exibidas.",
                         )
                         selected_admin_machine = ticket_machine_options[admin_machine_label]
-                        ticket_status_options = ["Novo", "Em triagem", "Em andamento", "Resolvido", "Fechado", "Cancelado"]
+                        ticket_status_options = list(TICKET_STATUS_SELECTABLE)
                         if ticket["status"] and ticket["status"] not in ticket_status_options:
                             ticket_status_options.insert(3, ticket["status"])  # status legado (ex.: Aguardando cliente)
                         ticket_priority_options = ["Baixa", "Normal", "Alta", "Urgente"]
@@ -7652,7 +7665,8 @@ def _render_main_page_content():
                             admin_requester_name = st.text_input("Solicitante", value=ticket["requester_name"] or "", max_chars=200, key=f"ticket_admin_requester_{ticket['id']}")
                             admin_requester_email = st.text_input("E-mail do solicitante", value=ticket["requester_email"] or "", max_chars=320, key=f"ticket_admin_requester_email_{ticket['id']}")
                             admin_priority = st.selectbox("Prioridade", ticket_priority_options, index=ticket_priority_options.index(current_priority_value), key=f"ticket_admin_priority_{ticket['id']}")
-                            admin_status = st.selectbox("Estado", ticket_status_options, index=ticket_status_options.index(current_status_value), key=f"ticket_admin_status_{ticket['id']}")
+                            admin_status = st.selectbox("Estado", ticket_status_options, index=ticket_status_options.index(current_status_value), key=f"ticket_admin_status_{ticket['id']}",
+                                                        format_func=ticket_status_label)
                             admin_assignee_label = st.selectbox("Responsável", list(assign_options), index=list(assign_options).index(current_assignment_label), key=f"ticket_admin_assignee_{ticket['id']}")
                             admin_categorization = st.selectbox("Categorização", category_options, index=category_options.index(ticket_categorization_value), key=f"ticket_admin_categorization_{ticket['id']}")
                             admin_categorization_note = st.text_input("Observação da categorização", value=ticket["categorization_note"] or "", max_chars=1000, key=f"ticket_admin_categorization_note_{ticket['id']}")
@@ -7672,7 +7686,7 @@ def _render_main_page_content():
                                 st.error("O título é obrigatório.")
                             elif clean_requester_email and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", clean_requester_email):
                                 st.error("Informe um e-mail válido para o solicitante.")
-                            elif admin_status in {"Resolvido", "Fechado", "Cancelado"} and ticket["status"] in {"Resolvido", "Fechado", "Cancelado"} and admin_status != ticket["status"] and not correction_reason.strip():
+                            elif admin_status in set(TICKET_STATUS_TERMINAL) and ticket["status"] in set(TICKET_STATUS_TERMINAL) and admin_status != ticket["status"] and not correction_reason.strip():
                                 st.error("Informe a justificativa para corrigir ou reabrir um chamado em estado terminal.")
                             else:
                                 stamp = now()
@@ -7693,7 +7707,7 @@ def _render_main_page_content():
                                         raise ValueError("O responsável precisa ser uma conta ativa que não seja administrador nem visualizador de painéis.")
                                     if selected_admin_machine is not None and not conn.execute("SELECT 1 FROM machines WHERE id=%s AND client_id=%s", (selected_admin_machine, selected_admin_client)).fetchone():
                                         raise ValueError("A máquina não pertence ao cliente selecionado.")
-                                    terminal_statuses = {"Resolvido", "Fechado", "Cancelado"}
+                                    terminal_statuses = set(TICKET_STATUS_TERMINAL)
                                     correcting_terminal = fresh["status"] in terminal_statuses and admin_status != fresh["status"]
                                     if correcting_terminal and not correction_reason.strip():
                                         raise ValueError("Informe a justificativa para corrigir ou reabrir um chamado em estado terminal.")
@@ -7747,7 +7761,7 @@ def _render_main_page_content():
                                         st.error(str(exc))
                 if ticket_is_editing and (can_manage_tickets() or can_log_ticket_activity()):
                     # A triagem segue disponível somente enquanto necessária (e para administradores depois de concluída).
-                    if ticket["status"] not in ("Fechado", "Cancelado") and not ticket["activity_id"] and not ticket["is_archived"] and operator_can_triage(ticket["client_id"], ticket["machine_id"], is_admin()):
+                    if ticket["status"] not in (TICKET_STATUS_CLOSED, TICKET_STATUS_CANCELED) and not ticket["activity_id"] and not ticket["is_archived"] and operator_can_triage(ticket["client_id"], ticket["machine_id"], is_admin()):
                         with st.expander("Triagem: associar cliente e máquina"):
                             category_options = {"Sem cliente / sem categorização": None, **client_selector_options(clients)}
                             category_label = next((label for label, value in category_options.items() if value == ticket["client_id"]), "Sem cliente / sem categorização")
@@ -8278,17 +8292,17 @@ def _render_main_page_content():
             if st.button("Auditar segurança do sistema", type="primary", key="run_security_self_audit"):
                 security_results = run_security_self_audit(full_integrity=full_integrity_check)
                 st.session_state["security_self_audit_results"] = security_results
-                error_count = sum(item["Resultado"] == "Erro" for item in security_results)
-                warning_count = sum(item["Resultado"] == "Atenção" for item in security_results)
-                problems = [item for item in security_results if item["Resultado"] in ("Erro", "Atenção")]
+                error_count = sum(item["Resultado"] == AUDIT_RESULT_ERROR for item in security_results)
+                warning_count = sum(item["Resultado"] == AUDIT_RESULT_WARN for item in security_results)
+                problems = [item for item in security_results if item["Resultado"] in (AUDIT_RESULT_ERROR, AUDIT_RESULT_WARN)]
                 if problems:
                     digest = hashlib.sha256(json.dumps(problems, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:20]
                     create_admin_alert(f"manual-audit:{now()}:{digest}", "Problemas detectados na auditoria do sistema", f"Auditoria manual: {error_count} erro(s), {warning_count} atenção(ões). Abra Auditoria para consultar os resultados.")
                 audit_event("SECURITY_SELF_AUDIT", "system_security", details={"checks": len(security_results), "errors": error_count, "warnings": warning_count, "full_integrity_check": full_integrity_check})
             if st.session_state.get("security_self_audit_results"):
                 current_results = st.session_state["security_self_audit_results"]
-                error_count = sum(item["Resultado"] == "Erro" for item in current_results)
-                warning_count = sum(item["Resultado"] == "Atenção" for item in current_results)
+                error_count = sum(item["Resultado"] == AUDIT_RESULT_ERROR for item in current_results)
+                warning_count = sum(item["Resultado"] == AUDIT_RESULT_WARN for item in current_results)
                 st.write(f"Verificações: {len(current_results)} · Erros: {error_count} · Atenções: {warning_count}")
                 st.dataframe(current_results, width="stretch", hide_index=True)
                 st.caption("A autoauditoria não comprova a configuração do proxy/firewall, TLS efetivo ou permissões equivalentes no Windows. Corrija problemas e valide a implantação fora do aplicativo.")
@@ -8905,7 +8919,7 @@ def _render_main_page_content():
         report_limit_exceeded = False
         if report_machine_total > MAX_REPORT_MACHINE_ROWS:
             st.warning(f"Há {report_machine_total} máquinas cadastradas; exportações contendo máquinas são limitadas a {MAX_REPORT_MACHINE_ROWS} registros por PDF. Use um cliente específico ou filtros para reduzir o escopo.")
-        currency = lambda value: "R$ " + f"{float(value or 0):,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+        currency = lambda value: _format_brl_locale(value)
         include_activities = False
         include_machine_accesses = False
         period_valid = True

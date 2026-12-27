@@ -4,13 +4,15 @@
 """Queries that enforce visibility rules for ticket history."""
 from __future__ import annotations
 
+from domain_codes import TICKET_STATUS_READ_ONLY
+
 
 HISTORY_COLUMNS = (
     "event_type,old_value,new_value,actor,created_at,"
     "COALESCE(entry_kind,'system') AS entry_kind"
 )
 
-READ_ONLY_TICKET_STATUSES = frozenset({"Resolvido", "Fechado"})
+READ_ONLY_TICKET_STATUSES = frozenset(TICKET_STATUS_READ_ONLY)  # códigos fixos (domain_codes); nunca traduzir
 
 
 def ticket_is_read_only(status) -> bool:
