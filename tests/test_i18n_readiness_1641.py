@@ -124,5 +124,25 @@ class TelemetryKinds(unittest.TestCase):
         self.assertEqual(_metric_breached({"value": 1, "crit": 10, "warn": 8}), "")
 
 
+class LocalImportsResolve(unittest.TestCase):
+    """Todo ``from <módulo local> import <nome>`` precisa existir (evita NameError/ImportError em produção)."""
+
+    def test_local_imports_exist(self):
+        import ast
+        import importlib
+        skip = {"tests", "synapse-agent", ".venv", "__pycache__", "deploy", "docs", "data", "site"}
+        local = {p.stem for p in ROOT.glob("*.py")}
+        problems = []
+        for path in list(ROOT.glob("*.py")) + [p for p in (ROOT / "tests").glob("*.py")]:
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module in local and node.module != path.stem:
+                    module = importlib.import_module(node.module)
+                    for alias in node.names:
+                        if alias.name != "*" and not hasattr(module, alias.name):
+                            problems.append(f"{path.name}:{node.lineno} {node.module}.{alias.name}")
+        self.assertEqual(problems, [])
+
+
 if __name__ == "__main__":
     unittest.main()

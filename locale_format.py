@@ -91,7 +91,8 @@ def parse_date_input(text: str) -> date | None:
     raw = str(text or "").strip()
     if not raw:
         return None
-    orders = {_spec()["date"], "%Y-%m-%d", "%d/%m/%Y", "%m/%d/%Y"}
+    # ordem fixa: formato do idioma, depois ISO e as duas convenções barra; o primeiro válido vence
+    orders = list(dict.fromkeys([_spec()["date"], "%Y-%m-%d", "%d/%m/%Y", "%m/%d/%Y"]))
     for fmt in orders:
         try:
             parsed = datetime.strptime(raw, fmt).date()
@@ -112,6 +113,11 @@ def format_number(value: float | int, decimals: int = 2, locale: Any = None) -> 
     if spec["decimal"] != "." or spec["thousands"] != ",":
         text = text.replace(",", "\x00").replace(".", spec["decimal"]).replace("\x00", spec["thousands"])
     return text
+
+
+def currency_symbol(locale: Any = None) -> str:
+    """Símbolo da moeda do idioma (pt-BR ``R$``; en-US ``US$``; es-419 ``$``; zh-CN ``¥``)."""
+    return _spec(locale)["currency_symbol"]
 
 
 def format_currency(value: float | int, locale: Any = None, symbol: str | None = None) -> str:
