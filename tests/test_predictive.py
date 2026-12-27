@@ -243,3 +243,72 @@ def test_run_analysis_disabled_and_worker_once(tconn, monkeypatch):
 def test_load_labels_tolerates_missing_app_tables(tconn):
     labels = pred.load_labels(tconn, tconn)
     assert labels["machines"] == {} and labels["clients"] == {}
+
+
+def test_run_now_audits_with_user_dict_and_reports_success(monkeypatch):
+    """Regressão 1.6.40: o botão 'Executar análise agora' passava o nome (str) como ator
+    para audit_event, que usa actor.get(...) → AttributeError depois de a análise concluir."""
+    import contextlib
+    import predictive_ui
+    import telemetry
+
+    class _FakeSt:
+        session_state: dict = {}
+
+        def rerun(self):
+            raise RuntimeError("rerun")
+
+    audited = []
+
+    def fake_audit(action, entity_type="", entity_id="", details=None, actor=None, connection=None):
+        actor.get("id")  # mesma exigência de app.audit_event
+        audited.append((action, actor, dict(details or {})))
+
+    @contextlib.contextmanager
+    def fake_main():
+        yield object()
+
+    @contextlib.contextmanager
+    def fake_tel(_path):
+        yield object()
+
+    monkeypatch.setattr(telemetry, "open_telemetry_db", fake_tel)
+    monkeypatch.setattr(pred, "load_labels", lambda _c: {})
+    monkeypatch.setattr(pred, "load_settings", lambda _t: dict(pred.DEFAULT_SETTINGS))
+    monkeypatch.setattr(pred, "run_analysis",
+                        lambda *_a, **_k: {"status": "ok", "predictions": 3, "run_id": 7, "summary": "3 previsão(ões)"})
+    st = _FakeSt()
+    with pytest.raises(RuntimeError, match="rerun"):
+        predictive_ui._run_now(st, db_path=":memory:", db_ctx=fake_main,
+                               user={"id": 5, "username": "admin"}, audit_event=fake_audit)
+    assert audited and audited[0][0] == "RUN_PREDICTIVE_ANALYSIS"
+    assert audited[0][1] == {"id": 5, "username": "admin"}
+    assert st.session_state[predictive_ui.PRED_NOTICE_KEY].startswith("Análise concluída")
+
+
+def test_run_now_survives_failing_audit(monkeypatch):
+    import contextlib
+    import predictive_ui
+    import telemetry
+
+    class _FakeSt:
+        session_state: dict = {}
+
+        def rerun(self):
+            raise RuntimeError("rerun")
+
+    @contextlib.contextmanager
+    def cm(_x=None):
+        yield object()
+
+    def boom(*_a, **_k):
+        raise RuntimeError("auditoria indisponível")
+
+    monkeypatch.setattr(telemetry, "open_telemetry_db", cm)
+    monkeypatch.setattr(pred, "load_labels", lambda _c: {})
+    monkeypatch.setattr(pred, "load_settings", lambda _t: dict(pred.DEFAULT_SETTINGS))
+    monkeypatch.setattr(pred, "run_analysis", lambda *_a, **_k: {"status": "ok", "summary": "ok", "run_id": 1})
+    st = _FakeSt()
+    with pytest.raises(RuntimeError, match="rerun"):
+        predictive_ui._run_now(st, db_path=":memory:", db_ctx=cm, user=None, audit_event=boom)
+    assert st.session_state[predictive_ui.PRED_NOTICE_KEY].startswith("Análise concluída")

@@ -11,6 +11,8 @@ expander exclusivo do administrador.
 from __future__ import annotations
 
 import html
+import logging
+import traceback
 from datetime import datetime, timedelta, UTC
 from typing import Any
 
@@ -25,13 +27,14 @@ PRED_ROW_CSS = """
 [class*="st-key-pred_row_"] [data-testid="stPopover"] button, [class*="st-key-pred_row_"] button { padding-left:0.45rem !important; padding-right:0.45rem !important; }
 </style>
 """
+LOGGER = logging.getLogger("synapse.predictive")
 PRED_SNOOZE_DAYS = (1, 3, 7, 30)
 PRED_HORIZON_OPTIONS = {"Todos": 0, "Próximos 7 dias": 7, "Próximos 14 dias": 14, "Próximos 30 dias": 30}
 PRED_NOTICE_KEY = "mon_predict_notice"
 SEVERITY_FILTER = ("INFO", "WARN", "CRIT")
 
 
-def _run_now(st: Any, *, db_path: str, db_ctx: Any, user: str, audit_event: Any) -> None:
+def _run_now(st: Any, *, db_path: str, db_ctx: Any, user: dict[str, Any] | None, audit_event: Any) -> None:
     from telemetry import open_telemetry_db
 
     try:
@@ -40,12 +43,17 @@ def _run_now(st: Any, *, db_path: str, db_ctx: Any, user: str, audit_event: Any)
         with open_telemetry_db(db_path) as tconn:
             settings = predictive.load_settings(tconn)
             result = predictive.run_analysis(tconn, labels=labels, settings=settings, force=True)
-        if audit_event:
-            audit_event("RUN_PREDICTIVE_ANALYSIS", "monitoring", "predictive",
-                        {"predictions": result.get("predictions", 0), "run_id": result.get("run_id")}, actor=user)
+        try:
+            if audit_event:
+                audit_event("RUN_PREDICTIVE_ANALYSIS", "monitoring", "predictive",
+                            {"predictions": result.get("predictions", 0), "run_id": result.get("run_id")},
+                            actor={"id": (user or {}).get("id"), "username": (user or {}).get("username") or "operador"})
+        except Exception:  # a auditoria não pode invalidar uma análise concluída
+            LOGGER.exception("Falha ao auditar a análise preditiva")
         st.session_state[PRED_NOTICE_KEY] = f"Análise concluída: {result.get('summary') or result.get('status')}."
     except Exception as exc:  # a tela não pode quebrar por causa da análise
-        st.session_state[PRED_NOTICE_KEY] = f"Falha ao executar a análise preditiva ({type(exc).__name__})."
+        LOGGER.error("Falha ao executar a análise preditiva\n%s", traceback.format_exc())
+        st.session_state[PRED_NOTICE_KEY] = f"Falha ao executar a análise preditiva ({type(exc).__name__}: {str(exc)[:200]})."
     st.rerun()
 
 
@@ -198,7 +206,11 @@ def _render_settings(st: Any, *, db_path: str, settings: dict[str, Any], user: s
             with open_telemetry_db(db_path) as tconn:
                 saved = predictive.save_settings(tconn, values)
             if audit_event:
-                audit_event("UPDATE_PREDICTIVE_SETTINGS", "monitoring", "predictive", dict(saved), actor=user)
+                try:
+                    audit_event("UPDATE_PREDICTIVE_SETTINGS", "monitoring", "predictive", dict(saved),
+                                actor={"id": (user or {}).get("id"), "username": (user or {}).get("username") or "operador"})
+                except Exception:  # a configuração já foi salva; a auditoria não deve desfazer
+                    LOGGER.exception("Falha ao auditar a configuração preditiva")
             st.session_state[PRED_NOTICE_KEY] = "Configuração da análise preditiva salva."
             st.rerun()
 
@@ -235,7 +247,7 @@ def render_predictions_tab(st: Any, *, db_ctx: Any, db_path: str, scoped_clients
         st.rerun()
     if t2.button("Executar análise agora", key="pred_run_now", type="primary", width="stretch",
                  disabled=not can_edit, help="Roda a análise neste momento (normalmente roda a cada 15 min)"):
-        _run_now(st, db_path=db_path, db_ctx=db_ctx, user=username, audit_event=audit_event)
+        _run_now(st, db_path=db_path, db_ctx=db_ctx, user=user, audit_event=audit_event)
     if last:
         status_txt = "concluída" if last.get("status") == "ok" else ("em execução" if last.get("status") == "running" else "com erro")
         t3.markdown(f"**Última análise:** {status_txt} em {_fmt_dt(last.get('finished_at') or last.get('started_at'))}")

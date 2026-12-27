@@ -3225,6 +3225,8 @@ def clear_login_failures(*keys):
 
 def audit_event(action: str, entity_type: str = "", entity_id="", details=None, actor=None, connection=None):
     actor = actor if actor is not None else current_user()
+    if isinstance(actor, str):  # chamador passou só o nome de usuário
+        actor = {"id": None, "username": actor or "system"}
     user_id = actor.get("id") if actor else None
     username = actor.get("username") if actor else "system"
     details_json = json.dumps(details or {}, ensure_ascii=False, sort_keys=True, default=str)
