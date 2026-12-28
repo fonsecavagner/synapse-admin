@@ -154,6 +154,10 @@ def _theme(palette: dict[str, str], height: int = 300, title: str = "") -> dict[
         "xaxis": {"gridcolor": border, "zerolinecolor": border},
         "yaxis": {"gridcolor": border, "zerolinecolor": border},
         "legend": {"orientation": "h", "yanchor": "top", "y": -0.2, "xanchor": "left", "x": 0},
+        "hoverlabel": {"bgcolor": palette.get("surface", "#161B22"), "bordercolor": border, "font": {"color": text, "size": 12}},
+        "modebar": {"bgcolor": "rgba(0,0,0,0)", "color": palette.get("muted", "#A7B3C2"), "activecolor": text},
+        "hovermode": "x unified",
+        "legend": {"orientation": "h", "yanchor": "top", "y": -0.2, "xanchor": "left", "x": 0},
         "hovermode": "x unified",
     }
 
@@ -914,8 +918,9 @@ def render_threshold_rules_expander(st: Any, *, db_path: str, scoped_clients: li
     from telemetry import open_telemetry_db
 
     st.caption(
-        "Precedência: padrão global < limiares da máquina < regras abaixo (a de maior prioridade e mais específica vence). "
-        "A regra eleva ou baixa a severidade de itens numéricos (CPU, RAM, swap, TCP, discos) cujo valor aparece em %."
+        "Precedência: padrão global < limiares da máquina < regras abaixo (a mais específica vence; empate, a de maior prioridade). "
+        "A regra eleva ou baixa a severidade de itens numéricos: CPU, RAM, swap, TCP, discos e as métricas numéricas de plugins e scripts. "
+        "Escolha os itens na lista para uma regra que vale em todos os hosts que tiverem o item; hosts sem o item não recebem a regra."
     )
     with open_telemetry_db(db_path) as tconn:
         rules = ops.list_threshold_rules(tconn)
@@ -923,7 +928,7 @@ def render_threshold_rules_expander(st: Any, *, db_path: str, scoped_clients: li
         if rules:
             st.dataframe(
                 [{"Nome": r["name"], "Prioridade": r["priority"], "Cliente": names.get(int(r["client_id"] or 0), "Todos"),
-                  "Host (curinga)": r["host_pattern"] or "*", "Rótulo": r["tag"] or "—", "Item (regex)": r["item_pattern"],
+                  "Host (curinga)": r["host_pattern"] or "*", "Rótulo": r["tag"] or "—", "Item": ops.threshold_rule_item_text(r),
                   "Sentido": "acima é pior" if r["direction"] == "max" else "abaixo é pior",
                   "WARN": r["warn"], "CRIT": r["crit"], "Ativa": "Sim" if int(r["enabled"]) else "Não"}
                  for r in rules],
@@ -935,11 +940,15 @@ def render_threshold_rules_expander(st: Any, *, db_path: str, scoped_clients: li
             return
         if rules:
             d1, d2 = st.columns([3, 1.2], vertical_alignment="bottom")
-            labels = {int(r["id"]): f"{r['name']} ({r['item_pattern']})" for r in rules}
+            labels = {int(r["id"]): f"{r['name']} ({ops.threshold_rule_item_text(r)})" for r in rules}
             chosen = d1.selectbox("Excluir regra", list(labels), format_func=lambda i: labels[i], key="mon_thr_del_sel")
             if d2.button("Excluir regra", key="mon_thr_del", width="stretch"):
                 ops.delete_threshold_rule(tconn, int(chosen))
                 st.rerun()
+        try:
+            known_items = dict(ops.known_threshold_items(tconn))
+        except Exception:  # noqa: BLE001 — sem a lista, o formulário continua com o regex
+            known_items = dict(ops.THRESHOLD_FIXED_ITEMS)
         with st.form("mon_thr_form", clear_on_submit=True, border=False):
             r1, r2, r3 = st.columns([2, 1.2, 1.6], vertical_alignment="bottom")
             r_name = r1.text_input("Nome da regra", max_chars=120, placeholder="Ex.: Banco · disco rápido")
@@ -948,16 +957,27 @@ def render_threshold_rules_expander(st: Any, *, db_path: str, scoped_clients: li
             r4, r5, r6 = st.columns(3, vertical_alignment="bottom")
             r_host = r4.text_input("Host (curinga)", placeholder="PDV-*", max_chars=120)
             r_tag = r5.text_input("Rótulo (tag)", placeholder="site:matriz", max_chars=100)
-            r_item = r6.text_input("Item (regex)", value="disk\\|.*", max_chars=200)
+            r_dir = r6.selectbox("Sentido", ["max", "min"], format_func=lambda v: "Acima é pior (uso, CPU)" if v == "max" else "Abaixo é pior (saúde, NTP)")
+            r_items = st.multiselect(
+                "Itens numéricos monitorados (opcional — vale em qualquer host que tiver o item)",
+                list(known_items), format_func=lambda key: known_items.get(key, ops.threshold_item_label(key)),
+                help="Somente itens com valor numérico comparável: CPU, RAM, swap, conexões TCP, discos (%) e as métricas "
+                     "numéricas de plugins e scripts já reportados pelos agentes (nativos ou próprios, ex.: backup em horas, "
+                     "dias do certificado, perda do ping, porta TCP). Plugin ou script novo aparece aqui sozinho depois do "
+                     "primeiro reporte. A regra vale em todos os hosts que tiverem o item e é ignorada nos demais. "
+                     "Nas métricas de plugin vale a direção do próprio check. Quando há itens escolhidos, o campo Item (regex) é ignorado.",
+            )
             r7, r8, r9 = st.columns(3, vertical_alignment="bottom")
-            r_dir = r7.selectbox("Sentido", ["max", "min"], format_func=lambda v: "Acima é pior (uso, CPU)" if v == "max" else "Abaixo é pior (saúde, NTP)")
-            r_warn = r8.number_input("WARN", value=70.0, step=1.0)
-            r_crit = r9.number_input("CRIT", value=95.0, step=1.0)
+            r_warn = r7.number_input("WARN", value=70.0, step=1.0)
+            r_crit = r8.number_input("CRIT", value=95.0, step=1.0)
+            r_item = r9.text_input("Item (regex, avançado)", value="disk\\|.*", max_chars=200,
+                                   help="Usado só quando nenhum item do sistema está selecionado acima.")
             if st.form_submit_button("Salvar regra", type="primary"):
                 try:
                     client_id = None if r_client == "Todos" else next((k for k, v in names.items() if v == r_client), None)
                     ops.save_threshold_rule(tconn, {"name": r_name, "client_id": client_id, "priority": r_prio,
                                                     "host_pattern": r_host, "tag": r_tag, "item_pattern": r_item or ".*",
+                                                    "item_keys": list(r_items),
                                                     "direction": r_dir, "warn": r_warn, "crit": r_crit, "enabled": True},
                                             created_by=str(user.get("username") or "admin"))
                     st.success("Regra salva.")
@@ -1174,7 +1194,7 @@ def render_interactive_graph_expander(st: Any, *, db_path: str, item: dict[str, 
         st.session_state[cache_key] = {"fig": fig.to_json(), "stats": stats}
     if not paused and not rows:
         st.info("Sem amostras na janela escolhida.")
-    event = st.plotly_chart(fig, width="stretch", key=f"mon_int_chart_{mid}", on_select="rerun", selection_mode="points")
+    event = st.plotly_chart(fig, theme=None, width="stretch", key=f"mon_int_chart_{mid}", on_select="rerun", selection_mode="points")
     pinned = (event or {}).get("selection", {}).get("points", []) if isinstance(event, dict) else []
     if pinned:
         pin_rows = []
@@ -1275,7 +1295,7 @@ def render_my_graphs_tab(st: Any, *, db_path: str, db_ctx: Any, scoped_enriched:
                                      fill="tozeroy" if series.get("style") == "area" else None,
                                      line={"color": palette_colors[idx % len(palette_colors)], "width": 2}))
         fig.update_layout(**_theme(palette, height=360, title=f"{graph['name']} · últimas {int(graph.get('window_hours') or 24)} h — hora do sistema"))
-        st.plotly_chart(fig, width="stretch", key=f"mon_myg_chart_{graph['id']}")
+        st.plotly_chart(fig, theme=None, width="stretch", key=f"mon_myg_chart_{graph['id']}")
         if stats_rows:
             st.dataframe(stats_rows, hide_index=True, width="stretch")
     else:

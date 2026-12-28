@@ -158,7 +158,7 @@ class MonitoringTicketBridgeTests(unittest.TestCase):
     def test_reactive_rule_editor_uses_per_rule_widget_keys_not_a_form(self):
         source = (ROOT / "monitoring_ui.py").read_text(encoding="utf-8")
         source = squash_source(source)
-        editor = source[source.index('_exp_6 = st.expander("Regra de notificação'):source.index('if _tab_is_open(mon_adm_groups[MON_ADMIN_GROUP_SECURITY]):', source.index('_exp_6 = st.expander("Regra de notificação'))]
+        editor = source[source.index('_exp_6 = st.expander("Regra de notificação'):source.index('if is_admin_user and MON_ADMIN_GROUP_SECURITY in mon_adm_groups and _tab_is_open(mon_adm_groups[MON_ADMIN_GROUP_SECURITY]):', source.index('_exp_6 = st.expander("Regra de notificação'))]
         self.assertNotIn("st.form(", editor)
         self.assertIn('key=f"{rule_key}_scope"', editor)
         self.assertIn('key=f"{rule_key}_mode"', editor)

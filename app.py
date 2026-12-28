@@ -779,6 +779,25 @@ def apply_interface_theme(mode, palette_name):
     [data-testid="stButtonGroup"] button {{ color:var(--syn-text); }}
     /* Rótulos das abas do chamado: cor herdada e caixa alta removida */
     [class*="st-key-ticket_tab_"] button p {{ text-transform:none; letter-spacing:0; }}
+    /* 1.6.43 · Tema nativo do Streamlit (⋮ > Theme: System/Light/Dark) pode divergir
+       do tema do perfil. Menu ⋮, tooltips, toasts, spinner e barra de ferramentas de
+       elemento usam cores claras fixas no Streamlit, mas o texto herda a paleta do perfil
+       (branco sobre branco no modo Escuro). Variáveis nativas e chrome seguem o perfil. */
+    :root, html:root, body, .stApp {{ --background-color:var(--syn-bg) !important; --secondary-background-color:var(--syn-surface) !important; --text-color:var(--syn-text) !important; --primary-color:var(--syn-accent) !important; }}
+    [data-testid="stMainMenuPopover"], [data-testid="stElementToolbarButtonContainer"], [data-testid="stTooltipContent"], [role="tooltip"], [data-testid="stToast"], [data-testid="stNotificationContent"], [data-testid="stStatusWidget"], [data-testid="stSpinner"], [data-testid="stSpinnerContainer"] {{ background-color:var(--syn-surface) !important; background-image:none !important; border-color:var(--syn-border) !important; color:var(--syn-text) !important; }}
+    [data-testid="stMainMenuPopover"] :is(p,span,div,li,button,label,svg), [data-testid="stMainMenuPopover"] [role="menuitem"] *, [data-testid="stTooltipContent"] :is(p,span,div,li,code,strong,em), [role="tooltip"] :is(p,span,div,li,code), [data-testid="stToast"] :is(p,span,div,li,svg), [data-testid="stStatusWidget"] :is(p,span,div), [data-testid="stSpinner"] :is(p,span,div) {{ color:var(--syn-text) !important; fill:currentColor !important; opacity:1 !important; }}
+    [data-testid="stMainMenuPopover"] [role="menuitem"] {{ color:var(--syn-text) !important; }}
+    [data-testid="stMainMenuPopover"] [role="menuitem"]:hover, [data-testid="stMainMenuPopover"] [role="menuitem"]:focus, [data-testid="stMainMenuPopover"] [role="menuitem"][aria-checked="true"] {{ background-color:var(--syn-bg) !important; }}
+    [data-testid="stMainMenuPopover"] hr {{ border-color:var(--syn-border) !important; }}
+    [data-testid="stTooltipContent"] {{ border:1px solid var(--syn-border) !important; border-radius:6px; box-shadow:0 6px 18px rgba(0,0,0,.35) !important; }}
+    [data-testid="stToast"] {{ border:1px solid var(--syn-border) !important; box-shadow:0 6px 18px rgba(0,0,0,.35) !important; }}
+    [data-testid="stElementToolbarButtonContainer"] {{ border:1px solid var(--syn-border) !important; }}
+    [data-testid="stElementToolbarButton"] :is(svg,span), [data-testid="stElementToolbarButtonIcon"], [data-testid="stBaseButton-elementToolbar"] :is(svg,span) {{ color:var(--syn-muted) !important; fill:currentColor !important; }}
+    [data-testid="stElementToolbarButton"]:hover :is(svg,span), [data-testid="stBaseButton-elementToolbar"]:hover :is(svg,span) {{ color:var(--syn-text) !important; }}
+    [data-testid="stTooltipIcon"] svg {{ fill:var(--syn-muted) !important; color:var(--syn-muted) !important; }}
+    [data-testid="stTooltipHoverTarget"]:hover [data-testid="stTooltipIcon"] svg {{ fill:var(--syn-text) !important; }}
+    [data-testid="stCode"], [data-testid="stCodeBlock"], [data-testid="stCode"] pre, [data-testid="stCode"] code, [data-testid="stCode"] :is(span,div,p) {{ background-color:var(--syn-surface) !important; color:var(--syn-text) !important; border-color:var(--syn-border) !important; }}
+    [data-testid="stCode"] {{ border:1px solid var(--syn-border) !important; }}
     </style>
     """
     st.markdown(css, unsafe_allow_html=True)
@@ -6546,7 +6565,7 @@ def _render_main_page_content():
                     "legend": {**chart_style["legend"], "orientation": "h", "x": 0, "y": -0.25},
                 }
                 fig_month.update_layout(**month_layout, height=320, margin={"l": 8, "r": 8, "t": 8, "b": 8}, barmode="group", bargap=0.28)
-                st.plotly_chart(fig_month, width="stretch", config={"displayModeBar": False})
+                st.plotly_chart(fig_month, theme=None, width="stretch", config={"displayModeBar": False})
             with stat_cols[1]:
                 st.markdown("**Distribuição por status**")
                 status_names = list(TICKET_STATUS_CODES)
@@ -6581,7 +6600,7 @@ def _render_main_page_content():
                         showlegend=True,
                         annotations=[{"text": f"{int(status_frame['Chamados'].sum())}<br>Chamados", "x": 0.38, "y": 0.5, "showarrow": False, "font": {"size": 16, "color": chart_palette.get("text", "#E6EDF3")}}],
                     )
-                    st.plotly_chart(fig_status, width="stretch", config={"displayModeBar": False})
+                    st.plotly_chart(fig_status, theme=None, width="stretch", config={"displayModeBar": False})
             if is_admin():
                 stats_user_lines = []
                 for uid, counts in stats_by_user.items():

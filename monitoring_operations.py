@@ -124,6 +124,267 @@ def problem_value(code: Any, detail: Any) -> float | None:
         return None
 
 
+MAX_THRESHOLD_ITEM_KEYS = 50
+_THRESHOLD_ITEM_KIND_LABELS = {"metric": "Métrica", "disk": "Disco", "service": "Serviço", "process": "Processo", "plugin": "Plugin"}
+_THRESHOLD_METRIC_LABELS = {"cpu": "CPU (%)", "ram": "Memória RAM (%)", "swap": "Swap (%)", "tcp": "Conexões TCP (total)"}
+_THRESHOLD_WILDCARD_LABELS = {
+    "disk": "Todos os discos (qualquer ponto de montagem)", "service": "Qualquer serviço",
+    "process": "Qualquer processo", "plugin": "Qualquer plugin", "metric": "Qualquer métrica do sistema",
+}
+THRESHOLD_FIXED_ITEMS = (
+    ("metric|cpu", "CPU (%)"),
+    ("metric|ram", "Memória RAM (%)"),
+    ("metric|swap", "Swap (%)"),
+    ("metric|tcp", "Conexões TCP (total)"),
+    ("disk|*", "Todos os discos (qualquer ponto de montagem)"),
+)
+_THRESHOLD_ITEM_KEY_RE = re.compile(r"([a-z][a-z_]{1,20})\|([^\x00-\x1f\x7f]{1,160})")
+_THRESHOLD_NUMERIC_RE = re.compile(r"-?\d+(?:[.,]\d+)?")
+PLUGIN_METRIC_SEP = "::"
+THRESHOLD_NUMERIC_KINDS = ("metric", "disk", "plugin")
+
+
+def plugin_metric_item_key(plugin_name: Any, metric_name: Any) -> str:
+    """Chave de item numérico de plugin/script: ``plugin|<plugin>::<métrica>``."""
+    return f"plugin|{str(plugin_name or '').strip()}{PLUGIN_METRIC_SEP}{str(metric_name or '').strip()}"
+
+
+def split_plugin_metric_item(key: Any) -> tuple[str, str] | None:
+    """``plugin|Ping::ping_loss_percent`` → ``("Ping", "ping_loss_percent")``."""
+    kind, _, value = str(key or "").strip().partition("|")
+    if kind != "plugin" or PLUGIN_METRIC_SEP not in value:
+        return None
+    name, _, metric = value.partition(PLUGIN_METRIC_SEP)
+    name, metric = name.strip(), metric.strip()
+    return (name, metric) if name and metric else None
+
+
+def _metric_number(value: Any) -> float | None:
+    """Número finito de uma métrica; ``None`` para texto, booleano ou ausente."""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        num = float(value)
+    else:
+        text = str(value).strip()
+        if not _THRESHOLD_NUMERIC_RE.fullmatch(text):
+            return None
+        num = float(text.replace(",", "."))
+    return num if math.isfinite(num) else None
+
+
+def metric_direction_of(metric: dict[str, Any]) -> str:
+    """Direção do limiar de uma métrica (``min`` = abaixo é pior)."""
+    raw = str(metric.get("dir") or "").strip().lower()
+    if raw in ("min", "lower", "<"):
+        return "min"
+    if raw in ("max", "upper", ">"):
+        return "max"
+    warn, crit = _metric_number(metric.get("warn")), _metric_number(metric.get("crit"))
+    if warn is not None and crit is not None and crit < warn:
+        return "min"
+    return "max"
+
+
+def metric_level(metric: dict[str, Any]) -> int:
+    """0=OK, 1=WARN, 2=CRIT de uma métrica numérica, respeitando a direção."""
+    if not isinstance(metric, dict):
+        return 0
+    value = _metric_number(metric.get("value"))
+    if value is None:
+        return 0
+    warn, crit = _metric_number(metric.get("warn")), _metric_number(metric.get("crit"))
+    direction = metric_direction_of(metric)
+
+    def _breach(limit: float) -> bool:
+        return value <= limit if direction == "min" else value >= limit
+
+    if crit is not None and _breach(crit):
+        return 2
+    if warn is not None and _breach(warn):
+        return 1
+    return 0
+
+
+def plugin_numeric_metrics(metrics: Any) -> list[tuple[str, dict[str, Any]]]:
+    """Métricas numéricas reportadas por um plugin/script: ``[(nome, métrica)]``."""
+    out: list[tuple[str, dict[str, Any]]] = []
+    if not isinstance(metrics, list):
+        return out
+    seen: set[str] = set()
+    for metric in metrics[:200]:
+        if not isinstance(metric, dict) or _metric_number(metric.get("value")) is None:
+            continue
+        name = " ".join(str(metric.get("name") or "").split())[:120]
+        if not name or name.casefold() in seen:
+            continue
+        seen.add(name.casefold())
+        out.append((name, metric))
+    return out
+
+
+def plugin_driving_metrics(plugin_name: Any, metrics: Any) -> list[tuple[str, float]]:
+    """Métricas numéricas em WARN/CRIT (chave e valor), piores primeiro."""
+    found: list[tuple[int, str, float]] = []
+    for name, metric in plugin_numeric_metrics(metrics):
+        level = metric_level(metric)
+        if level > 0:
+            found.append((level, plugin_metric_item_key(plugin_name, name), float(_metric_number(metric.get("value")) or 0.0)))
+    found.sort(key=lambda row: -row[0])
+    return [(key, value) for _level, key, value in found]
+
+
+def parse_threshold_item_keys(raw: Any) -> list[str]:
+    """Normaliza ``item_keys`` (lista ou texto com uma chave por linha)."""
+    if isinstance(raw, str):
+        parts: list[str] = raw.split("\n")
+    elif isinstance(raw, (list, tuple, set)):
+        parts = [str(part) for part in raw]
+    elif raw is None:
+        parts = []
+    else:
+        raise ValueError("Itens monitorados inválidos.")
+    out: list[str] = []
+    seen: set[str] = set()
+    for part in parts:
+        key = str(part or "").strip()
+        if not key:
+            continue
+        match = _THRESHOLD_ITEM_KEY_RE.fullmatch(key)
+        if not match or match.group(1) not in _THRESHOLD_ITEM_KIND_LABELS:
+            raise ValueError(f"Item monitorado inválido: {key[:60]}")
+        normalized = f"{match.group(1)}|{match.group(2).strip()}"
+        if normalized.casefold() in seen:
+            continue
+        seen.add(normalized.casefold())
+        out.append(normalized)
+    if len(out) > MAX_THRESHOLD_ITEM_KEYS:
+        raise ValueError(f"Escolha no máximo {MAX_THRESHOLD_ITEM_KEYS} itens por regra.")
+    return out
+
+
+def threshold_item_label(key: Any) -> str:
+    kind, _, value = str(key or "").partition("|")
+    if value == "*":
+        return _THRESHOLD_WILDCARD_LABELS.get(kind, f"Qualquer {_THRESHOLD_ITEM_KIND_LABELS.get(kind, kind).lower()}")
+    if kind == "metric":
+        return _THRESHOLD_METRIC_LABELS.get(value.casefold(), f"Métrica {value}")
+    if kind == "plugin" and PLUGIN_METRIC_SEP in value:
+        plugin, _, metric = value.partition(PLUGIN_METRIC_SEP)
+        return f"Plugin {plugin.strip()} · {metric.strip()}"
+    return f"{_THRESHOLD_ITEM_KIND_LABELS.get(kind, kind)} {value}"
+
+
+def threshold_rule_item_text(rule: dict[str, Any]) -> str:
+    """Descrição do alvo da regra: itens escolhidos ou o regex avançado."""
+    try:
+        keys = parse_threshold_item_keys(rule.get("item_keys") or "")
+    except ValueError:
+        keys = []
+    if keys:
+        return "Itens: " + ", ".join(threshold_item_label(key) for key in keys)
+    return "Regex: " + str(rule.get("item_pattern") or ".*")
+
+
+def item_key_selected(item_key: Any, selected: Iterable[str]) -> bool:
+    """True quando ``item_key`` do problema é um dos itens escolhidos (``tipo|*`` casa qualquer valor)."""
+    kind, _, value = str(item_key or "").strip().casefold().partition("|")
+    if not kind or not value:
+        return False
+    for item in selected:
+        s_kind, _, s_value = str(item or "").strip().casefold().partition("|")
+        if s_kind != kind:
+            continue
+        if s_value == "*" or s_value == value:
+            return True
+        # Plugin: regra "plugin|Ping" vale para todas as métricas "plugin|Ping::loss"
+        if kind == "plugin" and value.startswith(s_value + PLUGIN_METRIC_SEP) and PLUGIN_METRIC_SEP not in s_value:
+            return True
+    return False
+
+
+_PLUGIN_METRICS_SQL = """
+SELECT DISTINCT p->>'name' AS pname, m->>'name' AS mname,
+       m->>'dir' AS mdir, m->>'warn' AS mwarn, m->>'crit' AS mcrit
+FROM telemetry_latest t
+CROSS JOIN LATERAL (SELECT CASE WHEN jsonb_typeof((t.payload_json::jsonb)->'local_plugins')='array'
+                                THEN (t.payload_json::jsonb)->'local_plugins' ELSE '[]'::jsonb END AS pl) x
+CROSS JOIN LATERAL jsonb_array_elements(x.pl) p
+CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(p->'metrics')='array'
+                                             THEN p->'metrics' ELSE '[]'::jsonb END) m
+WHERE coalesce(t.payload_json,'{}') <> '{}'
+  AND jsonb_typeof(m->'value') IN ('number','string')
+  AND (m->>'value') ~ '^-?[0-9]+(\\.[0-9]+)?([eE][-+]?[0-9]+)?$'
+LIMIT 3000
+"""
+
+
+def _numeric_direction_note(metric: dict[str, Any]) -> str:
+    return " · menor é pior" if metric_direction_of(metric) == "min" else ""
+
+
+def known_threshold_items(tconn: Any, *, limit: int = 500) -> list[tuple[str, str]]:
+    """Itens numéricos para o seletor de regras de limiar.
+
+    Só entram itens que trazem um valor comparável: CPU, RAM, swap, TCP, discos
+    (%) e **métricas numéricas de plugins e scripts** (nativas ou próprios), lidas
+    da última telemetria de cada host — plugin ou script novo aparece sozinho na
+    lista a partir do primeiro reporte com métrica numérica."""
+    items: dict[str, str] = {key: label for key, label in THRESHOLD_FIXED_ITEMS}
+
+    def _add(key: str, label: str | None = None) -> None:
+        key = str(key or "").strip()
+        match = _THRESHOLD_ITEM_KEY_RE.fullmatch(key)
+        if not match or match.group(1) not in THRESHOLD_NUMERIC_KINDS or key in items:
+            return
+        folded_seen = key.casefold()
+        if any(existing.casefold() == folded_seen for existing in items):
+            return
+        items[key] = label or threshold_item_label(key)
+
+    try:
+        # Savepoint por consulta: tabela ausente não aborta a transação para as demais.
+        with tconn.transaction():
+            disk_problem_rows = tconn.execute(
+                "SELECT DISTINCT item_key FROM monitoring_problems WHERE item_key LIKE 'disk|%' LIMIT 2000"
+            ).fetchall()
+    except Exception:  # noqa: BLE001 — tabela ainda não existe
+        disk_problem_rows = []
+    for row in disk_problem_rows:
+        _add(row["item_key"] if hasattr(row, "keys") else row[0])
+    try:
+        with tconn.transaction():
+            rows = tconn.execute("SELECT monitoring_rules_json FROM agent_registrations WHERE monitoring_rules_json IS NOT NULL LIMIT %s", (int(limit),)).fetchall()
+    except Exception:  # noqa: BLE001
+        rows = []
+    for row in rows:
+        raw = row["monitoring_rules_json"] if hasattr(row, "keys") else row[0]
+        try:
+            data = json.loads(raw or "{}")
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        disk_rules = data.get("disk_rules") if isinstance(data.get("disk_rules"), list) else []
+        for rule in disk_rules[:200]:
+            if isinstance(rule, dict) and str(rule.get("mountpoint") or "").strip():
+                _add(f"disk|{str(rule['mountpoint']).strip()[:160]}")
+    try:
+        with tconn.transaction():
+            plugin_rows = tconn.execute(_PLUGIN_METRICS_SQL).fetchall()
+    except Exception:  # noqa: BLE001 — telemetria sem tabela/JSON inválido
+        plugin_rows = []
+    for row in plugin_rows:
+        pname = " ".join(str(row["pname"] or "").split())[:120]
+        mname = " ".join(str(row["mname"] or "").split())[:120]
+        if not pname or not mname:
+            continue
+        note = _numeric_direction_note({"dir": row["mdir"], "warn": row["mwarn"], "crit": row["mcrit"]})
+        key = plugin_metric_item_key(pname, mname)
+        _add(key, f"Plugin {pname} · {mname}{note}")
+    return sorted(items.items(), key=lambda kv: (kv[0].partition("|")[0], kv[1].casefold()))
+
+
 def host_problem_key(machine_id: int) -> str:
     return f"m:{int(machine_id)}"
 
@@ -180,6 +441,8 @@ _SCHEMA = (
         item_pattern TEXT NOT NULL DEFAULT '.*', direction TEXT NOT NULL DEFAULT 'max',
         warn DOUBLE PRECISION, crit DOUBLE PRECISION, enabled SMALLINT NOT NULL DEFAULT 1,
         created_by TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL)""",
+    # 1.6.42: itens monitorados escolhidos na lista do sistema (vale em qualquer host que tiver o item).
+    "ALTER TABLE monitoring_threshold_rules ADD COLUMN IF NOT EXISTS item_keys TEXT NOT NULL DEFAULT ''",
     """CREATE TABLE IF NOT EXISTS monitoring_saved_graphs (
         id BIGSERIAL PRIMARY KEY, name TEXT NOT NULL, scope TEXT NOT NULL DEFAULT 'host',
         client_id INTEGER, machine_id INTEGER, window_hours INTEGER NOT NULL DEFAULT 24,
@@ -250,13 +513,24 @@ def item_problem(
 
 def plugin_problem(
     machine_id: int, client_id: int, name: str, status: str, summary: Any, *, label: str | None = None,
-    host_label: str = "", tags: list[str] | None = None, stamp: str,
+    host_label: str = "", tags: list[str] | None = None, stamp: str, metrics: Any = None,
 ) -> dict[str, Any]:
-    """Problema de plugin local executado pelo agente."""
-    return item_problem(
+    """Problema de plugin/script local executado pelo agente.
+
+    As métricas numéricas que estão em WARN/CRIT viram ``metric_keys``/
+    ``metric_values`` (chave ``plugin|<plugin>::<métrica>``), para que as regras
+    de limiar por itens numéricos também alcancem plugins e scripts."""
+    problem = item_problem(
         machine_id, client_id, f"plugin|{name}", name, status, f"plugin_{status.lower()}:{name}",
         summary, "", label=label, host_label=host_label, tags=tags, stamp=stamp,
     )
+    driving = plugin_driving_metrics(name, metrics)
+    if driving:
+        problem["metric_keys"] = [key for key, _value in driving]
+        problem["metric_values"] = {key: value for key, value in driving}
+        problem["metric_key"] = driving[0][0]
+        problem["value"] = driving[0][1]
+    return problem
 
 
 def host_agent_problem(machine_id: int, client_id: int, host_label: str, status: str, *, stamp: str) -> dict[str, Any]:
@@ -343,7 +617,7 @@ def compute_snapshot_problems(
                 continue
             _add(plugin_problem(
                 mid, cid, name, pstatus, plugin.get("summary"), label=f"{label_host} · {name}",
-                host_label=label_host, stamp=stamp,
+                host_label=label_host, stamp=stamp, metrics=plugin.get("metrics"),
             ))
 
     for row in snmp_rows:
@@ -361,18 +635,39 @@ def apply_threshold_rules(problems: list[dict[str, Any]], rules: list[dict[str, 
 
     A regra pode elevar ou baixar a severidade de um item (ex.: disco em 86% é
     WARN pelo padrão; com regra 70/95 continua WARN). Só atua sobre códigos
-    ``disk_*``/``*_high``/``*_warn`` cujo detalhe traz o percentual/valor."""
+    ``disk_*``/``*_high``/``*_warn`` cujo detalhe traz o percentual/valor, e sobre
+    métricas numéricas de plugins/scripts (``metric_keys``)."""
     if not rules:
         return problems
     out: list[dict[str, Any]] = []
     for problem in problems:
         match = _best_threshold_rule(problem, rules)
-        if match and problem.get("value") is not None:
-            severity = _severity_for_value(match, float(problem["value"]))
+        if match:
+            value = _problem_value_for_rule(problem, match)
+        else:
+            value = None
+        if match and value is not None:
+            severity = _severity_for_value(match, value)
             if severity:
                 problem = dict(problem, severity=severity, threshold_source=str(match.get("name") or ""))
         out.append(problem)
     return out
+
+
+def _problem_value_for_rule(problem: dict[str, Any], rule: dict[str, Any]) -> float | None:
+    """Valor comparado pela regra: a métrica do plugin que casou com a regra ou o valor do item."""
+    values = problem.get("metric_values")
+    if isinstance(values, dict):
+        try:
+            selected = parse_threshold_item_keys(rule.get("item_keys") or "")
+        except ValueError:
+            selected = []
+        if selected:
+            for key, value in values.items():
+                if item_key_selected(key, selected) and value is not None:
+                    return float(value)
+            return None
+    return float(problem["value"]) if problem.get("value") is not None else None
 
 
 def _severity_for_value(rule: dict[str, Any], value: float) -> str | None:
@@ -398,6 +693,8 @@ def _best_threshold_rule(problem: dict[str, Any], rules: list[dict[str, Any]]) -
     client_id = _as_int(problem.get("client_id"))
     host = str(problem.get("host_label") or problem.get("snmp_target_name") or "")
     item_key = str(problem.get("item_key") or "")
+    metric_keys = [str(key) for key in (problem.get("metric_keys") or []) if key]
+    match_keys = metric_keys or [item_key]
     code = str(problem.get("code") or "")
     for rule in rules:
         if not rule.get("enabled", True):
@@ -411,12 +708,24 @@ def _best_threshold_rule(problem: dict[str, Any], rules: list[dict[str, Any]]) -
             if str(rule["tag"]).casefold() not in {t.casefold() for t in problem.get("tags") or []}:
                 continue
         try:
-            if not re.search(str(rule.get("item_pattern") or ".*"), f"{item_key} {code}", re.IGNORECASE):
+            selected_items = parse_threshold_item_keys(rule.get("item_keys") or "")
+        except ValueError:
+            selected_items = []
+        if selected_items:
+            # Itens escolhidos na lista do sistema: vale só para problemas que têm o item
+            # (em qualquer host); nos hosts sem o item a regra é simplesmente ignorada.
+            if not any(item_key_selected(key, selected_items) for key in match_keys):
                 continue
-        except re.error:
-            continue
+            specific_item = 3 + (1 if len(selected_items) == 1 else 0)
+        else:
+            try:
+                haystack = " ".join([item_key, code, *metric_keys])
+                if not re.search(str(rule.get("item_pattern") or ".*"), haystack, re.IGNORECASE):
+                    continue
+            except re.error:
+                continue
+            specific_item = 2 if str(rule.get("item_pattern") or "").strip() not in ("", ".*") else 0
         # Especificidade vence prioridade: cliente > host > rótulo > item > prioridade.
-        specific_item = 2 if str(rule.get("item_pattern") or "").strip() not in ("", ".*") else 0
         score = ((100 if rule.get("client_id") else 0) + (10 if pattern else 0) + (5 if rule.get("tag") else 0)
                  + specific_item, 1000 - _as_int(rule.get("priority"), 100))
         if score > best_score:
@@ -430,6 +739,116 @@ def _wildcard_match(pattern: str, value: str) -> bool:
         return bool(re.search(regex, value, re.IGNORECASE))
     except re.error:
         return False
+
+
+def _numeric_items_in_payload(payload: dict[str, Any]) -> list[tuple[str, str]]:
+    """Itens numéricos presentes no payload do agente: ``[(item_key, chave da regra de item)]``.
+
+    Plugins e scripts entram por cada métrica numérica (``plugin|<nome>::<métrica>``)."""
+    found: list[tuple[str, str]] = []
+    if not isinstance(payload, dict):
+        return found
+    if isinstance(payload.get("cpu"), dict):
+        found.append(("metric|cpu", "system:cpu"))
+    if isinstance(payload.get("memory"), dict):
+        found.append(("metric|ram", "system:ram"))
+        found.append(("metric|swap", "system:swap"))
+    if isinstance(payload.get("tcp_connections"), dict):
+        found.append(("metric|tcp", "system:tcp"))
+    disks = payload.get("disks") if isinstance(payload.get("disks"), list) else []
+    seen_mounts: set[str] = set()
+    for disk in disks[:200]:
+        if not isinstance(disk, dict):
+            continue
+        # Mesmo nome de ponto de montagem usado em evaluate_telemetry_health (disk_high:<mount>).
+        mount = str(disk.get("mountpoint", disk.get("device", "%s")) or "%s")
+        if mount and mount.casefold() not in seen_mounts and _as_float(disk.get("percent")) is not None:
+            seen_mounts.add(mount.casefold())
+            found.append((f"disk|{mount}", f"disk:{mount}"))
+    plugins = payload.get("local_plugins") if isinstance(payload.get("local_plugins"), list) else []
+    for plugin in plugins[:64]:
+        if not isinstance(plugin, dict):
+            continue
+        name = " ".join(str(plugin.get("name") or "").split())[:120]
+        if not name:
+            continue
+        for metric_name, _metric in plugin_numeric_metrics(plugin.get("metrics")):
+            found.append((plugin_metric_item_key(name, metric_name), f"plugin_metric:{name}{PLUGIN_METRIC_SEP}{metric_name}"))
+    return found
+
+
+def _rule_limits(rule: dict[str, Any]) -> tuple[float | None, float | None]:
+    warn = _as_float(rule.get("warn"), None, -1e15, 1e15)
+    crit = _as_float(rule.get("crit"), None, -1e15, 1e15)
+    return warn, crit
+
+
+def threshold_rule_overrides(
+    tconn: Any, payload: dict[str, Any], *, client_id: Any, host_label: str = "", tags: Iterable[str] | None = None,
+    main_conn: Any = None, machine_id: int = 0,
+) -> dict[str, Any]:
+    """Limites efetivos trazidos pelas **Regras de limiar** para este host.
+
+    Converte cada regra que casa (cliente, host, rótulo e item) em limites para os
+    itens numéricos que o host realmente reporta: CPU/RAM/swap/TCP, discos e
+    métricas numéricas de plugins/scripts. Hosts sem o item não recebem nada
+    (a regra é ignorada). Sentido ``max`` vale para todos; sentido ``min`` só para
+    CPU (com Warn e Crit definidos). Nas métricas de plugin vale a direção do
+    próprio check. Regra vence o limiar da máquina (padrão < máquina < regra).
+
+    Retorna ``{"item_rules": {...}, "disk_thresholds": {ponto: {...}}, "sources": [...]}``."""
+    out: dict[str, Any] = {"item_rules": {}, "disk_thresholds": {}, "sources": []}
+    if not isinstance(payload, dict):
+        return out
+    try:
+        # Leitura leve (sem DDL/commit): roda dentro da transação da telemetria.
+        with tconn.transaction():
+            rules = [dict(r) for r in tconn.execute(
+                "SELECT * FROM monitoring_threshold_rules ORDER BY priority,name"
+            ).fetchall()]
+    except Exception:  # noqa: BLE001 — tabela ainda não criada
+        return out
+    rules = [rule for rule in rules if rule.get("enabled", True) and any(_rule_limits(rule)[i] is not None for i in (0, 1))]
+    if not rules:
+        return out
+    items = _numeric_items_in_payload(payload)
+    if not items:
+        return out
+    if main_conn is not None and (not host_label or tags is None):
+        # Nome e rótulos do host só são necessários quando há regras a avaliar.
+        try:
+            from monitoring_behavior_rules import host_context
+            ctx = host_context(main_conn, int(machine_id), int(client_id or 0))
+            host_label = host_label or str(ctx.get("host_name") or "")
+            tags = ctx.get("tags") or []
+        except Exception:  # noqa: BLE001
+            pass
+    rule_ctx = {"client_id": client_id, "host_label": host_label, "tags": list(tags or [])}
+    sources: set[str] = set()
+    for item_key, rule_key in items:
+        rule = _best_threshold_rule({**rule_ctx, "item_key": item_key, "code": rule_key}, rules)
+        if not rule:
+            continue
+        warn, crit = _rule_limits(rule)
+        direction = str(rule.get("direction") or "max").lower()
+        if item_key.startswith("plugin|"):
+            limits: dict[str, Any] = {}
+            if warn is not None:
+                limits["warn"] = warn
+            if crit is not None:
+                limits["crit"] = crit
+        else:
+            is_cpu_min = item_key == "metric|cpu" and direction == "min" and warn is not None and crit is not None and crit < warn
+            if direction != "max" and not is_cpu_min:
+                continue  # sentido "min" fora da CPU continua só reavaliando alertas já gerados
+            limits = {"warn": warn, "crit": crit}
+        if item_key.startswith("disk|"):
+            out["disk_thresholds"][item_key[len("disk|"):]] = limits
+        else:
+            out["item_rules"][rule_key] = limits
+        sources.add(str(rule.get("name") or ""))
+    out["sources"] = sorted(sources)
+    return out
 
 
 def upsert_problems(tconn: Any, problems: list[dict[str, Any]], now_iso: str | None = None) -> dict[str, int]:
@@ -1007,6 +1426,9 @@ def normalize_threshold_rule(raw: dict[str, Any]) -> dict[str, Any]:
     pattern = str(raw.get("item_pattern") or ".*").strip()
     if len(pattern) > 200:
         raise ValueError("Padrão de item longo demais.")
+    item_keys = parse_threshold_item_keys(raw.get("item_keys") or "")
+    if item_keys:
+        pattern = ".*"  # itens escolhidos substituem o regex
     try:
         re.compile(pattern)
     except re.error as exc:
@@ -1027,7 +1449,7 @@ def normalize_threshold_rule(raw: dict[str, Any]) -> dict[str, Any]:
     return {
         "name": name, "priority": _as_int(raw.get("priority"), 100, 0, 10000),
         "client_id": _as_int(raw.get("client_id")) or None, "host_pattern": host_pattern,
-        "tag": _clean(raw.get("tag"), 100), "item_pattern": pattern, "direction": direction,
+        "tag": _clean(raw.get("tag"), 100), "item_pattern": pattern, "item_keys": "\n".join(item_keys), "direction": direction,
         "warn": warn, "crit": crit, "enabled": 1 if raw.get("enabled", True) else 0,
     }
 
@@ -1037,16 +1459,16 @@ def save_threshold_rule(tconn: Any, raw: dict[str, Any], *, created_by: str, rul
     item = normalize_threshold_rule(raw)
     if rule_id:
         tconn.execute(
-            "UPDATE monitoring_threshold_rules SET name=%s,priority=%s,client_id=%s,host_pattern=%s,tag=%s,item_pattern=%s,direction=%s,warn=%s,crit=%s,enabled=%s WHERE id=%s",
-            (item["name"], item["priority"], item["client_id"], item["host_pattern"], item["tag"], item["item_pattern"],
+            "UPDATE monitoring_threshold_rules SET name=%s,priority=%s,client_id=%s,host_pattern=%s,tag=%s,item_pattern=%s,item_keys=%s,direction=%s,warn=%s,crit=%s,enabled=%s WHERE id=%s",
+            (item["name"], item["priority"], item["client_id"], item["host_pattern"], item["tag"], item["item_pattern"], item["item_keys"],
              item["direction"], item["warn"], item["crit"], item["enabled"], int(rule_id)),
         )
         tconn.commit()
         return int(rule_id)
     row = tconn.execute(
-        "INSERT INTO monitoring_threshold_rules(name,priority,client_id,host_pattern,tag,item_pattern,direction,warn,crit,enabled,created_by,created_at) "
-        "VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
-        (item["name"], item["priority"], item["client_id"], item["host_pattern"], item["tag"], item["item_pattern"],
+        "INSERT INTO monitoring_threshold_rules(name,priority,client_id,host_pattern,tag,item_pattern,item_keys,direction,warn,crit,enabled,created_by,created_at) "
+        "VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
+        (item["name"], item["priority"], item["client_id"], item["host_pattern"], item["tag"], item["item_pattern"], item["item_keys"],
          item["direction"], item["warn"], item["crit"], item["enabled"], _clean(created_by, 120), utc_stamp()),
     ).fetchone()
     tconn.commit()

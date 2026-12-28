@@ -980,7 +980,7 @@ def _render_snmp_device_dashboard(st, snmp: dict[str, Any], db_path, key_prefix:
                     palette, height=260, title=f"Tráfego da interface · 24 h · {unit}",
                 ))
                 fig.update_yaxes(title_text=unit)
-                st.plotly_chart(fig, width="stretch", key=f"{key_prefix}_traffic_plot_{key_id}")
+                st.plotly_chart(fig, theme=None, width="stretch", key=f"{key_prefix}_traffic_plot_{key_id}")
         else:
             st.caption("Sem interfaces informadas na coleta SNMP.")
     if "extra_oids" in selected_fields:
@@ -1307,6 +1307,9 @@ def _theme_layout(palette: dict[str, str], height: int = 260, title: str = "") -
         "xaxis": {"gridcolor": palette["border"], "zerolinecolor": palette["border"]},
         "yaxis": {"gridcolor": palette["border"], "zerolinecolor": palette["border"]},
         "legend": {"orientation": "h", "yanchor": "bottom", "y": 1.02, "xanchor": "right", "x": 1},
+        "hoverlabel": {"bgcolor": palette["surface"], "bordercolor": palette["border"], "font": {"color": palette["text"], "size": 12}},
+        "modebar": {"bgcolor": "rgba(0,0,0,0)", "color": palette["muted"], "activecolor": palette["text"]},
+        "legend": {"orientation": "h", "yanchor": "bottom", "y": 1.02, "xanchor": "right", "x": 1},
     }
 
 
@@ -1619,6 +1622,16 @@ MON_ADMIN_GROUP_COLLECT = "Coleta e descoberta"
 MON_ADMIN_GROUP_ALERTS = "Alertas e regras"
 MON_ADMIN_GROUP_SECURITY = "Segurança (SCA)"
 MON_ADMIN_GROUPS = (MON_ADMIN_GROUP_AGENTS, MON_ADMIN_GROUP_COLLECT, MON_ADMIN_GROUP_ALERTS, MON_ADMIN_GROUP_SECURITY)
+# Grupos somente do administrador: regras de limiar/comportamento, notificações e SCA afetam
+# todos os clientes do servidor. Operador com edição vê apenas Agentes e Coleta.
+MON_ADMIN_GROUPS_ADMIN_ONLY = (MON_ADMIN_GROUP_ALERTS, MON_ADMIN_GROUP_SECURITY)
+
+
+def admin_group_tabs(is_admin_user: bool) -> tuple[str, ...]:
+    """Grupos de Administração visíveis para o perfil (somente admin vê Alertas e SCA)."""
+    if is_admin_user:
+        return MON_ADMIN_GROUPS
+    return tuple(g for g in MON_ADMIN_GROUPS if g not in MON_ADMIN_GROUPS_ADMIN_ONLY)
 MON_MAIN_TABS_KEY = "monitoring_main_tabs"
 # Resultado da última "Revogar e refazer negociação": exibido no editor do agente até ser ocultado.
 MON_REISSUE_RESULT_KEY = "mon_reissue_result"
@@ -4741,7 +4754,7 @@ def render_monitoring_page(
                         label, color, _ = STATUS_META.get(code, (status_label(code), "#94A3B8", "#334155"))
                         fig_clients.add_trace(go.Bar(name=label, x=c_labels, y=vals, marker_color=color))
                 fig_clients.update_layout(**_theme_layout(palette, height=290, title="Status dos hosts monitorados por cliente (agentes + SNMP)"), barmode="stack")
-                st.plotly_chart(fig_clients, width="stretch")
+                st.plotly_chart(fig_clients, theme=None, width="stretch")
 
             with c_right:
                 ranked = sorted(
@@ -4768,7 +4781,7 @@ def render_monitoring_page(
                     )
                     fig_top.update_layout(**_theme_layout(palette, height=290, title="Top máquinas por uso de recursos (%)"), barmode="group")
                     fig_top.update_yaxes(range=[0, 100])
-                    st.plotly_chart(fig_top, width="stretch")
+                    st.plotly_chart(fig_top, theme=None, width="stretch")
                 else:
                     st.info("Aguardando primeiras coletas dos agentes.")
 
@@ -5181,7 +5194,7 @@ def render_monitoring_page(
                         fig_res.update_layout(**_theme_layout(palette, height=280, title="Histórico de CPU, RAM e Disco (%) — Hora do sistema"))
                         fig_res.update_xaxes(title_text="Hora do sistema")
                         fig_res.update_yaxes(range=[0, 100])
-                        st.plotly_chart(fig_res, width="stretch")
+                        st.plotly_chart(fig_res, theme=None, width="stretch")
                     with line2:
                         fig_tcp = go.Figure()
                         fig_tcp.add_trace(go.Scatter(x=times, y=[s["tcp_established"] for s in samples], name="ESTABLISHED", mode="lines", line={"color": "#22C55E", "width": 2}))
@@ -5190,7 +5203,7 @@ def render_monitoring_page(
                         fig_tcp.add_trace(go.Scatter(x=times, y=[s["tcp_close_wait"] for s in samples], name="CLOSE_WAIT", mode="lines", line={"color": "#EF4444", "width": 2}))
                         fig_tcp.update_layout(**_theme_layout(palette, height=280, title="Histórico de Conexões TCP — Hora do sistema"))
                         fig_tcp.update_xaxes(title_text="Hora do sistema")
-                        st.plotly_chart(fig_tcp, width="stretch")
+                        st.plotly_chart(fig_tcp, theme=None, width="stretch")
 
                     net_unit, net_div = _select_network_rate_unit(
                         [s["net_rx_bps"] for s in samples] + [s["net_tx_bps"] for s in samples]
@@ -5201,7 +5214,7 @@ def render_monitoring_page(
                     fig_net.update_layout(**_theme_layout(palette, height=240, title=f"Tráfego de Rede ({net_unit}) — Hora do sistema"))
                     fig_net.update_xaxes(title_text="Hora do sistema")
                     fig_net.update_yaxes(title_text=net_unit)
-                    st.plotly_chart(fig_net, width="stretch")
+                    st.plotly_chart(fig_net, theme=None, width="stretch")
 
                     _exp_ops_graph = st.expander(
                         "Gráfico interativo · séries combinadas, mínimo/média/máximo, pausa e pontos fixados",
@@ -5228,7 +5241,7 @@ def render_monitoring_page(
                         )
                         fig_disks.update_layout(**_theme_layout(palette, height=250, title="Uso por partição de disco (%)"))
                         fig_disks.update_yaxes(range=[0, 100])
-                        st.plotly_chart(fig_disks, width="stretch")
+                        st.plotly_chart(fig_disks, theme=None, width="stretch")
                 with b2:
                     top_mem = processes.get("top_memory") or []
                     if top_mem:
@@ -5249,7 +5262,7 @@ def render_monitoring_page(
                             )
                         )
                         fig_proc.update_layout(**_theme_layout(palette, height=250, title="Top processos por memória (%)"))
-                        st.plotly_chart(fig_proc, width="stretch")
+                        st.plotly_chart(fig_proc, theme=None, width="stretch")
 
                 svc_tab, proc_tab, sec_tab, tcp_tab, hw_tab, ev_tab = st.tabs([
                     "Serviços",
@@ -5396,7 +5409,7 @@ def render_monitoring_page(
                 if _tab_is_open(tcp_tab):
                     t_bar = go.Figure(go.Bar(x=["ESTABLISHED", "LISTEN", "TIME_WAIT", "CLOSE_WAIT"], y=[latest["tcp_established"], latest["tcp_listen"], latest["tcp_time_wait"], latest["tcp_close_wait"]], marker_color=["#22C55E", "#38BDF8", "#F59E0B", "#EF4444"]))
                     t_bar.update_layout(**_theme_layout(palette, height=220, title="Distribuição atual de conexões TCP"))
-                    st.plotly_chart(t_bar, width="stretch")
+                    st.plotly_chart(t_bar, theme=None, width="stretch")
                     listen_ports = tcp_info.get("listening_ports") or []
                     if listen_ports:
                         st.dataframe(listen_ports[:100], width="stretch", hide_index=True)
@@ -5499,7 +5512,7 @@ def render_monitoring_page(
             fig_snmp.add_trace(go.Bar(name="Interfaces UP", x=[s["target_name"] for s in live_snmp], y=[s["interfaces_up"] for s in live_snmp], marker_color="#22C55E"))
             fig_snmp.add_trace(go.Bar(name="Interfaces DOWN", x=[s["target_name"] for s in live_snmp], y=[s["interfaces_down"] for s in live_snmp], marker_color="#EF4444"))
             fig_snmp.update_layout(**_theme_layout(palette, height=260, title="Interfaces UP/DOWN por dispositivo SNMP"), barmode="stack")
-            st.plotly_chart(fig_snmp, width="stretch")
+            st.plotly_chart(fig_snmp, theme=None, width="stretch")
 
             for idx, snmp in enumerate(live_snmp):
                 collector = reg_by_mid.get(int(snmp["collector_machine_id"]), {})
@@ -5542,9 +5555,10 @@ def render_monitoring_page(
             with db_ctx() as conn:
                 monitored_inventory = list_monitored_machines(conn, allowed_client_ids=allowed_client_ids)
             # Subabas da Administração: evita renderizar tudo de uma vez e agrupa menus por assunto.
+            mon_admin_group_names = admin_group_tabs(bool(is_admin_user))
             mon_adm_groups = dict(zip(
-                MON_ADMIN_GROUPS,
-                st.tabs(MON_ADMIN_GROUPS, key=MON_ADMIN_GROUPS_KEY, on_change="rerun", default=MON_ADMIN_GROUPS[0]),
+                mon_admin_group_names,
+                st.tabs(mon_admin_group_names, key=MON_ADMIN_GROUPS_KEY, on_change="rerun", default=mon_admin_group_names[0]),
             ))
             if _tab_is_open(mon_adm_groups[MON_ADMIN_GROUP_AGENTS]):
                 st.caption(
@@ -7359,7 +7373,7 @@ def render_monitoring_page(
                                 st.success(f"{retained_count} entidade(s) marcada(s) como retida(s). Nenhum histórico foi apagado.")
                                 st.rerun()
 
-            if _tab_is_open(mon_adm_groups[MON_ADMIN_GROUP_ALERTS]):
+            if is_admin_user and MON_ADMIN_GROUP_ALERTS in mon_adm_groups and _tab_is_open(mon_adm_groups[MON_ADMIN_GROUP_ALERTS]):
                 st.caption(
                     'Limiares, regras de comportamento, canais de alerta (Telegram/e-mail) e regras de notificação por host ou item.'
                 )
@@ -8009,7 +8023,7 @@ def render_monitoring_page(
                                         st.caption("Regra dinâmica por tags: novos hosts com " + ", ".join(sorted(wanted_tags)) + " também serão afetados.")
 
 
-            if _tab_is_open(mon_adm_groups[MON_ADMIN_GROUP_SECURITY]):
+            if is_admin_user and MON_ADMIN_GROUP_SECURITY in mon_adm_groups and _tab_is_open(mon_adm_groups[MON_ADMIN_GROUP_SECURITY]):
                 st.caption(
                     'Varredura SCA (avaliação de segurança) dos agentes: ativação, catálogos e horário de coleta.'
                 )

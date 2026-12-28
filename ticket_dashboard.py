@@ -52,6 +52,8 @@ def ticket_chart_style(palette: dict[str, str], dark_mode: bool) -> dict[str, An
         "yaxis": {"color": text, "tickfont": {"color": muted, "size": 11}, "gridcolor": grid, "linecolor": border, "zerolinecolor": border, "rangemode": "tozero", "dtick": 1},
         "legend": {"font": {"color": text, "size": 11}},
         "hoverlabel": {"bgcolor": surface, "bordercolor": border, "font": {"color": text, "size": 12}},
+        "modebar": {"bgcolor": "rgba(0,0,0,0)", "color": muted, "activecolor": text},
+        "hoverlabel": {"bgcolor": surface, "bordercolor": border, "font": {"color": text, "size": 12}},
     }
 
 

@@ -1888,6 +1888,10 @@ def normalize_agent_item_rules(raw: Any) -> dict[str, dict[str, Any]]:
             # ``null`` explícito = sem limite (o administrador apagou o limiar do check).
             if limit is not None or raw_rule.get(field) is None:
                 rule[field] = limit
+        # Só as regras globais de limiar definem a direção do limiar da métrica.
+        direction = str(raw_rule.get("dir") or "").strip().lower()
+        if direction in ("min", "max"):
+            rule["dir"] = direction
         rules[key] = rule
     return rules
 
@@ -2033,7 +2037,10 @@ def apply_agent_item_rules(payload: dict[str, Any], rules: dict[str, Any] | None
             if rule.get("enabled") is False:
                 removed = True
                 continue
-            new_metrics.append(apply_metric_rule(metric, rule))
+            adjusted_metric = apply_metric_rule(metric, rule)
+            if rule.get("dir") in ("min", "max") and (adjusted_metric.get("warn") is not None or adjusted_metric.get("crit") is not None):
+                adjusted_metric["dir"] = rule["dir"]
+            new_metrics.append(adjusted_metric)
         if not overridden:
             new_plugins.append(plugin)
             continue
@@ -2271,6 +2278,19 @@ def normalize_monitoring_rules(raw: dict[str, Any] | str | None) -> dict[str, An
 
     item_rules = normalize_agent_item_rules(data.get("item_rules"))
     disabled_items = normalize_disabled_item_names(data.get("disabled_items"))
+    disk_thresholds: dict[str, dict[str, float]] = {}
+    raw_disk_thresholds = data.get("disk_thresholds") if isinstance(data.get("disk_thresholds"), dict) else {}
+    for mount, limits in list(raw_disk_thresholds.items())[:80]:
+        mount_text = " ".join(str(mount or "").split())[:160]
+        if not mount_text or not isinstance(limits, dict):
+            continue
+        clean_limits: dict[str, float] = {}
+        for field in ("warn", "crit"):
+            num = _item_rule_limit(limits.get(field))
+            if num is not None:
+                clean_limits[field] = max(0.0, min(100.0, num))
+        if clean_limits:
+            disk_thresholds[mount_text] = clean_limits
 
     smart_devices = normalize_smart_device_ids(data.get("smart_devices"))
     smart_temp_warn, smart_temp_crit = smart_temperature_thresholds(
@@ -2291,7 +2311,43 @@ def normalize_monitoring_rules(raw: dict[str, Any] | str | None) -> dict[str, An
         "disabled_plugin_names": disabled_plugin_names,
         "item_rules": item_rules,
         "disabled_items": disabled_items,
+        # Regras de limiar globais aplicadas ao host (montadas no ingest, não salvas na máquina).
+        "disk_thresholds": disk_thresholds,
     }
+
+
+def apply_global_threshold_rules(
+    telemetry_conn: Any, main_conn: Any, payload: dict[str, Any], monitoring_rules: dict[str, Any],
+    machine_id: int, client_id: int,
+) -> dict[str, Any]:
+    """Sobrepõe as regras da máquina com as **Regras de limiar** que casam com o host.
+
+    A regra global vence o limiar padrão e o da máquina (padrão < máquina < regra) e
+    só alcança itens numéricos que o host realmente reporta (CPU, RAM, swap, TCP,
+    discos e métricas numéricas de plugins/scripts); hosts sem o item ficam
+    intactos. Nunca levanta: sem regras (ou em falha) devolve ``monitoring_rules``."""
+    try:
+        from monitoring_operations import threshold_rule_overrides
+        # Sem regras cadastradas a função sai após uma consulta leve (sem DDL/commit).
+        overrides = threshold_rule_overrides(
+            telemetry_conn, payload, client_id=int(client_id), main_conn=main_conn, machine_id=int(machine_id),
+        )
+    except Exception:  # noqa: BLE001 — regra de limiar nunca derruba a telemetria
+        logging.getLogger("synapse_telemetry").warning("global_threshold_rules_failed", exc_info=True)
+        return monitoring_rules
+    if not overrides or not (overrides.get("item_rules") or overrides.get("disk_thresholds")):
+        return monitoring_rules
+    rules = dict(monitoring_rules or {})
+    item_rules = normalize_agent_item_rules(rules.get("item_rules"))
+    for key, limits in overrides.get("item_rules", {}).items():
+        base = item_rules.get(key) if isinstance(item_rules.get(key), dict) else {}
+        merged = dict(base)
+        merged.update(limits)
+        item_rules[key] = merged
+    rules["item_rules"] = item_rules
+    if overrides.get("disk_thresholds"):
+        rules["disk_thresholds"] = {**dict(rules.get("disk_thresholds") or {}), **overrides["disk_thresholds"]}
+    return rules
 
 
 def format_bytes_human(num_bytes: int | float | str | None) -> str:
@@ -3599,6 +3655,7 @@ def evaluate_telemetry_health(
                         suggestion="Acompanhar o uso de swap; memória insuficiente tende a degradar o desempenho.")
 
     if enabled_metrics.get("disks", True):
+        disk_overrides = rules.get("disk_thresholds") or {}
         for disk in disks:
             if not isinstance(disk, dict):
                 continue
@@ -3609,6 +3666,11 @@ def evaluate_telemetry_health(
                 continue
             d_warn = drule["warn"] if drule else thresholds["disk_warn"]
             d_crit = drule["crit"] if drule else thresholds["disk_crit"]
+            d_override = disk_overrides.get(mount) if isinstance(disk_overrides, dict) else None
+            if isinstance(d_override, dict):
+                # Regra de limiar global vence o padrão e o limiar da máquina (padrão < máquina < regra).
+                d_warn = float(d_override.get("warn", d_warn)) if d_override.get("warn") is not None else d_warn
+                d_crit = float(d_override.get("crit", d_crit)) if d_override.get("crit") is not None else d_crit
             d_sev = drule["severity"] if drule else "CRIT"
             if d_sev == "INFO":
                 continue
@@ -3920,7 +3982,7 @@ def _record_ingest_problems(
                 seen.add(item_problem_key(machine_id, f"plugin|{name}"))
                 problems.append(plugin_problem(
                     machine_id, client_id, name, pstatus, plugin.get("summary"), host_label=_host_label,
-                    tags=_host_tags, stamp=now_iso,
+                    tags=_host_tags, stamp=now_iso, metrics=plugin.get("metrics"),
                 ))
         rules = list_threshold_rules(telemetry_conn)
         problems = apply_threshold_rules(problems, rules)
@@ -4385,6 +4447,10 @@ def ingest_encrypted_telemetry(
     monitored_services = json.loads(reg["monitored_services_json"] or "[]")
     monitored_processes = json.loads(reg["monitored_processes_json"] or "[]")
     monitoring_rules = normalize_monitoring_rules(reg["monitoring_rules_json"] or "{}")
+    # Regras de limiar globais (itens numéricos do sistema, de plugins e scripts) antes do cálculo de estado.
+    monitoring_rules = apply_global_threshold_rules(
+        telemetry_conn, main_conn, payload, monitoring_rules, int(reg["machine_id"]), int(reg["client_id"])
+    )
     _validate_rest_api_plugin_results(payload, monitoring_rules)
     # Regras por item (habilitado/desabilitado, warn/crit): o payload já segue filtrado
     # para o cálculo de estado, estatísticas e inventário armazenado.
@@ -5170,12 +5236,16 @@ def recompute_latest_overall_status(telemetry_conn: Any, reg: dict[str, Any], *,
         if not isinstance(payload, dict):
             return (previous, previous)
         payload = {key: value for key, value in payload.items() if key not in ("sca", "vuln")}
+        rules = normalize_monitoring_rules(reg.get("monitoring_rules_json") or "{}")
+        rules = apply_global_threshold_rules(
+            telemetry_conn, None, payload, rules, machine_id, _coerce_int(reg.get("client_id"))
+        )
         overall, alerts, _summary = evaluate_telemetry_health(
             payload,
             normalize_thresholds(reg.get("thresholds_json")),
             json.loads(reg.get("monitored_services_json") or "[]"),
             json.loads(reg.get("monitored_processes_json") or "[]"),
-            monitoring_rules=normalize_monitoring_rules(reg.get("monitoring_rules_json") or "{}"),
+            monitoring_rules=rules,
         )
     except Exception:
         logging.getLogger("synapse_telemetry").exception("recompute_overall_failed")

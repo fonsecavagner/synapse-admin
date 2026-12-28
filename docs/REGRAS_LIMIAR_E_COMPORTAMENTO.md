@@ -15,8 +15,8 @@ As duas ficam em **Monitoração → Administração → "Alertas e regras"**. S
 
 Quando o agente ou o coletor SNMP envia uma telemetria, o servidor faz esta sequência para cada item monitorado:
 
-1. **O agente calcula o estado com os limiares da máquina.** O agente compara o valor medido (CPU, RAM, swap, conexões TCP e discos por mountpoint) com os limiares gravados na configuração daquela máquina. Se nada foi ajustado, valem os padrões globais (por exemplo, disco WARN 80% / CRIT 90%). O agente já devolve o item como OK, WARN ou CRIT.
-2. **O servidor aplica as regras de limiar.** Elas podem elevar ou baixar a severidade de itens numéricos conforme o cliente, o host ou o rótulo.
+1. **O agente calcula o estado com os limiares da máquina.** O agente compara o valor medido (CPU, RAM, swap, conexões TCP, discos por mountpoint e as métricas numéricas dos checks de plugins e scripts) com os limiares gravados na configuração daquela máquina. Se nada foi ajustado, valem os padrões globais (por exemplo, disco WARN 80% / CRIT 90%) ou o limiar do próprio check. O agente já devolve o item como OK, WARN ou CRIT.
+2. **O servidor aplica as regras de limiar.** Para cada host, ele pega as regras que casam com o cliente, o host, os rótulos e os **itens numéricos que aquele host realmente reporta** e as usa como os limites efetivos (padrão < máquina < regra) ao recalcular o estado: disco WARN em 70% numa regra global vira alerta mesmo com o limiar da máquina em 90%, e uma métrica de plugin acima do limite da regra vira WARN/CRIT do plugin. Hosts que não têm o item não recebem nada.
 3. **O servidor aplica as regras de comportamento.** Elas decidem o que fazer com o item já avaliado: mudar a severidade, enviar ou não notificação, abrir ou não chamado, contar ou não no SLA e contar ou não na saúde do host.
 4. **A notificação passa pelas regras de notificação.** É ali que ficam o agrupamento por tempo ou quantidade, a janela de manutenção e os canais (e-mail, Telegram, webhook).
 5. **O chamado automático é aberto ou fechado.** O fechamento acontece quando o host ou item volta para OK, desde que a regra de comportamento não tenha proibido o chamado.
@@ -55,7 +55,8 @@ Se a regra 3 mudar o limite, ela prevalece sobre o valor do agente. Se nenhuma r
 | **Prioridade** | De 0 a 10.000. Em caso de empate na especificidade, **a maior vence**. O formulário sugere 200. |
 | **Host (curinga)** | Padrão de nome do host com `*` e `?`. Exemplos: `PDV-*` (todos os PDVs), `SRV-BANCO*`. Para hosts SNMP, vale o nome do alvo. |
 | **Rótulo** | Tag do host no formato `chave:valor`, por exemplo `site:matriz` ou `tipo:servidor`. |
-| **Item (regex)** | Qual item a regra afeta. Padrão `disk\|.*`, que significa discos. Também aceita `cpu`, `ram`, `swap` e `tcp`. A regex é validada ao salvar. |
+| **Itens numéricos monitorados (opcional)** | Lista de itens **com valor numérico comparável**, escolhida sem digitar nada. Vale para **todos os hosts e clientes** que tiverem o item; nos hosts sem o item a regra é simplesmente ignorada. Itens fixos: **CPU (%)**, **Memória RAM (%)**, **Swap (%)**, **Conexões TCP (total)** e **Todos os discos** (qualquer ponto de montagem). Itens dinâmicos: discos já vistos (`Disco /var`, `Disco C:`) e **cada métrica numérica de plugins e scripts** lida da última telemetria dos agentes, nativos ou próprios — por exemplo `Plugin Backup · last_backup_hours`, `Plugin Certificado · cert_days_left` (marcado "menor é pior"), `Plugin Ping · ping_loss_percent` ou um script que devolva uma contagem. Plugin ou script novo entra sozinho na lista depois do primeiro reporte com métrica numérica. Serviços, processos e itens que só têm estado (OK/WARN/CRIT) não aparecem, porque não há número a comparar. Uma regra "Memória RAM 85/92" atua na RAM de todos os servidores que reportam RAM, sem tocar em CPU ou disco. Quando você escolhe itens, o campo **Item (regex)** é ignorado. |
+| **Item (regex, avançado)** | Alternativa à lista, para casos que a lista não cobre. Padrão `disk\|.*`, que significa discos. Também aceita `cpu`, `ram`, `swap` e `tcp`. A regex é validada ao salvar. |
 | **Sentido** | **Acima é pior (max)**: crítico quando o valor é ≥ CRIT e alerta quando é ≥ WARN. É o caso de uso de disco, CPU e RAM. **Abaixo é pior (min)**: crítico quando o valor é ≤ CRIT e alerta quando é ≤ WARN. É o caso de disco livre, bateria ou disponibilidade. |
 | **WARN / CRIT** | Os valores de corte em %. O formulário sugere 70 e 95. |
 | **Ativa/desativa** | Regras desativadas são ignoradas sem precisar excluir. |
@@ -72,15 +73,21 @@ Quando várias regras casam com o mesmo item, o sistema calcula uma pontuação 
 | Padrão de host definido | 10 |
 | Rótulo definido | 5 |
 | Item com regex específica (diferente de "qualquer item") | 2 |
+| Itens escolhidos na lista do sistema (mais de um item) | 3 |
+| Um único item escolhido na lista do sistema | 4 |
 | Prioridade (só como desempate) | 1.000 − prioridade |
 
-A regra com a maior pontuação vence. Na prática, a ordem de força é **cliente > host > rótulo > item > prioridade**. Assim, uma regra "só para o cliente Banco" ganha de uma regra genérica com prioridade 10.000. Se duas regras ficarem empatadas, ganha a de maior prioridade.
+A regra com a maior pontuação vence. Na prática, a ordem de força é **cliente > host > rótulo > item > prioridade**. Entre duas regras de item, a que tem um único item escolhido ganha da que tem uma lista; as duas ganham de uma regra com regex. Assim, uma regra "só para o cliente Banco" ganha de uma regra genérica com prioridade 10.000. Se duas regras ficarem empatadas, ganha a de maior prioridade.
 
 ### 2.5 O que acontece com o item depois
 
-O servidor recalcula a severidade a partir do valor que veio no detalhe do alerta, por exemplo "disco / 92%". O item fica OK, WARN ou CRIT conforme a nova regra. Se a regra deixar o item **OK** (por exemplo, um disco abaixo do WARN da regra), o problema **desaparece** da lista e é fechado automaticamente na próxima atualização. O item fica marcado com o nome da regra que o afetou.
+O servidor recalcula a severidade a partir do valor medido (disco "/" em 92%, RAM em 87%, perda do ping em 12%). O item fica OK, WARN ou CRIT conforme a nova regra. Se a regra deixar o item **OK** (por exemplo, um disco abaixo do WARN da regra), o problema **desaparece** da lista e é fechado automaticamente na próxima atualização, e as notificações e chamados seguem a mesma severidade. O item fica marcado com o nome da regra que o afetou.
 
-Itens sem valor numérico (um processo parado, por exemplo) passam intactos pelas regras de limiar.
+Nas **métricas de plugins e scripts** vale a direção do próprio check (por exemplo, `cert_days_left` é "menor é pior"): a regra só troca o WARN e o CRIT. O problema do plugin indica qual métrica disparou, para que a regra daquele item a alcance.
+
+Sentido "Abaixo é pior (min)" gerando alerta: vale para CPU (com WARN e CRIT definidos) e métricas de plugin. Para disco, RAM, swap e TCP ele só reavalia alertas que já existem.
+
+Itens sem valor numérico (um processo parado ou um serviço fora, por exemplo) passam intactos pelas regras de limiar.
 
 ---
 
@@ -225,10 +232,10 @@ Item = `service.*mail`, modo = Pior severidade. Se qualquer regra casar e disser
 | Aspecto | Regra de limiar | Regra de comportamento |
 |---|---|---|
 | Pergunta que responde | "Qual o nível certo para este número?" | "O que fazer com este item/host?" |
-| Atua sobre | Itens com valor numérico (CPU, RAM, swap, TCP, discos) | Qualquer item ou host |
+| Atua sobre | Itens com valor numérico (CPU, RAM, swap, TCP, discos e métricas numéricas de plugins e scripts) | Qualquer item ou host |
 | Precedência | Padrão global < limiares da máquina < regra | Prioridade (menor primeiro) e modo (primeira, última, pior) |
-| Pode mudar | Severidade (para cima ou para baixo, inclusive OK) | Severidade, notificação, chamado, SLA e saúde do host |
-| Onde é aplicada | Servidor, na ingestão | Ingestão, envio de alertas, ponte de chamados e relatórios |
+| Pode mudar | Severidade (para cima ou para baixo, inclusive OK); acima do limiar efetivo gera o alerta | Severidade, notificação, chamado, SLA e saúde do host |
+| Onde é aplicada | Servidor, no cálculo do estado a cada telemetria | Ingestão, envio de alertas, ponte de chamados e relatórios |
 | Ferramenta de apoio | Tabela de regras e exclusão | Tabela de regras e simulador com host e item |
 
 ---
@@ -238,7 +245,7 @@ Item = `service.*mail`, modo = Pior severidade. Se qualquer regra casar e disser
 - Use **poucas regras, bem nomeadas**. O nome aparece no item e no simulador.
 - Prefira **regras de limiar** para números (discos, CPU, RAM) e **regras de comportamento** para políticas (o que notificar, o que abrir, o que contar).
 - Antes de usar "Não notificar" em massa, simule com um host real.
-- Se um item numérico não mudar de nível na tela depois de ajustar a máquina, confira se a **política chegou ao agente**. O painel da máquina mostra a última confirmação da política.
+- Regras de limiar valem no servidor na telemetria seguinte (até 1 minuto) e não dependem do agente estar atualizado; limiares ajustados na máquina dependem de a **política chegar ao agente** (o painel mostra a última confirmação).
 - Só administradores com permissão de editar a monitoração podem criar, alterar ou excluir regras. As ações ficam registradas na auditoria.
 
 ---

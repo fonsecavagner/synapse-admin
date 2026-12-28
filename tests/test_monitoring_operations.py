@@ -181,12 +181,20 @@ def test_normalize_maintenance_and_dependency_rules():
 
 @pytest.fixture()
 def tconn():
-    admin_dsn = os.environ.get("DATABASE_URL", "host=/var/run/postgresql dbname=postgres")
     name = f"synapse_ops_{secrets.token_hex(4)}"
-    try:
-        admin = psycopg.connect(admin_dsn, autocommit=True)
-    except Exception as exc:  # pragma: no cover
-        pytest.skip(f"PostgreSQL indisponível: {exc}")
+    admin = None
+    error: Exception | None = None
+    # Outros testes mexem em DATABASE_URL no processo inteiro; cai para o banco padrão se falhar.
+    for admin_dsn in dict.fromkeys([os.environ.get("DATABASE_URL", ""), "host=/var/run/postgresql dbname=postgres"]):
+        if not admin_dsn:
+            continue
+        try:
+            admin = psycopg.connect(admin_dsn, autocommit=True)
+            break
+        except Exception as exc:  # pragma: no cover
+            error = exc
+    if admin is None:  # pragma: no cover
+        pytest.skip(f"PostgreSQL indisponível: {error}")
     admin.execute(f'CREATE DATABASE "{name}"')
     dsn = re.sub(r"dbname=[^ ]+", f"dbname={name}", admin_dsn) if "dbname=" in admin_dsn else f"{admin_dsn} dbname={name}"
     from database import connect
@@ -312,3 +320,166 @@ def test_threshold_rules_graphs_and_native_checks_crud(tconn):
         ops.save_native_check(tconn, machine_id=1, client_id=10, kind="ping", spec={"name": "x", "host": "bad host!"})
     ops.delete_native_check(tconn, check_id)
     assert ops.list_native_checks(tconn, 1) == []
+
+
+def test_threshold_rule_by_system_items_spans_hosts_and_skips_hosts_without_item():
+    problems = [
+        {"problem_key": "a", "client_id": 1, "host_label": "PC-01", "item_key": "metric|ram", "code": "ram_warn",
+         "severity": "WARN", "value": 91.0, "tags": []},
+        {"problem_key": "b", "client_id": 2, "host_label": "DB-02", "item_key": "disk|/var", "code": "disk_warn:/var",
+         "severity": "WARN", "value": 91.0, "tags": []},
+        {"problem_key": "c", "client_id": 3, "host_label": "PC-03", "item_key": "metric|cpu", "code": "cpu_warn",
+         "severity": "WARN", "value": 91.0, "tags": []},
+    ]
+    base = {"priority": 100, "client_id": None, "host_pattern": "", "tag": "", "direction": "max", "enabled": True}
+    ram = dict(base, name="RAM 85/90", item_keys="metric|ram", item_pattern=".*", warn=85, crit=90)
+    disk_all = dict(base, name="Discos 85/95", item_keys="disk|*", item_pattern=".*", warn=85, crit=95)
+    out = ops.apply_threshold_rules(problems, [ram, disk_all])
+    # PC-01 tem RAM → CRIT; DB-02 tem disco /var → WARN (91 < 95); PC-03 só tem CPU → regra ignorada
+    assert [p["severity"] for p in out] == ["CRIT", "WARN", "WARN"]
+    assert out[0]["threshold_source"] == "RAM 85/90" and out[1]["threshold_source"] == "Discos 85/95"
+    assert "threshold_source" not in out[2]
+
+
+def test_threshold_rule_selected_items_beat_generic_regex():
+    problems = [{"problem_key": "a", "client_id": 1, "host_label": "PC-01", "item_key": "metric|ram", "code": "ram_warn",
+                 "severity": "WARN", "value": 91.0, "tags": []}]
+    base = {"priority": 100, "client_id": None, "host_pattern": "", "direction": "max", "enabled": True}
+    generic = dict(base, name="qualquer métrica", item_pattern="metric", item_keys="", warn=99, crit=100)
+    selected = dict(base, name="RAM escolhida", item_pattern=".*", item_keys=["metric|ram"], warn=85, crit=90)
+    out = ops.apply_threshold_rules(problems, [generic, selected])
+    assert out[0]["severity"] == "CRIT" and out[0]["threshold_source"] == "RAM escolhida"
+    # Mesma prioridade, regra com cliente/host específico continua vencendo (precedência existente)
+    host_rule = dict(base, name="host PC-*", host_pattern="PC-*", item_pattern="ram", item_keys="", warn=95, crit=99)
+    assert ops.apply_threshold_rules(problems, [selected, host_rule])[0]["threshold_source"] == "host PC-*"
+
+
+def test_threshold_item_keys_normalization_and_labels():
+    rule = ops.normalize_threshold_rule({"name": "x", "warn": 80, "crit": 90,
+                                         "item_keys": ["metric|RAM", "disk|/var", "metric|ram"]})
+    assert rule["item_keys"] == "metric|RAM\ndisk|/var" and rule["item_pattern"] == ".*"
+    assert ops.parse_threshold_item_keys(rule["item_keys"]) == ["metric|RAM", "disk|/var"]
+    with pytest.raises(ValueError, match="Item monitorado inválido"):
+        ops.normalize_threshold_rule({"name": "x", "warn": 1, "crit": 2, "item_keys": ["exe|x"]})
+    with pytest.raises(ValueError, match="no máximo"):
+        ops.normalize_threshold_rule({"name": "x", "warn": 1, "crit": 2, "item_keys": [f"disk|/d{i}" for i in range(51)]})
+    assert ops.threshold_item_label("metric|cpu") == "CPU (%)"
+    assert ops.threshold_item_label("disk|*") == "Todos os discos (qualquer ponto de montagem)"
+    assert ops.threshold_item_label("service|nginx") == "Serviço nginx"
+    assert ops.threshold_rule_item_text({"item_keys": "metric|ram\nmetric|cpu", "item_pattern": ".*"}) == "Itens: Memória RAM (%), CPU (%)"
+    assert ops.threshold_rule_item_text({"item_keys": "", "item_pattern": "disk\\|.*"}) == "Regex: disk\\|.*"
+    assert ops.item_key_selected("disk|/VAR", ["disk|/var"]) and not ops.item_key_selected("metric|ram", ["disk|*"])
+
+
+def test_threshold_rules_item_keys_column_and_known_items(tconn):
+    ops.ensure_operations_schema(tconn)
+    tconn.execute("ALTER TABLE monitoring_threshold_rules DROP COLUMN IF EXISTS item_keys")
+    ops.ensure_operations_schema(tconn)  # banco antigo: coluna recriada sem migração manual
+    rule_id = ops.save_threshold_rule(tconn, {"name": "Toda RAM", "item_keys": ["metric|ram"], "warn": 85, "crit": 92}, created_by="ana")
+    saved = next(r for r in ops.list_threshold_rules(tconn) if r["id"] == rule_id)
+    assert saved["item_keys"] == "metric|ram" and saved["item_pattern"] == ".*"
+    stamp = ops.utc_stamp()
+    ops.upsert_problems(tconn, [{"problem_key": "m:1|disk|/srv", "machine_id": 1, "client_id": 1, "snmp_target_name": "",
+                                 "item_key": "disk|/srv", "label": "SRV · Disco", "severity": "WARN", "code": "disk_warn:/srv",
+                                 "detail": "Disco /srv em 85%", "suggestion": "", "first_seen": stamp, "last_seen": stamp}])
+    tconn.execute("CREATE TABLE IF NOT EXISTS agent_registrations(machine_id INTEGER, monitoring_rules_json TEXT)")
+    tconn.execute("INSERT INTO agent_registrations VALUES (1, %s)", ('{"service_rules":[{"name":"sshd","enabled":true}]}',))
+    from telemetry import ensure_telemetry_schema
+    ensure_telemetry_schema(tconn)
+    plugins = [{"name": "Ping Local", "status": "OK", "metrics": [
+        {"name": "ping_loss_percent", "value": 2, "unit": "%", "warn": 20, "crit": 50, "dir": "max"},
+        {"name": "ping_rtt_ms", "value": 12, "unit": "ms"},
+    ]}, {"name": "Backup", "status": "OK", "metrics": [
+        {"name": "last_backup_hours", "value": 30, "unit": "h", "warn": 24, "crit": 48, "dir": "min"},
+    ]}, {"name": "Texto", "status": "OK", "metrics": [{"name": "estado", "value": "ativo"}]}]
+    tconn.execute("INSERT INTO telemetry_latest(machine_id,client_id,collected_at,received_at,payload_json) VALUES (1,1,'x','x',%s)",
+                  (json.dumps({"local_plugins": plugins}),))
+    keys = dict(ops.known_threshold_items(tconn))
+    assert keys["metric|cpu"] == "CPU (%)" and keys["disk|*"].startswith("Todos os discos")
+    assert keys["disk|/srv"] == "Disco /srv"
+    # Só itens numéricos: serviços/processos (só estado) ficam fora; métricas de plugins/scripts entram.
+    assert "service|sshd" not in keys
+    assert keys["plugin|Ping Local::ping_loss_percent"] == "Plugin Ping Local · ping_loss_percent"
+    assert keys["plugin|Backup::last_backup_hours"] == "Plugin Backup · last_backup_hours · menor é pior"
+    assert "plugin|Ping Local::ping_rtt_ms" in keys and "plugin|Texto::estado" not in keys
+
+
+def test_plugin_metric_rules_apply_to_any_host_and_skip_hosts_without_item():
+    base = {"priority": 100, "client_id": None, "host_pattern": "", "tag": "", "direction": "max", "enabled": True}
+    loss = dict(base, name="Perda ping 10/30", item_keys=["plugin|Ping Local::ping_loss_percent"], item_pattern=".*", warn=10, crit=30)
+    plugins = [{"name": "Ping Local", "status": "WARN", "summary": "perda 12%", "metrics": [
+        {"name": "ping_loss_percent", "value": 12, "warn": 5, "crit": 50, "dir": "max"},
+        {"name": "ping_rtt_ms", "value": 20, "warn": 100, "crit": 500},
+    ]}, {"name": "Outro", "status": "WARN", "summary": "x", "metrics": [
+        {"name": "ping_loss_percent", "value": 12, "warn": 5, "crit": 50},
+    ]}]
+    stamp = ops.utc_stamp()
+    p1 = ops.plugin_problem(1, 1, "Ping Local", "WARN", "perda 12%", host_label="PC-1", stamp=stamp, metrics=plugins[0]["metrics"])
+    p2 = ops.plugin_problem(2, 1, "Outro", "WARN", "x", host_label="PC-2", stamp=stamp, metrics=plugins[1]["metrics"])
+    assert p1["metric_keys"] == ["plugin|Ping Local::ping_loss_percent"] and p1["value"] == 12.0
+    # Regex avançado também alcança a métrica do plugin
+    regex_rule = dict(base, name="regex plugin", item_pattern="ping_loss", item_keys="", warn=1, crit=2)
+    out = ops.apply_threshold_rules([p1], [regex_rule])
+    assert out[0]["severity"] == "CRIT" and out[0]["threshold_source"] == "regex plugin"
+    out = ops.apply_threshold_rules([p1, p2], [loss])
+    # PC-1 tem a métrica (12 ≥ 10 → WARN); "Outro" é outro plugin → regra ignorada
+    assert [p["severity"] for p in out] == ["WARN", "WARN"]
+    assert out[0]["threshold_source"] == "Perda ping 10/30" and "threshold_source" not in out[1]
+    # Regra do plugin inteiro ("plugin|Ping Local") vale para qualquer métrica numérica dele
+    whole = dict(base, name="plugin todo", item_keys=["plugin|Ping Local"], item_pattern=".*", warn=99, crit=100)
+    assert ops.apply_threshold_rules([p1], [whole])[0]["severity"] == "OK"
+    # Métrica sem estado ruim não vira problema (direção e limiares do check respeitados)
+    assert ops.plugin_driving_metrics("Ping Local", [{"name": "ok", "value": 1, "warn": 5, "crit": 10}]) == []
+
+
+def test_threshold_rule_overrides_effective_limits_per_host(tconn):
+    ops.ensure_operations_schema(tconn)
+    ops.save_threshold_rule(tconn, {"name": "Discos 75/88", "item_keys": ["disk|*"], "warn": 75, "crit": 88}, created_by="ana")
+    ops.save_threshold_rule(tconn, {"name": "Perda ping 10/30", "item_keys": ["plugin|Ping Local::ping_loss_percent"],
+                                    "warn": 10, "crit": 30}, created_by="ana")
+    ops.save_threshold_rule(tconn, {"name": "RAM 85/92", "item_keys": ["metric|ram"], "warn": 85, "crit": 92}, created_by="ana")
+    payload = {
+        "cpu": {"percent": 10}, "memory": {"percent": 50, "swap_percent": 0}, "tcp_connections": {"total": 10},
+        "disks": [{"mountpoint": "/", "percent": 50}, {"mountpoint": "C:", "percent": 50}],
+        "local_plugins": [{"name": "Ping Local", "status": "OK", "metrics": [
+            {"name": "ping_loss_percent", "value": 12, "warn": 20, "crit": 50, "dir": "max"}]},
+            {"name": "Backup", "status": "OK", "metrics": [{"name": "last_backup_hours", "value": 30}]}],
+    }
+    ov = ops.threshold_rule_overrides(tconn, payload, client_id=1, host_label="PC-1", tags=[])
+    assert ov["item_rules"]["system:ram"] == {"warn": 85.0, "crit": 92.0}
+    assert ov["item_rules"]["plugin_metric:Ping Local::ping_loss_percent"] == {"warn": 10.0, "crit": 30.0}
+    assert ov["disk_thresholds"] == {"/": {"warn": 75.0, "crit": 88.0}, "C:": {"warn": 75.0, "crit": 88.0}}
+    assert sorted(ov["sources"]) == ["Discos 75/88", "Perda ping 10/30", "RAM 85/92"]
+    # Host sem CPU, disco e plugin: só o que ele reporta recebe a regra
+    ov2 = ops.threshold_rule_overrides(tconn, {"memory": {"percent": 50}}, client_id=1, host_label="SRV", tags=[])
+    assert set(ov2["item_rules"]) == {"system:ram"} and ov2["disk_thresholds"] == {}
+    # Regra de cliente só vale para aquele cliente
+    ops.save_threshold_rule(tconn, {"name": "Banco RAM", "client_id": 7, "item_keys": ["metric|ram"], "warn": 99, "crit": 99.9}, created_by="ana")
+    assert ops.threshold_rule_overrides(tconn, {"memory": {"percent": 50}}, client_id=1, host_label="SRV", tags=[])["item_rules"]["system:ram"]["warn"] == 85.0
+    assert ops.threshold_rule_overrides(tconn, {"memory": {"percent": 50}}, client_id=7, host_label="SRV", tags=[])["item_rules"]["system:ram"]["warn"] == 99.0
+
+
+def test_global_threshold_rule_drives_health_disk_and_plugin(tconn):
+    from telemetry import apply_agent_item_rules, apply_global_threshold_rules, evaluate_telemetry_health
+    ops.ensure_operations_schema(tconn)
+    ops.save_threshold_rule(tconn, {"name": "Discos 70/90", "item_keys": ["disk|*"], "warn": 70, "crit": 90}, created_by="ana")
+    ops.save_threshold_rule(tconn, {"name": "Perda ping 10/30", "item_keys": ["plugin|Ping Local::ping_loss_percent"],
+                                    "warn": 10, "crit": 30}, created_by="ana")
+    payload = {
+        "cpu": {"percent": 5}, "memory": {"percent": 30}, "tcp_connections": {"total": 5},
+        "disks": [{"mountpoint": "/", "percent": 75, "device": "/dev/sda1"}],
+        "local_plugins": [{"name": "Ping Local", "status": "OK", "summary": "ok", "metrics": [
+            {"name": "ping_loss_percent", "value": 12, "warn": 20, "crit": 50, "dir": "max"}]}],
+    }
+    rules = {"disk_rules": [{"mountpoint": "/", "warn": 90, "crit": 95}]}  # máquina mais permissiva: a regra vence
+    merged = apply_global_threshold_rules(tconn, None, payload, rules, 1, 1)
+    filtered = apply_agent_item_rules(payload, merged)
+    assert filtered["local_plugins"][0]["status"] == "WARN"
+    assert filtered["local_plugins"][0]["metrics"][0]["warn"] == 10
+    overall, alerts, _summary = evaluate_telemetry_health(
+        payload, {"cpu_warn": 80, "cpu_crit": 95, "ram_warn": 80, "ram_crit": 95,
+                  "disk_warn": 90, "disk_crit": 95, "tcp_warn": 1000, "tcp_crit": 5000}, [], [], merged)
+    codes = {a["code"] for a in alerts}
+    assert "disk_warn:/" in codes and overall == "WARN"
+    # Sem regras, nada muda
+    assert apply_global_threshold_rules(tconn, None, {"memory": {"percent": 1}}, {}, 1, 1) == {}

@@ -666,6 +666,8 @@ Esta versão aplica o plano do relatório de revisão técnica (`Revisao-Tecnica
 | **Alertas e regras** | Regras de limiar · Regras de comportamento · Alertas por Telegram e E-mail · Regra de notificação por host ou item monitorado |
 | **Segurança (SCA)** | Avaliação de Segurança (SCA · CIS, SSG, STIG e vulnerabilidades) |
 
+As subabas **Alertas e regras** e **Segurança (SCA)** aparecem somente para o administrador (regras e SCA valem para todos os clientes do servidor). Operador com edição na monitoração vê apenas **Agentes e SNMP** e **Coleta e descoberta**; o resultado de SCA de cada máquina continua em Dispositivos › Detalhes da Máquina para quem tem acesso à monitoração.
+
 Menos código roda por interação (só a subaba aberta) e a carga de dados de cada grupo (inventário, plugins, MIBs, regras, alertas) acontece apenas quando ele é aberto.
 
 **Banco de dados.** Nova revisão dos índices com a suíte carregada: todos os filtros quentes da monitoração e dos chamados têm índice (`telemetry_samples`/`snmp_samples`/`*_events` por tempo, `(machine_id, collected_at DESC)`, `(client_id, collected_at DESC)`, `monitoring_problems(machine_id|client_id, resolved_at)`, `monitoring_service_latest(machine_id, service_name)`, `monitoring_native_checks(machine_id, enabled)`, `monitoring_behavior_rules(priority, id)`, fila de notificações `(status, created_at)` e `(client_id, created_at)`, chamados `(status|client_id|machine_id, updated_at DESC, id DESC)`). Nenhum índice novo foi necessário nesta versão; a retenção em lotes e o DDL uma vez por processo da 1.6.31 continuam valendo.
@@ -705,7 +707,7 @@ Esta versão implanta o roadmap de melhorias em checks, plugins e interface da M
 
 **SLA.** Em Relatórios: disponibilidade por host (coletas dos itens com fallback nas amostras de telemetria), tempo **fora da meta** (WARN+CRIT), **manutenção excluída**, itens abaixo da meta e pior item; contagem a partir da primeira observação; exportação PDF A4 paisagem.
 
-**Regras de limiar.** Ajuste de severidade por cliente, host ou rótulo, com precedência cliente < host < rótulo < item.
+**Regras de limiar.** Ajuste de severidade por cliente, host ou rótulo, com precedência cliente < host < rótulo < item. O item pode ser escolhido na lista de **itens numéricos monitorados** (CPU, RAM, swap, TCP, todos os discos, além de discos e métricas numéricas de plugins e scripts reportadas pelos agentes), sem regex: a regra vence o limiar da máquina, vale em qualquer host que tenha o item e é ignorada nos hosts que não têm. Detalhes em `docs/REGRAS_LIMIAR_E_COMPORTAMENTO.md`.
 
 **Descoberta de itens.** Itens classificados em monitorados, não decididos (novos, recém-instalados, desligados), desaparecidos e desabilitados; aprovação inclui o item na política.
 
