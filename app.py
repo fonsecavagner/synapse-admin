@@ -52,7 +52,7 @@ from mfa import consume_recovery_code, encode_recovery_digests, generate_recover
 from ticket_email import fetch_recent_emails, format_ticket_reply_subject, move_processed_emails, normalize_client_domains, persist_incoming_tickets, test_mailbox_connection, validate_email_classification_rule, validate_mailbox_settings
 from ticket_customization import ALLOWED_VARIABLES, DEFAULT_REPLY_TEMPLATES, interpolate_ticket_reply, validate_field_name, validate_option, validate_selected_options, validate_template
 from ticket_classification import classification_fields, classification_grid, classification_label, classification_options, descendant_ids, pending_child_fields, selected_path, validate_classification
-from ticket_attachments import collect_orphaned_objects, persist_attachment, read_blob, remove_blob, ticket_attachment_scope_supported, validate_uploads
+from ticket_attachments import collect_orphaned_objects, ensure_attachment_scope_values, normalize_attachment_scope, persist_attachment, read_blob, remove_blob, ticket_attachment_scope_supported, validate_uploads
 from ticket_retention import RETENTION_PERIODS, count_expired_tickets, validate_retention_config
 from ticket_history import administrator_can_reopen_ticket, operator_can_triage, ticket_history_query, ticket_is_read_only
 from ticket_sla import ticket_sla_deadline, visible_overdue_ticket_ids
@@ -1232,7 +1232,7 @@ def _initialize_db_schema():
                 object_id BIGINT NOT NULL REFERENCES ticket_attachment_objects(id) ON DELETE RESTRICT,
                 original_filename TEXT NOT NULL CHECK(length(original_filename) BETWEEN 1 AND 180),
                 uploaded_by TEXT NOT NULL DEFAULT '',
-                scope TEXT NOT NULL DEFAULT 'internal' CHECK(scope IN ('client','internal')),
+                scope TEXT NOT NULL DEFAULT 'internal' CHECK(scope IN ('client','internal','received')),
                 created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 UNIQUE(ticket_id,object_id)
             );
@@ -1526,6 +1526,8 @@ def _initialize_db_schema():
         for method in ("Boleto", "Transferência", "PIX", "Cartão", "Débito automático", "Outro"):
             conn.execute("INSERT INTO financial_payment_methods(name,active,created_at,created_by) VALUES(%s,1,%s,'system') ON CONFLICT(name) DO NOTHING", (method, now()))
         conn.execute("INSERT INTO system_control(id,maintenance_enabled,updated_at,updated_by) VALUES(1,0,%s,'system') ON CONFLICT(id) DO NOTHING", (now(),))
+        # Bancos anteriores à 1.6.42: scope aceita 'received' (anexos vindos do cliente por e-mail).
+        ensure_attachment_scope_values(conn)
         user_count = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
         bootstrap_password = os.getenv("ADMIN_PASSWORD", "")
         if user_count == 0 and len(bootstrap_password) >= 12:
@@ -2186,6 +2188,18 @@ def send_ticket_telegram_notification(ticket_id, event_type, details="", assigne
 IMAGE_PREVIEW_MIMES = frozenset({"image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp"})
 
 
+ATTACHMENT_SCOPE_DISPLAY = {"client": "Vai ao cliente", "received": "📥 Recebido do cliente", "internal": "🔒 Interno"}
+ATTACHMENT_TIMELINE_EVENTS = {"client": "Anexo enviado com resposta", "received": "Anexo recebido do cliente", "internal": "Anexo interno adicionado"}
+
+
+def attachment_scope_display(scope) -> str:
+    return ATTACHMENT_SCOPE_DISPLAY[normalize_attachment_scope(scope)]
+
+
+def attachment_timeline_event_type(scope) -> str:
+    return ATTACHMENT_TIMELINE_EVENTS[normalize_attachment_scope(scope)]
+
+
 def attachment_is_previewable_image(mime_type, filename, content=None) -> bool:
     """Allow preview only for raster images verified by magic bytes (never SVG: scripts inside SVG)."""
     mime = str(mime_type or "").lower().strip()
@@ -2313,7 +2327,7 @@ def store_incoming_ticket_messages(messages, mailbox_key):
     for index, item in enumerate(result.get("movements", []), start=1):
         create_permission_alert("tickets", f"ticket-email-reply:{item['ticket_id']}:{timestamp}:{index}", "Nova movimentação em chamado", f"Chamado #{item['ticket_id']} recebeu uma resposta por e-mail.", "Chamados")
         send_ticket_telegram_notification(item["ticket_id"], "movement", "Nova resposta recebida por e-mail")
-    return {"created": result["created"], "duplicates": result["duplicates"], "moved": int(result.get("moved", 0)), "empty_replies": int(result.get("empty_replies", 0))}
+    return {"created": result["created"], "duplicates": result["duplicates"], "moved": int(result.get("moved", 0)), "empty_replies": int(result.get("empty_replies", 0)), "attachments": int(result.get("attachments", 0))}
 
 
 CLASSIFICATION_RECENT_DAYS = 15
@@ -5898,7 +5912,7 @@ def _render_main_page_content():
                         audit_event("TICKET_EMAIL_POSTPROCESS_FAILED", "integration", "ticket_imap", {"error_type": type(move_exc).__name__, "messages": len(messages)})
                         mailbox_processing = {"moved": 0, "copied": 0, "deferred": len(messages)}
                     audit_event("SYNC_TICKET_MAILBOX", "integration", "ticket_imap", {"read": len(messages), "messages_moved": mailbox_processing["moved"], "messages_copied": mailbox_processing["copied"], "messages_deferred": mailbox_processing["deferred"], **result})
-                    st.success(f"Sincronização concluída: {result['created']} chamado(s) criado(s); {result['moved']} resposta(s) com conteúdo novo anexada(s); {result.get('empty_replies', 0)} resposta(s) sem conteúdo novo apenas indexada(s); {result['duplicates']} mensagem(ns) já processada(s); {mailbox_processing['moved']} e-mail(s) movido(s) para Chamados Processados.")
+                    st.success(f"Sincronização concluída: {result['created']} chamado(s) criado(s); {result['moved']} resposta(s) com conteúdo novo anexada(s); {result.get('empty_replies', 0)} resposta(s) sem conteúdo novo apenas indexada(s); {result.get('attachments', 0)} e-mail(s) com anexos importados; {result['duplicates']} mensagem(ns) já processada(s); {mailbox_processing['moved']} e-mail(s) movido(s) para Chamados Processados.")
                     if mailbox_processing["deferred"]:
                         st.warning("Os chamados foram persistidos, mas algumas mensagens permaneceram na caixa de origem porque o servidor IMAP não concluiu a movimentação. O worker tentará novamente no próximo ciclo.")
                 except Exception as exc:
@@ -7315,7 +7329,7 @@ def _render_main_page_content():
                     with st.expander(f"Anexos do chamado ({len(ticket_file_rows)})"):
                         for attached_file in ticket_file_rows:
                             file_mb = int(attached_file["byte_size"]) / (1024 * 1024)
-                            scope_label = "Vai ao cliente" if str(attached_file["scope"] or "internal") == "client" else "🔒 Interno"
+                            scope_label = attachment_scope_display(attached_file["scope"])
                             st.caption(f"{attached_file['original_filename']} · {file_mb:.2f} MiB · {scope_label} · enviado por {attached_file['uploaded_by']} · {format_server_datetime(attached_file['created_at'])}")
                             preview_shown = st.session_state.get(image_preview_key) == attached_file["id"]
                             attachment_actions = st.columns([1.5, 1.3, 3.2], vertical_alignment="center")
@@ -7365,9 +7379,8 @@ def _render_main_page_content():
                     detail += "\n" + " · ".join(label for label in labels if label)
                     timeline_sources.append({"created_at": f"{machine_activity['activity_date']} {machine_activity['start_time']}", "display_at": format_local_activity_datetime(machine_activity["activity_date"], machine_activity["start_time"]), "event_type": "Atividade de máquina executada", "category": "machine_activity", "description": detail, "actor": machine_history_event["actor"] if show_complete_ticket_history and machine_history_event else "Equipe de atendimento", "source_id": machine_activity["id"]})
                 for attached_file in ticket_file_rows:
-                    file_scope = str(attached_file["scope"] or "internal")
-                    scope_label = "Vai ao cliente" if file_scope == "client" else "Interno"
-                    timeline_sources.append({"created_at": attached_file["created_at"], "event_type": "Anexo enviado com resposta" if file_scope == "client" else "Anexo interno adicionado", "category": "attachment", "description": f"{attached_file['original_filename']} · {int(attached_file['byte_size']) / (1024 * 1024):.2f} MiB · {scope_label}", "actor": attached_file["uploaded_by"], "source_id": attached_file["id"]})
+                    scope_label = attachment_scope_display(attached_file["scope"])
+                    timeline_sources.append({"created_at": attached_file["created_at"], "event_type": attachment_timeline_event_type(attached_file["scope"]), "category": "attachment", "description": f"{attached_file['original_filename']} · {int(attached_file['byte_size']) / (1024 * 1024):.2f} MiB · {scope_label}", "actor": attached_file["uploaded_by"], "source_id": attached_file["id"]})
                 visible_sources = visible_timeline_events(timeline_sources, is_admin=show_complete_ticket_history)
                 timeline_items = build_timeline(visible_sources, limit=500)
                 for item in timeline_items:

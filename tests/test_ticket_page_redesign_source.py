@@ -76,7 +76,7 @@ def test_timeline_opening_uses_short_reference_and_badges():
     assert "E-mail de abertura (ver descrição acima)" in APP
     assert "TIMELINE_KIND_LABELS" in APP and "split_signature(" in APP
     assert "Mostrar assinatura de e-mail" in APP
-    assert "Vai ao cliente" in APP and '"Interno"' in APP
+    assert 'ATTACHMENT_SCOPE_DISPLAY = {"client": "Vai ao cliente", "received": "📥 Recebido do cliente", "internal": "🔒 Interno"}' in APP
 
 
 def test_portuguese_uploader_labels_and_no_technical_texts():
@@ -100,7 +100,9 @@ def test_same_user_lock_can_be_resumed_after_reload():
 
 
 def test_attachments_have_scope_column_without_alter_table_migration():
-    assert "scope TEXT NOT NULL DEFAULT 'internal' CHECK(scope IN ('client','internal'))" in APP
+    assert "scope TEXT NOT NULL DEFAULT 'internal' CHECK(scope IN ('client','internal','received'))" in APP
+    # Bancos antigos: a migração do CHECK (sem ALTER TABLE no app) fica no módulo de anexos.
+    assert "CHECK (scope IN ('client','internal','received'))" in (ROOT / "ticket_attachments.py").read_text(encoding="utf-8")
     assert "ALTER TABLE ticket_attachments" not in APP
     assert 'persist_attachment(conn, tid, item, current_user()["username"], scope="client")' in APP
 

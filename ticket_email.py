@@ -8,10 +8,12 @@ from domain_codes import (CATEGORY_STATUS_AMBIGUOUS, CATEGORY_STATUS_DOMAIN, CAT
                           CATEGORY_STATUS_RULE)
 
 import email
+import email.errors
 import hashlib
 import html
 import imaplib
 import ipaddress
+import logging
 import re
 import ssl
 from email import policy
@@ -20,11 +22,20 @@ from urllib.parse import urlsplit
 
 from finance_integrations import _fetch_oauth_access_token
 from ticket_history import ticket_is_read_only
+import ticket_attachments
+
+logger = logging.getLogger("synapse.ticket_email")
 
 MAX_MESSAGE_BYTES = 16 * 1024 * 1024
 MAX_BODY_CHARS = 8_000
 MAX_EMAILS_PER_SYNC = 100
 PROCESSED_MAILBOX_FOLDER = "Chamados Processados"
+# Anexos recebidos por e-mail passam pela mesma validação do upload manual
+# (tipo, tamanho e conteúdo). O total por sincronização limita a memória do lote.
+MAX_EMAIL_ATTACHMENTS = 20
+MAX_SYNC_ATTACHMENT_BYTES = 64 * 1024 * 1024
+_INLINE_IMAGE_EXTENSIONS = {"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp", "image/bmp": ".bmp"}
+ATTACHMENT_NOTE_CHARS = 1_000
 
 
 def normalize_domain(value: str) -> str:
@@ -421,6 +432,8 @@ def persist_incoming_tickets(conn, messages: list[dict], mailbox_key: str, clien
     created = duplicates = moved = empty_replies = 0
     created_tickets = []
     movements = []
+    attachments_imported = 0
+    attachment_budget = {"bytes": 0}
     history_columns = {row["column_name"] for row in conn.execute("SELECT column_name FROM information_schema.columns WHERE table_schema=current_schema() AND table_name=%s", ("ticket_history",))}
     has_entry_kind = "entry_kind" in history_columns
     ticket_columns = {row["column_name"] for row in conn.execute("SELECT column_name FROM information_schema.columns WHERE table_schema=current_schema() AND table_name=%s", ("tickets",))}
@@ -512,20 +525,25 @@ def persist_incoming_tickets(conn, messages: list[dict], mailbox_key: str, clien
                 comment_query = "SELECT new_value FROM ticket_history WHERE ticket_id=%s AND event_type IN ('Comentário','Comentário recebido por e-mail','Resposta por e-mail') ORDER BY id"
             prior_content.extend(str(row["new_value"] or "") for row in conn.execute(comment_query, (ticket_id,)).fetchall())
             body = extract_new_reply_content(str(message.get("body", "")), prior_content)
+            has_attachments = bool(message.get("attachments"))
             if ticket_row and ticket_is_read_only(ticket_row["status"]):
-                if not body:
+                if not body and not has_attachments:
                     conn.execute("INSERT INTO ticket_email_messages(mailbox_key,message_id,ticket_id,received_at) VALUES(%s,%s,%s,%s)", (mailbox_key, message_id[:500], ticket_id, timestamp))
                     empty_replies += 1
                     continue
                 # Do not append to a terminal ticket. A new issue is created
                 # below using only the new, non-quoted reply text.
-                terminal_parent_reply = body
+                terminal_parent_reply = body or "(E-mail recebido com anexos, sem texto.)"
                 ancestor_tickets.clear()
             else:
                 conn.execute("INSERT INTO ticket_email_messages(mailbox_key,message_id,ticket_id,received_at) VALUES(%s,%s,%s,%s)", (mailbox_key, message_id[:500], ticket_id, timestamp))
-                if not body:
+                if not body and not has_attachments:
                     empty_replies += 1
                     continue
+                attachment_note = _import_message_attachments(conn, ticket_id, message, attachment_budget)
+                if attachment_note:
+                    attachments_imported += 1
+                    body = (body or "(E-mail recebido com anexos, sem texto.)") + "\n\n" + attachment_note
                 if has_entry_kind:
                     conn.execute("INSERT INTO ticket_history(ticket_id,event_type,old_value,new_value,actor,created_at,entry_kind) VALUES(%s,'Comentário recebido por e-mail','',%s,%s,%s,'comment')", (ticket_id, body, actor, timestamp))
                 else:
@@ -557,6 +575,10 @@ def persist_incoming_tickets(conn, messages: list[dict], mailbox_key: str, clien
             VALUES(%s,%s,%s,%s,%s,'Novo','Normal','E-mail',%s,%s,%s, %s,%s) RETURNING id""", (client_id, str(message.get("sender_name", ""))[:200], str(message.get("sender_email", ""))[:320], subject, body, categorization, categorization_note, "email", timestamp, timestamp))
         ticket_id = ticket.fetchone()["id"]
         conn.execute("INSERT INTO ticket_email_messages(mailbox_key,message_id,ticket_id,received_at) VALUES(%s,%s,%s,%s)", (mailbox_key, message_id[:500], ticket_id, timestamp))
+        attachment_note = _import_message_attachments(conn, ticket_id, message, attachment_budget)
+        if attachment_note:
+            attachments_imported += 1
+            conn.execute("UPDATE tickets SET description = description || %s WHERE id=%s", ("\n\n" + attachment_note, ticket_id))
         if has_entry_kind:
             conn.execute("INSERT INTO ticket_history(ticket_id,event_type,old_value,new_value,actor,created_at,entry_kind) VALUES(%s,'Criação','',%s,%s,%s,'system')", (ticket_id, f"Chamado recebido por e-mail; categorização: {categorization}", actor, timestamp))
         else:
@@ -564,7 +586,7 @@ def persist_incoming_tickets(conn, messages: list[dict], mailbox_key: str, clien
         audit_callback(ticket_id, client_id, categorization, hashlib.sha256(message_id.encode("utf-8")).hexdigest()[:16])
         created_tickets.append({"ticket_id": ticket_id})
         created += 1
-    return {"created": created, "duplicates": duplicates, "empty_replies": empty_replies, "tickets": created_tickets, "movements": movements, "moved": moved}
+    return {"created": created, "duplicates": duplicates, "empty_replies": empty_replies, "tickets": created_tickets, "movements": movements, "moved": moved, "attachments": attachments_imported}
 
 
 def _decode_part(part) -> str:
@@ -596,6 +618,92 @@ def _message_body(message) -> str:
     return re.sub(r"\n{3,}", "\n\n", text).strip()[:MAX_BODY_CHARS]
 
 
+def _extract_attachments(message) -> list[dict]:
+    """Return raw parts that are real attachments (body text/html parts excluded).
+
+    Nothing is validated here: bytes are kept in memory only until
+    persist_incoming_tickets applies ticket_attachments.validate_upload().
+    """
+    attachments: list[dict] = []
+    if not message.is_multipart():
+        return attachments
+    for part in message.walk():
+        if part.is_multipart() or len(attachments) >= MAX_EMAIL_ATTACHMENTS:
+            continue
+        disposition = str(part.get("Content-Disposition") or "").split(";")[0].strip().lower()
+        content_type = str(part.get_content_type() or "").lower()
+        try:
+            filename = str(part.get_filename() or "").strip()
+        except (UnicodeError, ValueError, email.errors.HeaderParseError):
+            filename = ""
+        is_inline = disposition == "inline"
+        if not filename:
+            if is_inline and content_type in _INLINE_IMAGE_EXTENSIONS:
+                # Imagem colada no corpo (cid): guarda com nome neutro.
+                filename = f"imagem-inline-{len(attachments) + 1}{_INLINE_IMAGE_EXTENSIONS[content_type]}"
+            else:
+                continue  # corpo (text/plain, text/html) ou parte sem nome
+        if content_type in {"text/plain", "text/html"} and not is_inline and disposition != "attachment":
+            continue  # corpo em texto/HTML (sem nome ou alternativa do corpo)
+        try:
+            content = part.get_payload(decode=True)
+        except (ValueError, email.errors.MessageError, UnicodeError):
+            continue
+        if not isinstance(content, bytes) or not content:
+            continue
+        attachments.append({"filename": filename, "content": content, "content_type": content_type, "is_inline": is_inline})
+    return attachments
+
+
+def _import_message_attachments(conn, ticket_id: int, message: dict, budget: dict) -> str:
+    """Validate, store and link the e-mail attachments of one message to a ticket.
+
+    Same rules as the manual upload (ticket_attachments.validate_upload). Files that
+    fail stay out of the ticket and are reported by name and reason; the e-mail is
+    never lost because of one bad attachment. Returns the note for the ticket text.
+    """
+    attachments = message.get("attachments") or []
+    note = str(message.get("attachments_note") or "").strip()
+    if not attachments and not note:
+        return ""
+    try:
+        scope = "received" if ticket_attachments.ensure_attachment_scope_values(conn) else "client"
+    except Exception:  # noqa: BLE001 — sem a migração o anexo fica como "Vai ao cliente"
+        logger.warning("Não foi possível preparar o escopo 'received' de anexos; usando 'client'.", exc_info=True)
+        scope = "client"
+    sender = str(message.get("sender_email") or "e-mail")[:200]
+    saved: list[str] = []
+    skipped: list[str] = []
+    for item in attachments:
+        name = str(item.get("filename") or "").strip()[:180] or "arquivo sem nome"
+        content = item.get("content") or b""
+        if budget["bytes"] + len(content) > MAX_SYNC_ATTACHMENT_BYTES:
+            skipped.append(f"{name} (limite de anexos por sincronização)")
+            continue
+        try:
+            upload = ticket_attachments.validate_upload(name, content)
+        except ValueError as exc:
+            skipped.append(f"{name} ({exc})")
+            continue
+        budget["bytes"] += len(content)
+        try:
+            linked, attachment_id = ticket_attachments.persist_attachment(conn, int(ticket_id), upload, sender, scope=scope)
+        except Exception:  # noqa: BLE001 — disco/objeto inválido não impede o chamado
+            logger.warning("Falha ao armazenar anexo %r do chamado %s.", upload["filename"], ticket_id, exc_info=True)
+            skipped.append(f"{name} (falha ao armazenar)")
+            continue
+        if linked:
+            saved.append(upload["filename"])
+    parts = []
+    if saved:
+        parts.append("Anexos recebidos: " + ", ".join(saved))
+    if skipped:
+        parts.append("Anexos ignorados: " + "; ".join(skipped))
+    if note:
+        parts.append(note)
+    return " · ".join(parts)[:ATTACHMENT_NOTE_CHARS]
+
+
 def parse_email(raw: bytes) -> dict:
     if not raw or len(raw) > MAX_MESSAGE_BYTES:
         raise ValueError("Mensagem vazia ou maior que o limite de 16 MiB.")
@@ -621,6 +729,7 @@ def parse_email(raw: bytes) -> dict:
         "reply_to": str(message.get("Reply-To", "") or "")[:320],
         "subject": subject,
         "body": _message_body(message),
+        "attachments": _extract_attachments(message),
     }
 
 
@@ -762,6 +871,7 @@ def fetch_recent_emails(config: dict, *, limit: int = MAX_EMAILS_PER_SYNC, timeo
             return []
         uids = data[0].split()[-limit:]
         results = []
+        attachment_budget = MAX_SYNC_ATTACHMENT_BYTES
         for uid in uids:
             status, fetched = client.uid("fetch", uid, "(BODY.PEEK[] RFC822.SIZE)")
             if status != "OK":
@@ -776,10 +886,21 @@ def fetch_recent_emails(config: dict, *, limit: int = MAX_EMAILS_PER_SYNC, timeo
             if raw is None:
                 continue
             try:
-                results.append({**parse_email(raw), "uid": uid.decode("ascii", "ignore")})
+                parsed = parse_email(raw)
             except (ValueError, email.errors.MessageError, UnicodeError):
                 # A malformed/oversized single message must not abort the sync batch.
                 continue
+            pending = sum(len(item.get("content") or b"") for item in parsed.get("attachments") or [])
+            if pending > attachment_budget:
+                # Mantém a memória do lote limitada; o texto do e-mail continua sendo importado.
+                parsed["attachments"] = []
+                parsed["attachments_note"] = (
+                    "Anexos não importados: limite de 64 MiB de anexos por sincronização atingido. "
+                    "Ajuste o limite de mensagens por execução ou importe manualmente da caixa de e-mail."
+                )
+            else:
+                attachment_budget -= pending
+            results.append({**parsed, "uid": uid.decode("ascii", "ignore")})
         return results
     except (imaplib.IMAP4.error, OSError, ssl.SSLError) as exc:
         raise RuntimeError("Não foi possível ler a caixa IMAP. Confira rede, servidor, pasta e autenticação.") from exc

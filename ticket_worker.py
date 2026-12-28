@@ -292,6 +292,7 @@ def poll_once(db_path=None, *, fetcher=None, notifier=None, movement_notifier=No
         "created": int(result["created"]),
         "duplicates": int(result["duplicates"]),
         "empty_replies": int(result.get("empty_replies", 0)),
+        "attachments": int(result.get("attachments", 0)),
         "ticket_ids": ticket_ids,
         "movements": movement_ids,
         "mail_moved": int(mailbox_processing.get("moved", 0)),

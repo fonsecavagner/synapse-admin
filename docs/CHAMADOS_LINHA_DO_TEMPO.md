@@ -1,6 +1,6 @@
 # Linha do tempo e tempo de atendimento dos chamados
 
-A timeline e o histórico completo aparecem em ordem decrescente: o evento mais recente fica no topo. Administradores veem todos os eventos, incluindo e-mails, anexos e alterações administrativas/sistêmicas. Operadores veem somente comentários e atividades, incluindo atividades de máquina vinculadas; eventos administrativos e anexos não são expostos a esses perfis.
+A timeline e o histórico completo aparecem em ordem decrescente: o evento mais recente fica no topo. Administradores veem todos os eventos, incluindo e-mails, anexos (enviados, recebidos do cliente por e-mail ou internos) e alterações administrativas/sistêmicas. Operadores veem somente comentários e atividades, incluindo atividades de máquina vinculadas; eventos administrativos e anexos não são expostos a esses perfis.
 
 O indicador **Tempo de atendimento** soma as durações das atividades do chamado e da atividade de máquina vinculada. A duração deriva da diferença entre início e fim gravados; intervalos inválidos não contribuem. A tela **Relatórios** também oferece período, detalhamento classificável e CSV, sujeito às permissões de acesso por cliente.
 

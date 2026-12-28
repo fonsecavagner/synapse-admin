@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import psycopg.sql as psycopg_sql
 import re
 import stat
 import tempfile
@@ -124,6 +125,7 @@ def _validate_content(ext: str, content: bytes) -> None:
 
 
 def validate_upload(name: str, content: bytes) -> dict:
+    """Validate one file; the same rules apply to manual uploads and e-mail imports."""
     safe_name = sanitize_original_filename(name)
     ext = Path(safe_name).suffix.lower()
     if ext not in ALLOWED_MIME_BY_EXTENSION:
@@ -215,9 +217,50 @@ def read_blob(storage_key: str, expected_sha256: str, expected_size: int) -> byt
     return content
 
 
-ATTACHMENT_SCOPES = {"client": "Vai ao cliente", "internal": "Interno"}
+# client   → anexo enviado junto com uma resposta por e-mail ao solicitante
+# received → anexo que chegou do solicitante por e-mail (nunca é enviado sozinho)
+# internal → arquivo só do chamado (nunca sai por e-mail)
+ATTACHMENT_SCOPES = {"client": "Vai ao cliente", "received": "Recebido do cliente", "internal": "Interno"}
+ATTACHMENT_SCOPE_CODES = ("client", "internal", "received")
 
 _SCOPE_COLUMN_SUPPORTED: bool | None = None
+_SCOPE_CHECK_SUPPORTED: bool | None = None
+
+def ensure_attachment_scope_values(conn) -> bool:
+    """Make sure ticket_attachments.scope accepts 'received' (idempotent, cached per process).
+
+    Bancos criados antes da 1.6.42 têm CHECK(scope IN ('client','internal')). A
+    restrição é substituída sem tocar nas linhas; falhas aqui não interrompem a
+    importação de e-mail (o anexo fica como interno, nunca sai ao cliente).
+    """
+    global _SCOPE_CHECK_SUPPORTED, _SCOPE_COLUMN_SUPPORTED
+    if _SCOPE_CHECK_SUPPORTED:
+        return True
+    exists = conn.execute("SELECT 1 FROM information_schema.tables WHERE table_schema=current_schema() AND table_name='ticket_attachments'").fetchone()
+    if not exists:
+        return False  # tabela ainda não criada: o esquema principal usa o CHECK novo
+    checks = conn.execute(
+        "SELECT c.conname, pg_get_constraintdef(c.oid) AS definition FROM pg_constraint c "
+        "JOIN pg_class t ON t.oid=c.conrelid JOIN pg_namespace n ON n.oid=t.relnamespace "
+        "WHERE n.nspname=current_schema() AND t.relname='ticket_attachments' AND c.contype='c' "
+        "AND pg_get_constraintdef(c.oid) ILIKE '%%scope%%'"
+    ).fetchall()
+    def _value(row, index, name):
+        try:
+            return row[name]
+        except (KeyError, TypeError, IndexError):
+            return row[index]
+
+    definitions = [str(_value(row, 1, "definition")) for row in checks]
+    if definitions and all("'received'" in definition for definition in definitions):
+        _SCOPE_CHECK_SUPPORTED = True
+        return True
+    for row in checks:
+        conn.execute(psycopg_sql.SQL("ALTER TABLE ticket_attachments DROP CONSTRAINT {}").format(psycopg_sql.Identifier(str(_value(row, 0, "conname")))))
+    conn.execute("ALTER TABLE ticket_attachments ADD CONSTRAINT ticket_attachments_scope_check CHECK (scope IN ('client','internal','received'))")
+    _SCOPE_CHECK_SUPPORTED = True
+    _SCOPE_COLUMN_SUPPORTED = True
+    return True
 
 
 def ticket_attachment_scope_supported(conn) -> bool:
@@ -239,8 +282,13 @@ def ticket_attachment_scope_supported(conn) -> bool:
 
 
 def normalize_attachment_scope(scope: Any) -> str:
-    """Only 'client' or 'internal'; anything else stays internal (never sent by e-mail)."""
-    return "client" if str(scope or "").strip().lower() == "client" else "internal"
+    """Only 'client', 'received' or 'internal'; anything else stays internal (never sent by e-mail)."""
+    value = str(scope or "").strip().lower()
+    return value if value in ATTACHMENT_SCOPES else "internal"
+
+
+def attachment_scope_label(scope: Any) -> str:
+    return ATTACHMENT_SCOPES[normalize_attachment_scope(scope)]
 
 
 def persist_attachment(conn, ticket_id: int, upload: dict, username: str, scope: str = "internal") -> tuple[bool, int | None]:

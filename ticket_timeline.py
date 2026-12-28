@@ -136,7 +136,7 @@ CLIENT_SENT_EVENTS = (
     "Aviso ao cliente enviado",
 )
 CLIENT_SENT_PREFIXES = ("Resposta ao cliente", "Anexo enviado")
-RECEIVED_EVENT_PREFIXES = ("E-mail recebido", "Comentário recebido", "Resposta recebida")
+RECEIVED_EVENT_PREFIXES = ("E-mail recebido", "Comentário recebido", "Resposta recebida", "Anexo recebido")
 INTERNAL_PREFIXES = ("Atividade", "Comentário", "Anexo interno", "Nota")
 
 TIMELINE_KIND_LABELS = {
