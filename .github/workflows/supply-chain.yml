@@ -31,7 +31,12 @@ jobs:
       - name: Vulnerability audit
         run: |
           python -m pip install pip-audit
-          pip-audit -r requirements.lock --strict
+          # Isenções temporárias (revisar a cada atualização do Pillow; ver docs/DEPENDENCIAS_ISENCOES.md):
+          # - GHSA-rr9w-vmjp-9cg9 (CVE-2026-137940): Pillow <= 13.0.0, ImageMath com divisão/módulo
+          #   pode causar exceção de hardware. Ainda sem versão corrigida publicada; o Synapse não usa
+          #   ImageMath. Remover a isenção quando sair a Pillow 13.0.1 e atualizar requirements.lock.
+          #   O teste tests/test_supply_chain_ignores.py impede isenções sem documentação ou fora desta lista.
+          pip-audit -r requirements.lock --strict --ignore-vuln GHSA-rr9w-vmjp-9cg9
       - name: License policy check
         run: |
           python -m pip install pip-licenses
