@@ -41,8 +41,7 @@ A distribuição é destinada à **instalação nova** e cria os schemas `app` e
 | **CRM** | Oportunidades comerciais e Propostas com editor, modelos, link público e aceite. |
 | **Financeiro** | Sete abas de acompanhamento manual: faturas/NFS-e, contratos/cobranças, lançamentos, OFX, conciliação, meios de pagamento e relatórios. |
 | **Relatórios** | PDFs de cadastros, contratos, chamados, atividades por data (mais antigas primeiro por padrão) e monitoração autorizada. |
-| **Minha Empresa** | Dados da prestadora e identidade visual dos relatórios. |
-| **Configurações** | Usuários, HTTPS, auditoria, SMTP/assinaturas, chamados por email, campos/respostas, Telegram, notificações internas, backup/restauração e licenças. |
+| **Configurações** | (admin) Minha Empresa, Usuários, HTTPS, auditoria, SMTP/assinaturas, chamados por email, campos/respostas, Telegram, notificações internas, backup/restauração e licenças. |
 
 O menu muda com o perfil e as permissões. Configurações também permite escolher tema e paleta por usuário. Não há acesso por botão sem verificação no servidor.
 
@@ -70,7 +69,7 @@ Regras de notificação escolhem clientes/hosts/tags/items, têm IDs de cinco d�
 
 ## Requisitos e limites importantes
 
-**Servidor:** Python **3.12+**, `venv`, `pip`, PostgreSQL e clientes `pg_dump`/`pg_restore`. OpenSSL é exigido no launcher Linux para validar certificado TLS. Produção deve ter TLS, conexão protegida e permissões de arquivos corretas. Dimensionamento testado com agentes reais: até 50 agentes 2 vCPUs/2–4 GB; 50–200 2–4 vCPUs/4–8 GB; 200–400 4 vCPUs/8–12 GB; 400–800 4–8 vCPUs/12–16 GB; 800–2 000+ 8–16 vCPUs/16–32 GB (SSD). Depois de instalar, rode `scripts/install_protection.sh` (ufw ou iptables, fail2ban, sysctl, systemd) e `scripts/server_security_audit.py`.
+**Servidor:** Python **3.12+**, `venv`, `pip`, PostgreSQL e clientes `pg_dump`/`pg_restore`. **PostgreSQL com TimescaleDB desde o início:** recomendado para toda instalação nova, inclusive pequenas. Instale a extensão antes do primeiro acesso ao sistema: o histórico de telemetria nasce já como hypertable e comprimido (cerca de 15 vezes menos disco; 826 MB → 56 MB por dia com 1 000 hosts), e a retenção descarta blocos vencidos sem `DELETE`. Sem a extensão tudo funciona, mas o histórico cresce sem compressão; ligá-la depois também funciona, porque o app converte o histórico existente na inicialização. A extensão é criada uma vez pelo administrador do PostgreSQL (requer superusuário). OpenSSL é exigido no launcher Linux para validar certificado TLS. Produção deve ter TLS, conexão protegida e permissões de arquivos corretas. Dimensionamento testado com agentes reais: até 50 agentes 2 vCPUs/2–4 GB; 50–200 2–4 vCPUs/4–8 GB; 200–400 4 vCPUs/8–12 GB; 400–800 4–8 vCPUs/12–16 GB; 800–2 000+ 8–16 vCPUs/16–32 GB (SSD). Depois de instalar, rode `scripts/install_protection.sh` (ufw ou iptables, fail2ban, sysctl, systemd) e `scripts/server_security_audit.py`.
 
 **Agentes:** binário compatível com SO/arquitetura, privilégio administrativo para instalação/serviço e relógio sincronizado com diferença máxima de **±5 minutos**. Saída HTTPS da máquina cliente para a API de agentes, sem abrir porta de entrada no cliente. O binário é estático; scripts podem precisar de shell/PowerShell/Python.
 
@@ -84,6 +83,11 @@ Siga o [guia do servidor](docs/INSTALACAO_SERVIDOR_E_CONFIGURACAO.md) antes de i
 sudo apt install python3-venv python3-pip postgresql postgresql-client unzip
 sudo -u postgres createuser --login synapse
 sudo -u postgres createdb --owner=synapse synapse_admin
+# Recomendado: TimescaleDB desde o início (use a versão igual à do PostgreSQL, ex.: -16)
+sudo apt install timescaledb-2-postgresql-16
+sudo -u postgres psql -c "ALTER SYSTEM SET shared_preload_libraries='timescaledb';"
+sudo systemctl restart postgresql
+sudo -u postgres psql -d synapse_admin -c "CREATE EXTENSION IF NOT EXISTS timescaledb;"
 sudo mkdir -p /opt/Synapse
 sudo chown -R "$USER":"$USER" /opt/Synapse
 cd /opt/Synapse

@@ -1,5 +1,7 @@
 > **Backend de banco de dados:** somente PostgreSQL é suportado. Configure uma instância/schema PostgreSQL isolado para testes; não use o banco de produção.
 
+> **Recomendado: PostgreSQL com a extensão TimescaleDB desde o início.** Toda instalação nova deve criar a extensão antes do primeiro acesso ao sistema. Assim o histórico de telemetria já é gravado em hypertables comprimidos (cerca de 15 vezes menos disco) e a retenção apaga blocos vencidos com `drop_chunks`, sem `DELETE`. Ligar a extensão mais tarde também funciona: na inicialização seguinte o app converte o histórico existente em segundo plano (trava de advisory lock e conversão em lotes), e um backup de qualquer época restaura normalmente.
+
 # Instalação do Servidor e Configurações Iniciais
 
 Este guia descreve como instalar, proteger e realizar a configuração inicial do servidor **Synapse Admin** em ambiente Linux (recomendado para produção) ou Windows (uso local ou atrás de proxy reverso HTTPS).
@@ -10,7 +12,7 @@ Este guia descreve como instalar, proteger e realizar a configuração inicial d
 
 - **Sistema operacional:** Linux 64 bits (`amd64` ou `arm64`, ex.: Debian 12+, Ubuntu 22.04+, Rocky/AlmaLinux 9+) recomendado para produção com `./run_https.sh`. Windows 10/11 ou Server é suportado para execução local ou atrás de proxy reverso TLS.
 - **Python:** `3.12` ou superior com módulo `venv` e `pip` (a aplicação usa `datetime.UTC`, disponível a partir do 3.11; o `requirements.lock` é gerado com 3.12).
-- **PostgreSQL:** servidor local com schemas `app` e `telemetry`; os utilitários cliente `pg_dump` e `pg_restore` são necessários para backups/restaurações.
+- **PostgreSQL:** servidor local com schemas `app` e `telemetry`; os utilitários cliente `pg_dump` e `pg_restore` são necessários para backups/restaurações. **TimescaleDB (recomendado desde a instalação):** extensão criada uma vez pelo administrador do PostgreSQL (requer superusuário); o usuário do app não precisa desse privilégio depois.
 - **OpenSSL CLI:** obrigatório no Linux/macOS para validação automática do par de certificado/chave TLS pelo `./run_https.sh`.
 - **Recursos recomendados (testados com agentes reais):**
   - até 50 agentes ou hosts: 2 vCPUs, 2–4 GB de RAM e 20 GB de disco SSD;
@@ -46,6 +48,14 @@ sudo apt install python3-venv python3-pip postgresql postgresql-client unzip
 getent passwd synapse >/dev/null || sudo useradd --system --home /opt/Synapse --shell /usr/sbin/nologin synapse
 sudo -u postgres createuser --login synapse
 sudo -u postgres createdb --owner=synapse synapse_admin
+
+# Recomendado: TimescaleDB desde o início (compressão por coluna do histórico de telemetria).
+# O usuário do app NÃO pode criar a extensão; ela é criada uma vez pelo administrador do PostgreSQL.
+# Execute estes comandos ANTES da primeira inicialização do app para que o histórico nasça comprimido.
+sudo apt install timescaledb-2-postgresql-16   # use a versão igual à do PostgreSQL
+sudo -u postgres psql -c "ALTER SYSTEM SET shared_preload_libraries='timescaledb';"   # requer reinício
+sudo systemctl restart postgresql
+sudo -u postgres psql -d synapse_admin -c "CREATE EXTENSION IF NOT EXISTS timescaledb;"
 
 # Exemplo no caminho esperado pelas unidades systemd incluídas
 sudo mkdir -p /opt/Synapse
@@ -245,7 +255,7 @@ Se precisar da API de agentes Go ou dos workers em paralelo no Windows, inicie e
 Após ativar o HTTPS e autenticar como administrador, siga esta ordem para deixar o sistema pronto para operação:
 
 1. **Ativar e guardar códigos de recuperação do MFA:** no primeiro login, escaneie o QR Code no aplicativo autenticador (Google Authenticator, Authy, FreeOTP, Bitwarden etc.) e guarde os códigos de recuperação em local seguro (eles são exibidos uma única vez).
-2. **Cadastrar sua empresa (`Minha Empresa`):** informe razão social, nome fantasia, CNPJ, telefone, e-mail e endereço. Esses dados alimentam relatórios e propostas comerciais.
+2. **Cadastrar sua empresa (`Configurações → Minha Empresa`, só administrador):** informe razão social, nome fantasia, CNPJ, telefone, e-mail e endereço. Esses dados alimentam relatórios e propostas comerciais.
 3. **Personalizar relatórios (`Relatórios → Personalização do relatório`):** envie o logo da empresa (PNG/JPEG até 2 MB) e defina o título padrão dos PDFs. O mesmo logo será reaproveitado nas propostas e nos relatórios de monitoração.
 4. **Configurar Backup automático (`Configurações → Backup e restauração`):**
    - Defina periodicidade (**semanal** ou **mensal**), pasta local absoluta de destino, máximo de cópias, prazo de retenção (até 5 anos) e cota de espaço em MB (o alerta dispara ao atingir 90%).

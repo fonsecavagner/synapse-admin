@@ -72,6 +72,9 @@ Copie a distribuição/clone para `/opt/Synapse` antes de instalar as dependênc
 | `SESSION_COOKIE_SECURE` | Indica HTTPS; usar somente quando todo acesso externo exigir HTTPS, especialmente com proxy. |
 | `SYNAPSE_AGENT_API_ENABLED`, `SYNAPSE_AGENT_API_BIND`, `SYNAPSE_AGENT_API_PORT`, `SYNAPSE_AGENT_API_TLS` | API de agentes; padrão HTTPS 8766. Bind 0.0.0.0 para agentes externos/VPN. |
 | `SYNAPSE_TELEMETRY_RETENTION_DAYS` | Histórico de telemetria: 30, 60, 120, 365 ou 730 dias; padrão 30. |
+| `SYNAPSE_TIMESCALEDB` | `auto` (padrão) usa o TimescaleDB quando a extensão existe no banco (hypertables + compressão ≈15x); `off` desliga. Recomenda-se criar a extensão antes do primeiro acesso (ver §13). |
+| `SYNAPSE_TIMESCALEDB_MAX_ROWS` | Linhas acima das quais a conversão automática é adiada (padrão 5 000 000); use `python telemetry_timescale.py --migrate`. |
+| `SYNAPSE_TIMESCALEDB_COMPRESS_AFTER` | Idade mínima de um chunk para compressão (padrão `1 day`; `0` desliga). |
 | `SYNAPSE_SECURITY_EVENT_RETENTION_DAYS` | Histórico de eventos de segurança/alertas: padrão 90 dias; 0 desabilita expurgo. |
 | `SYNAPSE_AUTO_BACKUP_KEY` | Chave dedicada opcional para automação sem senha própria configurada na interface. |
 | `SYNAPSE_LOG_DIR` | Diretório dos logs do Synapse; padrão `/var/log/synapse-admin` (sem acesso, usa `<pasta do projeto>/logs`). |
@@ -207,7 +210,7 @@ OFX 1.x/2.x é limitado a **10 MB/50.000 transações únicas**, FITID obrigató
 
 ### Relatórios e Minha empresa
 
-Relatórios fornece PDFs de clientes, máquinas, contratos, atividades, chamados e monitoração autorizados. Atividades do cliente são ordenadas por data e hora, da mais antiga para a mais nova (opção *Mais recentes primeiro* só se selecionada no relatório), com filtro de período. Saída usa título/empresa/logo, data-hora do servidor e páginas. **Minha Empresa** mantém dados cadastrais/endereço/contatos da prestadora e configuração dos PDFs; o admin é quem administra essas configurações.
+Relatórios fornece PDFs de clientes, máquinas, contratos, atividades, chamados e monitoração autorizados. Atividades do cliente são ordenadas por data e hora, da mais antiga para a mais nova (opção *Mais recentes primeiro* só se selecionada no relatório), com filtro de período. Saída usa título/empresa/logo, data-hora do servidor e páginas. **Configurações → Minha Empresa** (somente administrador, acima de Usuários) mantém dados cadastrais/endereço/contatos da prestadora e configuração dos PDFs; o admin é quem administra essas configurações.
 
 ## 9. Monitoração e dashboards
 
@@ -394,6 +397,10 @@ A API de agentes registra eventos diagnósticos no caminho `AGENT_API_LOG` e o l
 Na tela **Backup e Restauração**, defina senha, armazenamento e limite, crie o backup, habilite programação/frequência/retenção e acompanhe última/próxima execução e espaço da pasta. `backup_worker.py` executa automação e retenção; a unidade systemd dedicada pode executá-lo separadamente. A chave opcional `SYNAPSE_AUTO_BACKUP_KEY` permite automação sem senha salva na interface. Teste a leitura e restauração em instalação separada.
 
 Restauração pela aplicação exige **manutenção habilitada**, arquivo `.enc` e senha original. O fluxo usa `pg_restore --exit-on-error --single-transaction --clean --if-exists`, substitui os dados e exige confirmação do administrador. Não restaurar em banco de produção durante ensaio. **Recriar banco** exige digitar `RECRIAR` e é destrutivo; não é operação rotineira de reparo.
+
+**TimescaleDB desde o início (recomendado).** Crie a extensão no banco novo antes do primeiro acesso ao sistema: `sudo -u postgres psql -d synapse_admin -c "CREATE EXTENSION IF NOT EXISTS timescaledb;"`, com `shared_preload_libraries='timescaledb'` e reinício do PostgreSQL. O histórico nasce em hypertables comprimidos (826 MB → 56 MB por dia com 1 000 hosts) e a retenção apaga blocos vencidos sem `DELETE`. Sem ela o sistema funciona igual, mas sem compressão; habilitá-la depois converte o histórico existente na inicialização, em lotes, sem bloquear o uso.
+
+**TimescaleDB e compatibilidade de backups.** Quando `telemetry_samples` e/ou `telemetry_events` são hypertables, um `pg_dump` com filtro de schema não exportaria os dados delas (eles ficam nos chunks de `_timescaledb_internal`). Por isso o backup passa a ser um *bundle portátil*: `base.dump` (pg_dump sem as hypertables), `tables.sql` (DDL delas como tabelas comuns) e `<tabela>.copy.gz` (dados por `COPY`), tudo dentro do mesmo arquivo cifrado. A restauração recria tabelas comuns, carrega os dados numa única transação e, se o banco tiver a extensão, reconverte em hypertables e recria a política de compressão. Assim, backups antigos (formato único) restauram em instalações com TimescaleDB e backups novos restauram em instalações sem ele. Antes do `pg_restore`, o app remove hypertables existentes com `DROP TABLE`, porque `--clean` usa `ALTER TABLE ONLY`, que hypertables não aceitam; se a restauração falhar, o backup de segurança feito imediatamente antes é reposto. A retenção (`SYNAPSE_TELEMETRY_RETENTION_DAYS`) descarta chunks vencidos com `drop_chunks`, sem `DELETE` (que falha em chunks comprimidos). Comandos de apoio: `python telemetry_timescale.py --status` e `python telemetry_timescale.py --migrate`.
 
 Backups guardam configurações/segredos cifrados. Sem a senha e chave corretas não há recuperação. A fila do agente e `config.json` são separados do backup do banco: proteja os arquivos do cliente e não os apague em manutenção. O conteúdo da fila e chaves privadas não devem ser compartilhados em suporte.
 

@@ -2,7 +2,7 @@
 
 ## Objetivo e navegação
 
-O Synapse Admin reúne clientes, máquinas, acessos, atendimento, monitoração, CRM, propostas e acompanhamento financeiro. A barra lateral mostra **Clientes**, **Máquinas**, **Acessos**, **Chamados**, **Monitoração**, **CRM**, **Financeiro**, **Relatórios**, **Minha Empresa** e os grupos de **Configurações** liberados para a conta.
+O Synapse Admin reúne clientes, máquinas, acessos, atendimento, monitoração, CRM, propostas e acompanhamento financeiro. A barra lateral mostra **Clientes**, **Máquinas**, **Acessos**, **Chamados**, **Monitoração**, **CRM**, **Financeiro**, **Relatórios** e os grupos de **Configurações** liberados para a conta. Para o administrador, **Minha Empresa** fica dentro de **Configurações**, acima de **Usuários**.
 
 Clientes abre uma lista de cartões. Máquinas e Acessos mantêm rotas internas de cadastro/edição; **Cadastrar** e **Editar** abrem os formulários da própria lista e **Cancelar**/salvar retorna aos cartões. Configurações é expansível e exibe os submenus conforme a permissão.
 
@@ -309,9 +309,17 @@ O PDF usa empresa, título e logo configurados em **Minha empresa**, com data/ho
 
 ## Minha empresa
 
-**Minha Empresa** mantém nome fantasia, razão social, CNPJ, inscrições, regime, descrição de serviço, contato, e-mail, telefone, WhatsApp, site, endereço e observações. Defina **Título de relatório** e envie **Logo** PNG/JPEG. Salve separadamente para persistir cadastro e identidade visual dos relatórios.
+**Configurações → Minha Empresa** (somente administrador) mantém nome fantasia, razão social, CNPJ, inscrições, regime, descrição de serviço, contato, e-mail, telefone, WhatsApp, site, endereço e observações. Defina **Título de relatório** e envie **Logo** PNG/JPEG. Salve separadamente para persistir cadastro e identidade visual dos relatórios.
 
 ## Configurações — submenus e operações
+
+O menu **Configurações** aparece na ordem abaixo. Operador e visualizador veem apenas **Licenças** e **Personalizar Interface**.
+
+1. **Minha Empresa** (somente administrador) — dados da prestadora e identidade visual dos PDFs.
+2. **Usuários** — contas, perfis, permissões, MFA e redefinição de senha.
+3. **Certificados HTTPS**, **Auditoria**, **Email do sistema**, **Chamados por Email**, **Campos e respostas dos Chamados**, **Configuração do Telegram**, **Notificações internas dos Chamados** e **Backup e Restauração** (somente administrador).
+4. **Personalizar Interface** — tema e paleta por usuário.
+5. **Licenças** — licenças de terceiros e link para o código-fonte.
 
 ### Usuários
 

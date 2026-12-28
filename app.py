@@ -4513,6 +4513,7 @@ with st.sidebar:
     groups[MENU_GROUP_SETTINGS] = []
     if is_admin():
         groups[MENU_GROUP_SETTINGS].extend([
+            ("Minha Empresa", NAV_COMPANY),
             ("Usuários", NAV_USERS),
             ("Certificados HTTPS", NAV_HTTPS_CERT),
             ("Auditoria", NAV_AUDIT),
@@ -4543,7 +4544,7 @@ with st.sidebar:
         }
         st.session_state.open_menu = (
             None if active == NAV_CRM else
-            MENU_GROUP_SETTINGS if active in (NAV_LICENSES, NAV_HTTPS_CERT, NAV_USERS, NAV_AUDIT, NAV_BACKUP, NAV_EMAIL_TICKETS, NAV_TICKET_FIELDS, NAV_TELEGRAM, NAV_TICKET_ALERTS, NAV_EMAIL) and is_admin() else
+            MENU_GROUP_SETTINGS if active in (NAV_LICENSES, NAV_HTTPS_CERT, NAV_USERS, NAV_AUDIT, NAV_BACKUP, NAV_EMAIL_TICKETS, NAV_TICKET_FIELDS, NAV_TELEGRAM, NAV_TICKET_ALERTS, NAV_EMAIL, NAV_COMPANY) and is_admin() else
             page_groups.get(active)
         )
     for group_code in (MENU_GROUP_CLIENTS, MENU_GROUP_MACHINES, MENU_GROUP_ACCESSES):
@@ -4582,8 +4583,6 @@ with st.sidebar:
     if NAV_REPORTS in allowed_pages:
         if st.button("Relatórios", key="menu_reports", width="stretch", type="primary" if st.session_state.current_page == NAV_REPORTS else "secondary"):
             st.session_state.current_page = NAV_REPORTS; st.session_state.open_menu = None; st.rerun()
-    if NAV_COMPANY in allowed_pages and st.button("Minha Empresa", key="menu_company", width="stretch", type="primary" if st.session_state.current_page == NAV_COMPANY else "secondary"):
-        st.session_state.current_page = NAV_COMPANY; st.session_state.open_menu = None; st.rerun()
     settings_children = groups[MENU_GROUP_SETTINGS]
     if settings_children:
         config_expanded = st.session_state.open_menu == MENU_GROUP_SETTINGS

@@ -1011,6 +1011,30 @@ def ensure_telemetry_schema(tconn: Any) -> None:
     # Colunas que crescem sem limite (bytes de RAM, uptime, contadores) são
     # BIGINT desde a criação: INTEGER estourava com 32 GB de RAM (HTTP 500).
     _ensure_telemetry_columns(tconn)
+    _ensure_timescale(tconn)
+
+
+def _ensure_timescale(tconn: Any) -> None:
+    """Integração opcional com o TimescaleDB; nunca impede a inicialização."""
+    try:
+        from telemetry_timescale import ensure_timescale
+        ensure_timescale(tconn)
+    except Exception:
+        try:
+            tconn.rollback()
+        except Exception:
+            pass
+        logging.getLogger("synapse_telemetry").exception("timescaledb_ensure_failed")
+
+
+def reset_telemetry_schema_state() -> None:
+    """Após restauração de backup, o próximo uso revalida colunas e hypertables."""
+    _TELEMETRY_SCHEMA_READY.clear()
+    try:
+        from telemetry_timescale import reset_state
+        reset_state()
+    except Exception:
+        pass
 
 
 # Colunas criadas depois da primeira versão de cada tabela. Bancos criados por
@@ -1036,6 +1060,9 @@ _TELEMETRY_REQUIRED_COLUMNS: tuple[tuple[str, str, str], ...] = (
     ("telemetry_latest", "net_tx_bps", "DOUBLE PRECISION NOT NULL DEFAULT 0"),
     ("telemetry_latest", "payload_json", "TEXT NOT NULL DEFAULT '{}'"),
     ("telemetry_events", "changes_json", "TEXT NOT NULL DEFAULT '[]'"),
+    # Coluna de tempo nativa usada como eixo dos hypertables opcionais (TimescaleDB).
+    ("telemetry_samples", "collected_ts", "TIMESTAMPTZ"),
+    ("telemetry_events", "created_ts", "TIMESTAMPTZ"),
     ("snmp_latest", "target_machine_id", "INTEGER"),
     ("snmp_latest", "extra_oids_json", "TEXT NOT NULL DEFAULT '{}'"),
     ("hardware_inventory", "nics_json", "TEXT NOT NULL DEFAULT '[]'"),
@@ -4677,10 +4704,11 @@ def ingest_encrypted_telemetry(
         event_summary = (state_changes_summary(state_changes)
                          or "Todos os indicadores dentro dos limites.")[:2000]
         telemetry_conn.execute(
-            "INSERT INTO telemetry_events(machine_id, client_id, previous_status, new_status, summary, changes_json, created_at) "
-            "VALUES(%s,%s,%s,%s,%s,%s,%s)",
+            "INSERT INTO telemetry_events(machine_id, client_id, previous_status, new_status, summary, changes_json, created_at, created_ts) "
+            "VALUES(%s,%s,%s,%s,%s,%s,%s,%s)",
             (machine_id, client_id, previous_status, overall_status, event_summary,
-             json.dumps(state_changes, ensure_ascii=False, separators=(",", ":")), received_at),
+             json.dumps(state_changes, ensure_ascii=False, separators=(",", ":")), received_at,
+             parse_iso_utc(received_at)),
         )
 
     alerts_json = json.dumps(alerts, separators=(",", ":"))
@@ -4693,8 +4721,9 @@ def ingest_encrypted_telemetry(
             cpu_percent, cpu_load_1m, ram_percent, ram_used_bytes, ram_total_bytes, swap_percent,
             disk_max_percent, net_rx_bps, net_tx_bps,
             tcp_established, tcp_listen, tcp_time_wait, tcp_close_wait, tcp_total,
-            process_count, services_failed, uptime_seconds, alerts_json, network_interfaces_json
-        ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+            process_count, services_failed, uptime_seconds, alerts_json, network_interfaces_json,
+            collected_ts
+        ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
         """,
         (
             machine_id, client_id, collected_at, overall_status,
@@ -4705,6 +4734,7 @@ def ingest_encrypted_telemetry(
             summary["tcp_close_wait"], summary["tcp_total"], summary["process_count"],
             summary["services_failed"], summary["uptime_seconds"], alerts_json,
             json.dumps(network_interfaces[:256], separators=(",", ":")),
+            parse_iso_utc(collected_at) or parse_iso_utc(received_at),
         ),
     )
     telemetry_conn.execute(
@@ -5065,8 +5095,17 @@ def prune_old_telemetry(
         return 0
     cutoff = (datetime.now(UTC) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
     deleted = 0
+    # Hypertables (TimescaleDB) comprimidas não aceitam DELETE em massa: o chunk vencido é descartado inteiro.
+    hypertable_retention = False
+    try:
+        from telemetry_timescale import drop_expired_chunks
+        hypertable_retention = drop_expired_chunks(telemetry_conn, days)
+    except Exception:
+        hypertable_retention = False
     # Apaga em lotes: transações curtas, sem bloquear a ingestão nem inflar o WAL.
-    for table in ("telemetry_samples", "snmp_samples", "telemetry_events"):
+    prune_tables = [t for t in ("telemetry_samples", "snmp_samples", "telemetry_events")
+                    if not (hypertable_retention and t in ("telemetry_samples", "telemetry_events"))]
+    for table in prune_tables:
         deleted += _delete_before(telemetry_conn, table, "collected_at" if table != "telemetry_events" else "created_at", cutoff)
     deleted += _delete_before(telemetry_conn, "monitoring_service_count_samples", "collected_at", cutoff, chunked=False)
     security_days = telemetry_retention_days(
@@ -5159,11 +5198,11 @@ def recompute_latest_overall_status(telemetry_conn: Any, reg: dict[str, Any], *,
             for a in alerts if isinstance(a, dict) and str(a.get("level") or "").upper() in ("WARN", "CRIT")
         ]
         telemetry_conn.execute(
-            "INSERT INTO telemetry_events(machine_id, client_id, previous_status, new_status, summary, changes_json, created_at) VALUES(%s,%s,%s,%s,%s,%s,%s)",
+            "INSERT INTO telemetry_events(machine_id, client_id, previous_status, new_status, summary, changes_json, created_at, created_ts) VALUES(%s,%s,%s,%s,%s,%s,%s,%s)",
             (machine_id, int(reg.get("client_id") or 0), previous, overall,
              ("Resultados SCA deixaram de contar na saúde deste host. "
               + (state_changes_summary(recalculated) or "Todos os indicadores dentro dos limites."))[:2000],
-             json.dumps(recalculated, ensure_ascii=False, separators=(",", ":")), stamp),
+             json.dumps(recalculated, ensure_ascii=False, separators=(",", ":")), stamp, parse_iso_utc(stamp)),
         )
     except Exception:
         logging.getLogger("synapse_telemetry").exception("recompute_overall_write_failed")
