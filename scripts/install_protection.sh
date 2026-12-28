@@ -120,6 +120,11 @@ public_host_from_env() {
   printf '%s' "${host:-controle.vagner.local}"
 }
 
+env_value() {
+  # Valor da variável no .env (sem aspas), ou vazio.
+  grep -E "^[[:space:]]*$1=" "${PROJECT_DIR}/.env" | head -1 | cut -d= -f2- | tr -d "\"'"
+}
+
 # ---------------------------------------------------------------- inventário
 info "Synapse Admin - instalador de proteção do servidor"
 info "Projeto: ${PROJECT_DIR}"
@@ -176,6 +181,11 @@ else
   PORTS=(22 8501 8766 8767); STREAMLIT_BIND="0.0.0.0"; GATEWAY_BIND="0.0.0.0"
 fi
 
+# Logs do Synapse em /var/log/synapse-admin (padrão do código e do run_https.sh).
+LOG_DIR="$(env_value SYNAPSE_LOG_DIR)"; LOG_DIR="${LOG_DIR:-/var/log/synapse-admin}"
+SECURITY_LOG="$(env_value SYNAPSE_SECURITY_LOG)"; SECURITY_LOG="${SECURITY_LOG:-${LOG_DIR}/security.log}"
+SERVICE_OWNER="$(stat -c %U "${PROJECT_DIR}/.env")"; SERVICE_GROUP="$(stat -c %G "${PROJECT_DIR}/.env")"
+
 say ""
 say "${c_bold}Resumo:${c_reset}"
 say "  Modo de acesso ........ ${MODE}"
@@ -195,6 +205,7 @@ say "  sysctl ................ ${APPLY_SYSCTL}"
 say "  systemd ............... ${APPLY_SYSTEMD}"
 say "  AppArmor (complain) ... ${APPLY_APPARMOR}"
 say "  Reiniciar serviço ..... ${RESTART_SERVICE}"
+say "  Logs do Synapse ....... ${LOG_DIR} (fail2ban lê ${SECURITY_LOG})"
 say "  Backup ................ ${BACKUP_DIR}"
 if [[ $ASSUME_YES -eq 0 && -t 0 ]]; then
   read -r -p "${c_bold}Aplicar agora? [S/n]: ${c_reset}" reply </dev/tty || reply=""
@@ -244,7 +255,7 @@ apply_env() {
     say "   [dry-run] ajustaria SYNAPSE_STREAMLIT_BIND=${STREAMLIT_BIND}, SESSION_COOKIE_GATEWAY_BIND=${GATEWAY_BIND}"
   fi
 }
-info "[1/7] Variáveis do serviço (.env)"
+info "[1/8] Variáveis do serviço (.env)"
 apply_env
 
 # ---------------------------------------------------------------- 2. nginx
@@ -310,13 +321,13 @@ e rode o instalador de novo."
   fi
 }
 if [[ "$MODE" == "proxy" ]]; then
-  info "[2/7] Proxy reverso nginx"
+  info "[2/8] Proxy reverso nginx"
   if ! install_nginx; then
     warn "  Continuando sem nginx; modo direto permanece válido."
     MODE="direct"; PORTS=(22 8501 8766 8767); AGENT_PROXY_ACTIVE="nao"
   fi
 else
-  info "[2/7] Proxy reverso nginx: ignorado (modo direto)"
+  info "[2/8] Proxy reverso nginx: ignorado (modo direto)"
 fi
 
 # ---------------------------------------------------------------- 3. firewall
@@ -379,7 +390,7 @@ apply_iptables() {
   ok "  iptables: chain ${IPT_CHAIN} aplicada (${PORTS[*]} para ${LAN_CIDR})"
 }
 
-info "[3/7] Firewall"
+info "[3/8] Firewall"
 if [[ "$FIREWALL" == "ufw" ]]; then apply_ufw; else apply_iptables; fi
 
 # ---------------------------------------------------------------- 4. fail2ban
@@ -394,7 +405,9 @@ install_fail2ban() {
     fi
   done
   if [[ $DRY_RUN -eq 0 ]]; then
-    sed -i "s#^logpath   = /opt/Synapse/logs/security.log#logpath   = ${PROJECT_DIR}/logs/security.log#; s#^logpath   = /opt/Synapse/agent_api.log#logpath   = ${PROJECT_DIR}/logs/security.log#" /etc/fail2ban/jail.d/synapse.local
+    # As jails synapse-security e synapse-agent-auth leem o security.log do Synapse
+    # (/var/log/synapse-admin por padrão; ou o caminho do .env).
+    sed -i -E "s#^(logpath[[:space:]]*=[[:space:]]*).*(logs/security\.log|agent_api\.log)[[:space:]]*$#\1${SECURITY_LOG}#" /etc/fail2ban/jail.d/synapse.local
     # Rede confiável do instalador também nunca é banida (SSH, painel e agentes da LAN).
     if ! grep -qwF "$LAN_CIDR" /etc/fail2ban/jail.d/synapse.local; then
       sed -i -E "s#^ignoreip  =(.*)#ignoreip  =\\1 ${LAN_CIDR}#" /etc/fail2ban/jail.d/synapse.local
@@ -405,9 +418,8 @@ install_fail2ban() {
         /etc/fail2ban/jail.d/synapse.local
     fi
     # O fail2ban precisa ler logs 0600 do serviço: executa como root.
-    mkdir -p "${PROJECT_DIR}/logs"; touch "${PROJECT_DIR}/agent_api.log"
-    chown -R "$(stat -c %U "${PROJECT_DIR}/.env")":"$(stat -c %G "${PROJECT_DIR}/.env")" "${PROJECT_DIR}/logs" "${PROJECT_DIR}/agent_api.log"
-    chmod 750 "${PROJECT_DIR}/logs"; chmod 600 "${PROJECT_DIR}/agent_api.log"
+    mkdir -p "${PROJECT_DIR}/logs"; touch "${PROJECT_DIR}/logs/security.log"
+    chown -R "$SERVICE_OWNER":"$SERVICE_GROUP" "${PROJECT_DIR}/logs"
     if ! fail2ban-client -t >>"$LOG_FILE" 2>&1; then
       warn "  fail2ban-client -t falhou; veja ${LOG_FILE}"
       return 1
@@ -419,11 +431,40 @@ install_fail2ban() {
     ok "  fail2ban ativo: $(fail2ban-client status 2>/dev/null | grep 'Jail list' | sed 's/.*://')"
   fi
 }
-info "[4/7] fail2ban"
+info "[4/8] fail2ban"
 [[ "$INSTALL_FAIL2BAN" == "sim" ]] && install_fail2ban || say "  pulado."
 
-# ---------------------------------------------------------------- 5. sysctl
-info "[5/7] Kernel (sysctl)"
+# ---------------------------------------------------------------- 5. logs
+info "[5/8] Logs do Synapse (${LOG_DIR})"
+install_logs() {
+  if [[ $DRY_RUN -eq 0 ]]; then
+    mkdir -p "${LOG_DIR}"
+    touch "${LOG_DIR}/security.log" "${LOG_DIR}/agent_api.log"
+    chown -R "$SERVICE_OWNER":"$SERVICE_GROUP" "${LOG_DIR}"
+    chmod 750 "${LOG_DIR}"; chmod 600 "${LOG_DIR}/security.log" "${LOG_DIR}/agent_api.log"
+    # Logs de versões anteriores (<projeto>/logs e agent_api.log ao lado do .env).
+    local old new
+    for pair in "${PROJECT_DIR}/logs/security.log:${LOG_DIR}/security.log" \
+                "${PROJECT_DIR}/agent_api.log:${LOG_DIR}/agent_api.log" \
+                "${PROJECT_DIR}/session_cookie_gateway.log:${LOG_DIR}/session_cookie_gateway.log" \
+                "${PROJECT_DIR}/session_control.log:${LOG_DIR}/session_control.log"; do
+      old="${pair%%:*}"; new="${pair##*:}"
+      [[ -f "$old" && ! -s "$new" ]] && cp -a "$old" "$new" && chown "$SERVICE_OWNER":"$SERVICE_GROUP" "$new" && \
+        say "   migrado: ${old} -> ${new}"
+    done
+    backup_path /etc/logrotate.d/synapse-admin
+    sed -e "s#@LOG_DIR@#${LOG_DIR}#g" -e "s#@OWNER@#${SERVICE_OWNER}#g" -e "s#@GROUP@#${SERVICE_GROUP}#g" \
+      "${DEPLOY}/logrotate/synapse-admin" > /etc/logrotate.d/synapse-admin
+    chmod 0644 /etc/logrotate.d/synapse-admin
+    logrotate -d /etc/logrotate.d/synapse-admin >>"$LOG_FILE" 2>&1 && ok "  diretório e logrotate prontos" || warn "  logrotate -d falhou; veja ${LOG_FILE}"
+  else
+    say "   [dry-run] criaria ${LOG_DIR} (dono ${SERVICE_OWNER}) e /etc/logrotate.d/synapse-admin"
+  fi
+}
+install_logs
+
+# ---------------------------------------------------------------- 6. sysctl
+info "[6/8] Kernel (sysctl)"
 if [[ "$APPLY_SYSCTL" == "sim" ]]; then
   backup_path /etc/sysctl.d/90-synapse-hardening.conf
   if [[ $DRY_RUN -eq 0 ]]; then
@@ -436,7 +477,7 @@ else
 fi
 
 # ---------------------------------------------------------------- 6. systemd
-info "[6/7] Endurecimento do serviço (systemd)"
+info "[7/8] Endurecimento do serviço (systemd)"
 if [[ "$APPLY_SYSTEMD" == "sim" ]]; then
   for unit in synapse-admin.service synapse-backup-worker.service; do
     dir="/etc/systemd/system/${unit}.d"
@@ -456,7 +497,7 @@ else
 fi
 
 # ---------------------------------------------------------------- 7. apparmor
-info "[7/7] AppArmor (opcional)"
+info "[8/8] AppArmor (opcional)"
 if [[ "$APPLY_APPARMOR" == "sim" ]]; then
   if [[ $DRY_RUN -eq 0 ]]; then
     command -v apparmor_parser >/dev/null 2>&1 || apt-get install -y apparmor apparmor-utils >>"$LOG_FILE" 2>&1
@@ -489,6 +530,7 @@ say "Verificação rápida:"
 say "  sudo ${PROJECT_DIR}/.venv/bin/python ${PROJECT_DIR}/scripts/server_security_audit.py --host <hostname>"
 say "  curl -skI https://<hostname>/ | grep -i strict-transport-security"
 say "  sudo fail2ban-client status synapse-security"
+say "  sudo tail -n 20 ${SECURITY_LOG}          # eventos de segurança lidos pelo fail2ban"
 if [[ "$MODE" == "proxy" ]]; then
   say ""
   say "${c_bold}Modo proxy:${c_reset} o .env recebeu (quando vazias) PUBLIC_APP_URL,"
@@ -497,6 +539,8 @@ if [[ "$MODE" == "proxy" ]]; then
     say "  Agentes: --server \"https://${SERVER_NAME}\" (sem porta); SYNAPSE_AGENT_TRUSTED_PROXIES=127.0.0.1."
   fi
 fi
+say ""
+say "Logs do Synapse: ${LOG_DIR} (SYNAPSE_LOG_DIR troca; rotina de rotação em /etc/logrotate.d/synapse-admin)."
 say ""
 say "Para desfazer: restaure os arquivos de ${BACKUP_DIR} nos caminhos originais e rode"
 say "  systemctl daemon-reload && systemctl restart synapse-admin fail2ban nginx"

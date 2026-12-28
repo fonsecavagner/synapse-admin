@@ -3,8 +3,9 @@
 #
 # Destino: /etc/fail2ban/jail.d/synapse.local
 # Bloqueia no firewall (nftables/iptables via fail2ban) IPs que abusam de:
-#   - senha/MFA do Synapse (logs/security.log; jail synapse-security)
-#   - API de agentes (logs/security.log, eventos agent_*; jail synapse-agent-auth)
+#   - senha/MFA do Synapse (/var/log/synapse-admin/security.log; jail synapse-security)
+#   - API de agentes (/var/log/synapse-admin/security.log, eventos agent_*; jail synapse-agent-auth)
+# O install_protection.sh troca o logpath se o .env usar SYNAPSE_LOG_DIR/SYNAPSE_SECURITY_LOG.
 #   - acesso web (nginx: 400/403/404/405/429/444)
 #   - SSH
 # e bane reincidentes por uma semana.
@@ -22,7 +23,7 @@ banaction_allports = iptables-allports
 [synapse-security]
 enabled   = true
 backend   = polling
-logpath   = /opt/Synapse/logs/security.log
+logpath   = /var/log/synapse-admin/security.log
 filter    = synapse-security
 maxretry  = 10
 findtime  = 10m
@@ -31,7 +32,7 @@ bantime   = 4h
 [synapse-agent-auth]
 enabled   = true
 backend   = polling
-logpath   = /opt/Synapse/logs/security.log
+logpath   = /var/log/synapse-admin/security.log
 filter    = synapse-agent
 maxretry  = 20
 findtime  = 10m

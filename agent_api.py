@@ -12,6 +12,7 @@ import traceback
 import ipaddress
 import logging
 import os
+
 from collections import OrderedDict
 from database import OperationalError, connect, default_database_target
 import ssl
@@ -38,6 +39,7 @@ from telemetry import (
     open_telemetry_db,
     utc_now_iso,
 )
+import log_paths
 
 try:
     from dotenv import load_dotenv
@@ -325,7 +327,8 @@ def ingest_error_log_path() -> Path:
             return _ingest_error_log_path_cache
         candidates = []
         if os.environ.get("SYNAPSE_LOG_DIR"):
-            candidates.append(Path(os.environ["SYNAPSE_LOG_DIR"]))
+            candidates.append(Path(os.environ["SYNAPSE_LOG_DIR"]).expanduser())
+        candidates.append(log_paths.log_dir())  # /var/log/synapse-admin (ou fallback)
         candidates.append(Path(__file__).resolve().parent / "logs")
         candidates.append(Path(tempfile.gettempdir()) / "synapse-admin-logs")
         for directory in candidates:

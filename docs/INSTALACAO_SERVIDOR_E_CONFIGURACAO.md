@@ -177,6 +177,8 @@ O que acontece na primeira execução (sem certificado TLS em `tls/server.crt` e
 6. Encerre (`Ctrl+C`) e execute `./run_https.sh` novamente. O launcher valida o par certificado/chave, aplica `chmod 600` na chave privada e sobe o painel em **HTTPS (`https://<IP-ou-DNS>:8501`)**, o gateway de cookie HttpOnly em `SESSION_COOKIE_GATEWAY_URL` e a API de agentes em **HTTPS (`https://<IP-ou-DNS>:8766`)**.
 7. Libere no firewall a porta configurada do gateway e encaminhe-a para o processo `run_https.sh`. O gateway exige `Origin` idêntico a `SESSION_COOKIE_GATEWAY_ALLOWED_ORIGIN` (incluindo porta quando não for 443); no acesso direto do passo 6, use `https://<IP-ou-DNS>:8501`. Se a origem estiver sem a porta `8501`, o navegador bloqueará a emissão do cookie e o login não sobreviverá ao reload. Atrás de proxy reverso, configure `PUBLIC_APP_URL` e `SESSION_COOKIE_GATEWAY_ALLOWED_ORIGIN` com a mesma origem HTTPS pública (normalmente sem porta se o acesso externo usa 443). O launcher valida essa configuração antes de iniciar os serviços. O gateway não deve ser publicado em outro hostname que não o do painel.
 
+> **Logs do Synapse (1.6.42):** depois de `sudo bash scripts/install_protection.sh`, todos os logs do Synapse ficam em `/var/log/synapse-admin` (dono `synapse`, diretório 0750): `security.log` (lido pelo fail2ban), `agent_api.log`, `agent_ingest_errors.log`, `session_cookie_gateway.log` e `session_control.log`, com rotação em `/etc/logrotate.d/synapse-admin`. Antes do instalador, ou sem permissão para gravar lá, o launcher usa `<pasta do projeto>/logs`. O painel continua no journald (`journalctl -u synapse-admin`).
+
 ---
 
 ## 4. Executar o servidor como serviço `systemd` no Linux

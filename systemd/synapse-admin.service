@@ -16,6 +16,10 @@ TimeoutStopSec=60
 Restart=on-failure
 RestartSec=5
 UMask=0077
+# Cria /var/log/synapse-admin (logs do painel, API de agentes e segurança,
+# lidos pelo fail2ban) com o dono deste serviço.
+LogsDirectory=synapse-admin
+LogsDirectoryMode=0750
 
 [Install]
 WantedBy=multi-user.target

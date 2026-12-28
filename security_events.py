@@ -24,11 +24,13 @@ import hmac
 import ipaddress
 import json
 import os
+
 import re
 import threading
 import time
 from datetime import datetime
 from pathlib import Path
+import log_paths
 
 _LOCK = threading.Lock()
 _ALLOWED_EVENTS = {
@@ -42,15 +44,16 @@ _log_path_cache: tuple[str, Path] | None = None
 
 def security_log_path() -> Path:
     global _log_path_cache
-    configured = os.getenv("SYNAPSE_SECURITY_LOG", "").strip()
-    if configured:
-        path = Path(configured).expanduser()
-    else:
-        path = Path(__file__).resolve().parent / "logs" / "security.log"
+    # Padrão /var/log/synapse-admin/security.log (lido pelo fail2ban); sem acesso,
+    # cai para <pasta do projeto>/logs.
+    path = log_paths.log_path("security.log", os.getenv("SYNAPSE_SECURITY_LOG"))
     key = str(path)
     if _log_path_cache and _log_path_cache[0] == key:
         return _log_path_cache[1]
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o750)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o750)
+    except OSError:
+        pass  # sem acesso: log_security_event ignora a falha ao gravar
     _log_path_cache = (key, path)
     return path
 

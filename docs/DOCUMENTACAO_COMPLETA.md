@@ -74,7 +74,9 @@ Copie a distribuição/clone para `/opt/Synapse` antes de instalar as dependênc
 | `SYNAPSE_TELEMETRY_RETENTION_DAYS` | Histórico de telemetria: 30, 60, 120, 365 ou 730 dias; padrão 30. |
 | `SYNAPSE_SECURITY_EVENT_RETENTION_DAYS` | Histórico de eventos de segurança/alertas: padrão 90 dias; 0 desabilita expurgo. |
 | `SYNAPSE_AUTO_BACKUP_KEY` | Chave dedicada opcional para automação sem senha própria configurada na interface. |
-| `AGENT_API_LOG`, `SESSION_CONTROL_LOG` | Caminhos dos logs privados de API/sessão. |
+| `SYNAPSE_LOG_DIR` | Diretório dos logs do Synapse; padrão `/var/log/synapse-admin` (sem acesso, usa `<pasta do projeto>/logs`). |
+| `SYNAPSE_SECURITY_LOG` | Caminho do `security.log` lido pelo fail2ban; padrão `$SYNAPSE_LOG_DIR/security.log`. |
+| `AGENT_API_LOG`, `SESSION_CONTROL_LOG`, `SESSION_COOKIE_GATEWAY_LOG` | Caminhos dos logs privados de API, sessão e gateway; padrão em `$SYNAPSE_LOG_DIR`. |
 | `SESSION_CONTROL_LOG_RETENTION_MONTHS` | Retenção de diagnósticos de sessão, padrão 12 meses; valor validado de 1 a 120. |
 | `TICKET_WORKER_LOG`, `BACKUP_WORKER_LOG` | Caminhos opcionais dos logs dos workers. |
 
@@ -453,6 +455,24 @@ Preparação para a troca de idioma da interface (pt-BR, en-US, es-419, zh-CN). 
 - **Identificador neutro no assunto de e-mail.** As respostas por e-mail passam a sair com o assunto `[SA-#N] <assunto>`, aceito em qualquer idioma (maiúsculas/minúsculas e espaços variáveis). Os formatos antigos continuam reconhecidos: `[Chamado #N]` e `Atualização do chamado #N:`. O aviso de atualização do chamado (`ticket_events.py`) também usa o identificador. Com dois identificadores diferentes no mesmo assunto, a mensagem não é anexada (fica como novo chamado) para evitar misturar histórico.
 - **PDFs, datas e moeda por idioma.** Os PDFs (relatórios, SLA, propostas e gráficos de relatório) passam a usar `locale_format.pdf_fonts()`, que registra uma fonte TrueType com caracteres chineses (Noto Sans CJK, subconjunto simplificado) e usa Helvetica-Bold/Helvetica só se nenhuma fonte estiver disponível no servidor. No Linux instale `fonts-noto-cjk` (Debian/Ubuntu) para garantir o chinês; no Windows o sistema usa a Microsoft YaHei, se presente. Moeda (`format_brl`/`format_currency`) e datas (`format_date`, `format_datetime`, `format_month`) vêm de `locale_format.py`: pt-BR `R$ 1.234,56` e `05/03/2026`; en-US `US$ 1,234.50` e `03/05/2026`; es-419 `$ 1.234,50` e `05/03/2026`; zh-CN `¥ 1,234.50` e `2026-03-05` (mês `2026年3月`). O CRM aceita a data digitada no formato do idioma, ISO ou DD/MM/AAAA.
 - **Idioma da empresa.** Enquanto a configuração de idioma por empresa (etapa seguinte) não existir, o idioma vem da variável de ambiente `SYNAPSE_LOCALE` (`pt_BR` padrão, `en_US`, `es_419`, `zh_CN`). Valores como `pt-br`, `en` ou `zh_CN.UTF-8` são normalizados. As mensagens técnicas do agente não são traduzidas.
+
+Os agentes não mudam (1.6.7).
+
+## Versão 1.6.42 · Logs do Synapse em /var/log/synapse-admin
+
+Todos os logs do Synapse passam a ficar em **`/var/log/synapse-admin`**, com o dono do serviço e diretório 0750. O diretório é criado pelo `install_protection.sh` e também pela unidade systemd (`LogsDirectory=synapse-admin`), então sobrevive a reinícios. A variável `SYNAPSE_LOG_DIR` troca o diretório; se ele não puder ser gravado (uso local, Windows, testes), o sistema usa `<pasta do projeto>/logs` e o launcher mostra um aviso.
+
+| Arquivo | Conteúdo | Rotação | Quem lê |
+|---|---|---|---|
+| `security.log` | eventos de segurança (login, MFA, gateway, limites, agentes) | sozinho, em 5 MiB | fail2ban: jails `synapse-security` e `synapse-agent-auth` |
+| `agent_api.log` | API de agentes | logrotate semanal (12) | operador |
+| `agent_ingest_errors.log` | erros de ingestão com `ref=` | logrotate semanal (12) | operador |
+| `session_cookie_gateway.log` | gateway do cookie de sessão | logrotate semanal (12) | operador |
+| `session_control.log` | sessões (anônimo) | `.gz` por mês, 12 meses | operador |
+
+- **Leitores ajustados:** `deploy/fail2ban/jail.d/synapse.local` aponta para `/var/log/synapse-admin/security.log`; o instalador troca esse `logpath` pelo caminho do `.env` quando `SYNAPSE_LOG_DIR`/`SYNAPSE_SECURITY_LOG` estiverem definidos. A auditoria do servidor (`scripts/server_security_audit.py`) confere permissões do novo caminho. Novo `/etc/logrotate.d/synapse-admin` (a partir de `deploy/logrotate/synapse-admin`).
+- **Migração:** o instalador copia `security.log`, `agent_api.log`, `session_cookie_gateway.log` e `session_control.log` de `<pasta do projeto>`/`logs` para o novo diretório quando ainda não existem lá.
+- **Sem mudança:** logs do nginx (`/var/log/nginx/synapse_access.log` e `synapse_error.log`), do fail2ban (`/var/log/fail2ban.log`) e do journald (`journalctl -u synapse-admin`).
 
 Os agentes não mudam (1.6.7).
 

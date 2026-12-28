@@ -43,7 +43,17 @@ STREAMLIT="${PROJECT_DIR}/.venv/bin/streamlit"
 PYTHON="${PROJECT_DIR}/.venv/bin/python"
 AGENT_API_PID=""
 SESSION_COOKIE_GATEWAY_PID=""
-AGENT_API_LOG="${AGENT_API_LOG:-${PROJECT_DIR}/agent_api.log}"
+# Logs do Synapse em /var/log/synapse-admin (fail2ban lê o security.log de lá).
+# SYNAPSE_LOG_DIR troca o diretório; sem permissão para criá-lo/gravar, usa <projeto>/logs.
+LOG_DIR="${SYNAPSE_LOG_DIR:-/var/log/synapse-admin}"
+if ! mkdir -p "${LOG_DIR}" 2>/dev/null || [[ ! -w "${LOG_DIR}" || ! -x "${LOG_DIR}" ]]; then
+  echo "AVISO: sem permissão para gravar em ${LOG_DIR}; usando ${PROJECT_DIR}/logs." >&2
+  LOG_DIR="${PROJECT_DIR}/logs"
+  mkdir -p "${LOG_DIR}" 2>/dev/null || true
+fi
+export SYNAPSE_LOG_DIR="${LOG_DIR}"
+export SYNAPSE_SECURITY_LOG="${SYNAPSE_SECURITY_LOG:-${LOG_DIR}/security.log}"
+AGENT_API_LOG="${AGENT_API_LOG:-${LOG_DIR}/agent_api.log}"
 AGENT_API_ENABLED="${SYNAPSE_AGENT_API_ENABLED:-1}"
 AGENT_API_BIND="${SYNAPSE_AGENT_API_BIND:-0.0.0.0}"
 AGENT_API_PORT="${SYNAPSE_AGENT_API_PORT:-8766}"
@@ -53,7 +63,9 @@ if [[ -z "${SYNAPSE_AGENT_API_BIND:-}" && ( ! -f "${CERT_PATH}" || ! -f "${KEY_P
   AGENT_API_BIND="127.0.0.1"
 fi
 SESSION_COOKIE_GATEWAY_PORT="${SESSION_COOKIE_GATEWAY_PORT:-8767}"
-SESSION_CONTROL_LOG="${SESSION_CONTROL_LOG:-${PROJECT_DIR}/session_control.log}"
+SESSION_CONTROL_LOG="${SESSION_CONTROL_LOG:-${LOG_DIR}/session_control.log}"
+SESSION_COOKIE_GATEWAY_LOG="${SESSION_COOKIE_GATEWAY_LOG:-${LOG_DIR}/session_cookie_gateway.log}"
+export SESSION_COOKIE_GATEWAY_LOG
 SESSION_CONTROL_LOG_RETENTION_MONTHS="${SESSION_CONTROL_LOG_RETENTION_MONTHS:-12}"
 export SESSION_CONTROL_LOG SESSION_CONTROL_LOG_RETENTION_MONTHS
 # O worker IMAP de chamados é iniciado pelo próprio app.py, com lock para evitar
@@ -311,7 +323,7 @@ PY
   export SESSION_COOKIE_GATEWAY_ALLOWED_ORIGIN="${GATEWAY_ORIGIN}"
   export SESSION_COOKIE_GATEWAY_PORT SESSION_COOKIE_GATEWAY_BIND="${SESSION_COOKIE_GATEWAY_BIND:-0.0.0.0}"
   export TLS_CERT_PATH="${CERT_PATH}" TLS_KEY_PATH="${KEY_PATH}"
-  GATEWAY_LOG="${SESSION_COOKIE_GATEWAY_LOG:-${PROJECT_DIR}/session_cookie_gateway.log}"
+  GATEWAY_LOG="${SESSION_COOKIE_GATEWAY_LOG}"
   rotate_private_log "${GATEWAY_LOG}"
   "${PYTHON}" "${PROJECT_DIR}/session_cookie_gateway.py" >>"${GATEWAY_LOG}" 2>&1 &
   SESSION_COOKIE_GATEWAY_PID=$!
@@ -337,7 +349,7 @@ echo "O serviço ficará limitado a 127.0.0.1. Configure o certificado como admi
 export SESSION_COOKIE_GATEWAY_ALLOWED_ORIGIN="${SESSION_COOKIE_GATEWAY_ALLOWED_ORIGIN:-http://127.0.0.1:${PORT}}"
 export SESSION_COOKIE_GATEWAY_URL="${SESSION_COOKIE_GATEWAY_URL:-http://127.0.0.1:${SESSION_COOKIE_GATEWAY_PORT}}"
 export SESSION_COOKIE_GATEWAY_BIND="127.0.0.1" SESSION_COOKIE_GATEWAY_PORT SESSION_COOKIE_SECURE=false
-"${PYTHON}" "${PROJECT_DIR}/session_cookie_gateway.py" >>"${PROJECT_DIR}/session_cookie_gateway.log" 2>&1 &
+"${PYTHON}" "${PROJECT_DIR}/session_cookie_gateway.py" >>"${SESSION_COOKIE_GATEWAY_LOG}" 2>&1 &
 SESSION_COOKIE_GATEWAY_PID=$!
 if ! wait_for_session_gateway; then
   echo "ERRO: gateway de sessão local não ficou pronto; Streamlit não será iniciado." >&2

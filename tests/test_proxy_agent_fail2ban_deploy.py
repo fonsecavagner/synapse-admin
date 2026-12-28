@@ -109,7 +109,9 @@ def test_fail2ban_jails_point_to_security_log_and_nginx_log():
     assert jail["DEFAULT"]["ignoreip"].split()[0] == "127.0.0.1/8"
     assert jail["DEFAULT"]["banaction"] == "iptables-multiport"  # instalador troca por ufw
     agent = jail["synapse-agent-auth"]
-    assert agent["logpath"] == "/opt/Synapse/logs/security.log" and agent["filter"] == "synapse-agent"
+    # Logs do Synapse em /var/log/synapse-admin (instalador troca pelo caminho do .env).
+    assert agent["logpath"] == "/var/log/synapse-admin/security.log" and agent["filter"] == "synapse-agent"
+    assert jail["synapse-security"]["logpath"] == "/var/log/synapse-admin/security.log"
     assert jail["synapse-security"]["filter"] == "synapse-security"
     nginx = re.compile(_filter_regex("synapse-nginx.conf", "failregex"))
     line = ("[27/Dec/2026:00:00:00 -0300] 203.0.113.50 - [27/Dec/2026:00:00:00 -0300] \"GET /wp-admin HTTP/1.1\" "
@@ -127,3 +129,4 @@ def test_installer_offers_certificate_choice_and_agent_proxy():
     assert 'set_env SYNAPSE_AGENT_TRUSTED_PROXIES "127.0.0.1"' in script
     assert "synapse-agent-proxy" in script and "filter.d/synapse-agent.conf" in script
     assert "banaction = ufw" in script
+    assert "/etc/logrotate.d/synapse-admin" in script and "logrotate -d" in script

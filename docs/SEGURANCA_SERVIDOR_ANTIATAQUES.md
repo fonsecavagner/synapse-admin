@@ -69,8 +69,8 @@ Depois desta versão, a proteção existe em cinco camadas (aplicação, transpo
 
 ## 5. Tentativas de invasão
 
-- **Login:** bloqueio automático da conta após N tentativas (padrão 4 em 4 h, configurável), limite por IP com hash HMAC e MFA TOTP. Cada falha é gravada em `logs/security.log`.
-- **fail2ban:** lê `logs/security.log` com dois filtros: `synapse-security` (eventos `auth_failure`, `mfa_failure`, `login_blocked`, `gateway_forbidden`, `streamlit_rate_limited`, `security_scan_blocked`: 10 em 10 min) e `synapse-agent` (`agent_auth_failure`, `agent_rate_limited`: 20 em 10 min, para não banir um escritório por uma tentativa legítima de agente), além do log do nginx (status 400/403/404/405/429/444: 40 em 5 min). Bane o IP no firewall por tempo crescente, e a jail `recidive` bane por 1 semana quem for banido 3 vezes. O SSH tem jail própria.
+- **Login:** bloqueio automático da conta após N tentativas (padrão 4 em 4 h, configurável), limite por IP com hash HMAC e MFA TOTP. Cada falha é gravada em `/var/log/synapse-admin/security.log` (diretório padrão dos logs do Synapse; `SYNAPSE_LOG_DIR` troca).
+- **fail2ban:** lê `/var/log/synapse-admin/security.log` com dois filtros: `synapse-security` (eventos `auth_failure`, `mfa_failure`, `login_blocked`, `gateway_forbidden`, `streamlit_rate_limited`, `security_scan_blocked`: 10 em 10 min) e `synapse-agent` (`agent_auth_failure`, `agent_rate_limited`: 20 em 10 min, para não banir um escritório por uma tentativa legítima de agente), além do log do nginx (status 400/403/404/405/429/444: 40 em 5 min). Bane o IP no firewall por tempo crescente, e a jail `recidive` bane por 1 semana quem for banido 3 vezes. O SSH tem jail própria.
 - **Firewall:** fechado por padrão (ufw `deny incoming`), com portas liberadas só para a rede confiável (`LAN_CIDR`, padrão `192.168.0.0/16`). No modo nginx, o Streamlit e o gateway escutam apenas em `127.0.0.1`.
 - **systemd:** o serviço roda como usuário `synapse`, sem root, com `NoNewPrivileges=yes`, `ProtectSystem=strict` (sistema de arquivos somente leitura, exceto `/opt/Synapse`), `ProtectHome=yes`, `PrivateTmp=yes`, `CapabilityBoundingSet=` vazio, `RestrictAddressFamilies` limitado, `SystemCallFilter=@system-service` sem as syscalls privilegiadas, `MemoryDenyWriteExecute=yes`, `MemoryMax=6G`, `TasksMax` e `CPUQuota=600%`.
 - **AppArmor (opcional):** perfil `opt.Synapse.app.py` em modo complain, para observar e depois impor regras de arquivos.
@@ -78,7 +78,7 @@ Depois desta versão, a proteção existe em cinco camadas (aplicação, transpo
 ## 6. Roubo de dados
 
 - **Em trânsito:** TLS 1.2+ (ou 1.3 no nginx) em todas as portas, HSTS, ciphers modernos (ECDHE com AES-GCM ou ChaCha20), sem compressão TLS (anti-CRIME). A telemetria dos agentes é cifrada ponta a ponta (X25519 + AES-GCM) e assinada (Ed25519), com chave própria por agente.
-- **Em repouso:** `APP_ENCRYPTION_KEY` protege credenciais SMTP, SNMP e Telegram, chaves de sessão e backup. O `.env` fica com permissão 0600. O `logs/security.log` fica com 0600 e guarda os IPs e apenas o hash HMAC da conta. O log de sessão é anônimo.
+- **Em repouso:** `APP_ENCRYPTION_KEY` protege credenciais SMTP, SNMP e Telegram, chaves de sessão e backup. O `.env` fica com permissão 0600. O `/var/log/synapse-admin/security.log` fica com 0600 e guarda os IPs e apenas o hash HMAC da conta. O log de sessão é anônimo.
 - **Contra sequestro da conta de administrador:** MFA (configurável), bloqueio de conta, permissões por módulo, escopo por cliente e auditoria de todas as ações.
 - **Contra vazamento de sessão:** cookies HttpOnly, Secure e SameSite=Strict, lease por aba, logout e tempo de ociosidade.
 
@@ -177,7 +177,21 @@ Regras práticas:
 - Retenção maior aumenta o disco na mesma proporção: cerca de 1 KB por amostra. Com 800 agentes, são 1 440 amostras por dia por agente, ou cerca de 1,15 GB por dia.
 - Deixe 50% de folga de CPU para o pico de reconexão.
 
-## 10. Instalador de proteção (`scripts/install_protection.sh`)
+## 10. Onde ficam os logs do Synapse
+
+Todos os logs do Synapse ficam em **`/var/log/synapse-admin`**, com o dono do serviço (`synapse`), diretório 0750. O diretório é criado pelo `install_protection.sh` e também pela unidade systemd (`LogsDirectory=synapse-admin`). A variável `SYNAPSE_LOG_DIR` troca o diretório; se ele não puder ser gravado (uso local ou Windows), o sistema usa `<pasta do projeto>/logs`.
+
+| Arquivo | Conteúdo | Rotação | Quem lê |
+|---|---|---|---|
+| `security.log` | eventos de segurança (login, MFA, gateway, limites, agentes) | sozinho, em 5 MiB (`SYNAPSE_SECURITY_LOG_MAX_BYTES`) | fail2ban (jails `synapse-security` e `synapse-agent-auth`) |
+| `agent_api.log` | API de agentes (erros, reinícios) | logrotate semanal, 12 arquivos | operador |
+| `agent_ingest_errors.log` | erros de ingestão com a referência `ref=` | logrotate semanal | operador |
+| `session_cookie_gateway.log` | gateway do cookie de sessão | logrotate semanal | operador |
+| `session_control.log` | sessões (anônimo), arquivos `.gz` por mês | 12 meses | operador |
+
+Os logs do nginx continuam em `/var/log/nginx/synapse_access.log` (lido pela jail `synapse-nginx`) e `/var/log/nginx/synapse_error.log`, rotacionados pelo pacote do nginx. O painel e os workers internos escrevem no journald (`journalctl -u synapse-admin`). O log do próprio fail2ban fica em `/var/log/fail2ban.log`.
+
+## 11. Instalador de proteção (`scripts/install_protection.sh`)
 
 ```bash
 sudo bash scripts/install_protection.sh --dry-run   # mostra tudo sem alterar
@@ -185,6 +199,7 @@ sudo bash scripts/install_protection.sh             # modo interativo
 ```
 
 O administrador escolhe:
+0. (Automático) Os logs do Synapse ficam em `/var/log/synapse-admin` (ou no caminho de `SYNAPSE_LOG_DIR`), com o dono do serviço; a rotação semanal vai para `/etc/logrotate.d/synapse-admin` e o `logpath` das jails recebe esse mesmo `security.log`.
 1. O modo de acesso: direto (portas 8501, 8766 e 8767, como hoje) ou atrás do nginx na porta 443 (recomendado).
 2. No modo proxy: o certificado HTTPS, próprio (`TLS_CERT_PATH`/`TLS_KEY_PATH`, padrão `tls/server.crt`) ou **Let's Encrypt** (informa o domínio e usa `/etc/letsencrypt/live/<domínio>/`; se o certificado não existir, o instalador mostra o comando `certbot certonly --webroot -w /var/www/html -d <domínio>` e para). O template já responde ao desafio ACME na porta 80, e um gancho de renovação (`/etc/letsencrypt/renewal-hooks/deploy/synapse-nginx-reload.sh`) recarrega o nginx.
 3. No modo proxy: se os agentes usam a mesma 443 (`location /api/agent/` → `127.0.0.1:8766`, padrão sim). Aí a porta 8766 sai do firewall, o `.env` recebe `SYNAPSE_AGENT_API_BIND=127.0.0.1` e `SYNAPSE_AGENT_TRUSTED_PROXIES=127.0.0.1` (o IP real do agente vem do `X-Forwarded-For`, só do próprio nginx); senão, o bloco é removido do nginx e a 8766 continua liberada para a rede confiável. Também preenche `PUBLIC_APP_URL`, `SESSION_COOKIE_GATEWAY_ALLOWED_ORIGIN` e `SESSION_COOKIE_GATEWAY_URL` com `https://<hostname>` quando estiverem vazias.
@@ -196,7 +211,7 @@ O administrador escolhe:
 9. Se carrega o AppArmor em modo complain.
 10. Se reinicia o serviço no final.
 
-O instalador faz backup de tudo em `/root/synapse-protection-backup-<data>/` e grava o log em `/root/synapse-protection-<data>.log`. Também atualiza o `.env` (`SYNAPSE_STREAMLIT_BIND` e `SESSION_COOKIE_GATEWAY_BIND`).
+O instalador faz backup de tudo em `/root/synapse-protection-backup-<data>/` e grava o log em `/root/synapse-protection-<data>.log`. Também atualiza o `.env` (`SYNAPSE_STREAMLIT_BIND` e `SESSION_COOKIE_GATEWAY_BIND`), cria `/var/log/synapse-admin`, copia para lá os logs antigos de `<pasta do projeto>/logs` e instala `/etc/logrotate.d/synapse-admin`.
 
 Na opção iptables, ele usa uma chain própria, `SYNAPSE_PROTECT`, sem alterar as regras existentes. As regras cujo módulo de kernel não existe são ignoradas com aviso. No modo proxy, se `nginx -t` falhar, a configuração anterior é restaurada e o modo direto continua funcionando.
 
@@ -212,7 +227,7 @@ sudo iptables -F SYNAPSE_PROTECT
 sudo iptables -X SYNAPSE_PROTECT
 ```
 
-## 11. Auditoria do servidor (`scripts/server_security_audit.py`)
+## 12. Auditoria do servidor (`scripts/server_security_audit.py`)
 
 O script é somente leitura. Execute como root no servidor:
 
@@ -237,7 +252,7 @@ O que ele verifica:
 
 Cada item aparece como OK, AVISO ou CRÍTICO.
 
-## 12. Checklist pós-instalação
+## 13. Checklist pós-instalação
 
 - [ ] `curl -skI https://<host>/` mostra `strict-transport-security`, `x-content-type-options`, `x-frame-options` e `content-security-policy`.
 - [ ] `openssl s_client -connect <host>:8501 -tls1` falha (TLS 1.0 recusado).
@@ -245,17 +260,19 @@ Cada item aparece como OK, AVISO ou CRÍTICO.
 - [ ] `sudo ufw status verbose` (ou `sudo iptables -L SYNAPSE_PROTECT -n -v`) mostra apenas as portas escolhidas.
 - [ ] `systemctl show synapse-admin -p NoNewPrivileges -p ProtectSystem` mostra `yes` e `strict`.
 - [ ] `journalctl -u synapse-admin -n 50` não mostra erros após o reinício.
+- [ ] `sudo ls -l /var/log/synapse-admin` mostra `security.log` e `agent_api.log` com dono `synapse` e modo 0600, e o diretório 0750.
+- [ ] `sudo grep '^logpath' /etc/fail2ban/jail.d/synapse.local` mostra `/var/log/synapse-admin/security.log` nas duas jails do Synapse.
 - [ ] A auditoria do servidor não traz itens CRÍTICO.
 - [ ] Os agentes reconectam (`synapse-agent status`) e a telemetria não retorna HTTP 500.
 
-## 13. O que depende do administrador ou do provedor
+## 14. O que depende do administrador ou do provedor
 
 - DDoS volumétrico: proteção do provedor ou Cloudflare.
 - Exposição à internet: o padrão seguro é o acesso pela rede local ou VPN. Para expor, use o modo nginx, o firewall e o fail2ban.
 - Chaves e senhas: `APP_ENCRYPTION_KEY` forte e guardada fora do servidor, troca da senha do administrador e MFA.
 - Atualizações do SO e das dependências (`apt upgrade` e `pip install -r requirements.txt --upgrade`).
 
-## 14. Arquivos novos e alterados nesta revisão
+## 15. Arquivos novos e alterados nesta revisão
 
 - **Streamlit e sessão:** `streamlit_security.py`, `run_streamlit_hardened.py`, `security_events.py`, `run_https.sh`, `session_cookie_gateway.py`.
 - **`app.py`:** registro dos eventos de segurança no login e no MFA.
@@ -265,3 +282,4 @@ Cada item aparece como OK, AVISO ou CRÍTICO.
 - **Agente Go:** `synapse-agent/internal/transport/client.go` e `internal/daemon/service.go` (correções 4 e 6).
 - **Configurações do sistema:** `deploy/nginx/`, `deploy/fail2ban/`, `deploy/sysctl/`, `deploy/systemd/` e `deploy/apparmor/`.
 - **Scripts:** `scripts/install_protection.sh`, `scripts/server_security_audit.py` e `scripts/agent_load_test.py`.
+- **Logs (1.6.42):** `log_paths.py` (novo), `security_events.py`, `agent_api.py`, `session_logging.py`, `app.py` (caminho da sessão), `run_https.sh`, `systemd/*.service` (`LogsDirectory`), `deploy/fail2ban/jail.d/synapse.local` e `deploy/logrotate/synapse-admin` (novo).

@@ -12,12 +12,14 @@ except ImportError:  # Windows test/development environments
 import json
 import logging
 import os
+
 import re
 import shutil
 import threading
 import time
 from datetime import datetime
 from pathlib import Path
+import log_paths
 
 _DEFAULT_RETENTION_MONTHS = 12
 _ALLOWED_ENDPOINTS = {"/session", "/session-browser", "/activity", "/tab", "other"}
@@ -149,7 +151,7 @@ def _retention_from_environment() -> int:
 
 def configure_session_logger(log_path: str | Path | None = None) -> Path:
     """Configure the dedicated session log; the default is private and monthly."""
-    path = Path(log_path or os.getenv("SESSION_CONTROL_LOG", Path(__file__).resolve().parent / "session_control.log")).expanduser().resolve()
+    path = log_paths.log_path("session_control.log", log_path or os.getenv("SESSION_CONTROL_LOG")).expanduser().resolve()
     retention = _retention_from_environment()
     logger = logging.getLogger("synapse.session")
     with _configure_lock:

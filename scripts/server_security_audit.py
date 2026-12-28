@@ -359,14 +359,21 @@ def audit_files() -> None:
             "presente em " + str(PROJECT / ".git"), "remova .git do servidor (o pacote full não o contém)")
     else:
         add("Arquivos", "Repositório .git no diretório do serviço", "OK", "ausente")
-    sec_log = PROJECT / "logs" / "security.log"
+    sys.path.insert(0, str(PROJECT))
+    import log_paths  # noqa: E402
+    sec_log = log_paths.log_path("security.log", os.getenv("SYNAPSE_SECURITY_LOG"))
+    sec_label = str(sec_log)
     if sec_log.exists():
         st = sec_log.lstat()
-        add("Arquivos", "logs/security.log", "OK" if not (st.st_mode & 0o077) else "ATENÇÃO", mode_str(sec_log),
-            "chmod 600 logs/security.log")
+        add("Arquivos", sec_label, "OK" if not (st.st_mode & 0o077) else "ATENÇÃO", mode_str(sec_log),
+            f"chmod 600 {sec_label}")
     else:
-        add("Arquivos", "logs/security.log", "ATENÇÃO", "ainda não existe",
+        add("Arquivos", sec_label, "ATENÇÃO", "ainda não existe",
             "surge após a primeira tentativa de login inválida")
+    log_dir = sec_log.parent
+    if log_dir.exists():
+        add("Arquivos", f"{log_dir} (logs do Synapse)", "OK", mode_str(log_dir),
+            "criado pelo instalador ou pela unidade systemd (LogsDirectory)")
     try:
         lines = sum(1 for _ in open("/var/log/auth.log", encoding="utf-8", errors="ignore"))
         add("SSH", "auth.log acessível", "OK", f"{lines} linhas")

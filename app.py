@@ -28,6 +28,7 @@ import html as html_lib
 import traceback
 import math
 import os
+
 import re
 import secrets
 import shutil
@@ -137,6 +138,7 @@ from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
 from reportlab.graphics.shapes import Drawing, Line, Rect, String
 from reportlab.platypus import Flowable, Image as ReportImage, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+import log_paths
 
 BASE_DIR = Path(__file__).resolve().parent
 load_dotenv(dotenv_path=BASE_DIR / ".env", override=False)
@@ -3699,7 +3701,7 @@ def run_security_self_audit(full_integrity=False):
     check_not_group_writable(BASE_DIR / "run_https.sh", "Launcher HTTPS")
     attachment_dir = Path(os.getenv("TICKET_ATTACHMENT_DIR", str(BASE_DIR / "data" / "ticket_attachments"))).expanduser()
     check_private_directory(attachment_dir, "Diretório de anexos de chamados")
-    session_log = Path(os.getenv("SESSION_CONTROL_LOG", str(BASE_DIR / "session_control.log"))).expanduser()
+    session_log = log_paths.log_path("session_control.log", os.getenv("SESSION_CONTROL_LOG"))
     check_private_file(session_log, "Log de controle de sessão")
     check_not_group_writable(session_log.parent, "Diretório do log de sessão")
     try:

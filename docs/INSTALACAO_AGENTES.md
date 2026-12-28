@@ -623,7 +623,7 @@ No macOS o binário fica em `/usr/local/bin/synapse-agent` e a configuração em
 #### Diagnóstico de `HTTP 500 internal_error`
 
 1. No cliente, rode `synapse-agent once` (Windows: `& $exe once --config $cfg`). A mensagem mostra `internal_error (ref=xxxxxxxx)` a partir do agente 1.6.3.
-2. No servidor, procure a referência: `grep <ref> /opt/Synapse/logs/agent_ingest_errors.log` (ou `journalctl -u synapse | grep agent_ingest_failed`).
+2. No servidor, procure a referência: `grep <ref> /var/log/synapse-admin/agent_ingest_errors.log` (ou `journalctl -u synapse | grep agent_ingest_failed`).
 3. A linha JSON traz `sqlstate`, `table_name`, `column_name` e `error`; abaixo vem o traceback completo. As causas mais comuns são:
    - `22003 integer out of range`: contador maior que o tipo da coluna (corrigido automaticamente para BIGINT na 1.6.16);
    - `42703 column ... does not exist`: banco criado por versão antiga sem alguma coluna (corrigido automaticamente na 1.6.16);

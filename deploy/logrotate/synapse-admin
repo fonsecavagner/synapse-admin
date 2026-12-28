@@ -1,0 +1,25 @@
+# Copyright (C) 2026 Vagner Fonseca / Synapse Admin Project.
+# SPDX-License-Identifier: AGPL-3.0-only; see LICENSE for the full text.
+# Destino: /etc/logrotate.d/synapse-admin  (instalado por scripts/install_protection.sh)
+#
+# Logs do Synapse Admin em /var/log/synapse-admin. @OWNER@/@GROUP@ são trocados
+# pelo dono do serviço (ex.: synapse) na instalação.
+#
+# Ficam fora deste arquivo:
+#   security.log        — roda sozinho em 5 MiB (SYNAPSE_SECURITY_LOG_MAX_BYTES) e o fail2ban o lê;
+#   session_control.log — arquivado por mês em .gz por session_logging.py (12 meses).
+#
+# copytruncate: os processos escrevem com ">>" e não reabrem o arquivo.
+@LOG_DIR@/agent_api.log
+@LOG_DIR@/agent_ingest_errors.log
+@LOG_DIR@/session_cookie_gateway.log {
+    weekly
+    rotate 12
+    compress
+    delaycompress
+    missingok
+    notifempty
+    copytruncate
+    su @OWNER@ @GROUP@
+    create 0640 @OWNER@ @GROUP@
+}
