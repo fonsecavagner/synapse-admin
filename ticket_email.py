@@ -667,9 +667,10 @@ def _import_message_attachments(conn, ticket_id: int, message: dict, budget: dic
     if not attachments and not note:
         return ""
     try:
-        scope = "received" if ticket_attachments.ensure_attachment_scope_values(conn) else "client"
-    except Exception:  # noqa: BLE001 — sem a migração o anexo fica como "Vai ao cliente"
-        logger.warning("Não foi possível preparar o escopo 'received' de anexos; usando 'client'.", exc_info=True)
+        with conn.transaction():  # savepoint: falha na migração não aborta o e-mail
+            scope = "received" if ticket_attachments.ensure_attachment_scope_values(conn) else "client"
+    except Exception as exc:  # noqa: BLE001 — sem a migração o anexo fica como "Vai ao cliente"
+        logger.warning("Não foi possível preparar o escopo 'received' de anexos (%s); usando 'client'.", type(exc).__name__, exc_info=True)
         scope = "client"
     sender = str(message.get("sender_email") or "e-mail")[:200]
     saved: list[str] = []

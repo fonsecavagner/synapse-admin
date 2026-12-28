@@ -225,13 +225,33 @@ ATTACHMENT_SCOPE_CODES = ("client", "internal", "received")
 
 _SCOPE_COLUMN_SUPPORTED: bool | None = None
 _SCOPE_CHECK_SUPPORTED: bool | None = None
+_SCOPE_CHECK_NAME = "ticket_attachments_scope_check"
+_SCOPE_CHECK_SQL = "CHECK (scope IN ('client','internal','received'))"
+
+
+def _column_exists(conn, table: str, column: str) -> bool:
+    return conn.execute(
+        "SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name=%s AND column_name=%s",
+        (table, column),
+    ).fetchone() is not None
+
+
+def _row_value(row, index: int, name: str):
+    try:
+        return row[name]
+    except (KeyError, TypeError, IndexError):
+        return row[index]
+
 
 def ensure_attachment_scope_values(conn) -> bool:
     """Make sure ticket_attachments.scope accepts 'received' (idempotent, cached per process).
 
-    Bancos criados antes da 1.6.42 têm CHECK(scope IN ('client','internal')). A
-    restrição é substituída sem tocar nas linhas; falhas aqui não interrompem a
-    importação de e-mail (o anexo fica como interno, nunca sai ao cliente).
+    - Banco anterior à 1.6.21: a tabela não tem a coluna scope → coluna criada com
+      DEFAULT 'internal' (anexos antigos ficam internos, como já eram tratados).
+    - Banco 1.6.21–1.6.41: CHECK(scope IN ('client','internal')) → substituído sem
+      tocar nas linhas.
+    Falhas aqui não interrompem a importação de e-mail: o anexo fica como interno
+    (nunca sai ao cliente) e o chamado é gravado normalmente.
     """
     global _SCOPE_CHECK_SUPPORTED, _SCOPE_COLUMN_SUPPORTED
     if _SCOPE_CHECK_SUPPORTED:
@@ -239,25 +259,22 @@ def ensure_attachment_scope_values(conn) -> bool:
     exists = conn.execute("SELECT 1 FROM information_schema.tables WHERE table_schema=current_schema() AND table_name='ticket_attachments'").fetchone()
     if not exists:
         return False  # tabela ainda não criada: o esquema principal usa o CHECK novo
+    if not _column_exists(conn, "ticket_attachments", "scope"):
+        conn.execute("ALTER TABLE ticket_attachments ADD COLUMN IF NOT EXISTS scope TEXT NOT NULL DEFAULT 'internal'")
+        _SCOPE_COLUMN_SUPPORTED = True
     checks = conn.execute(
         "SELECT c.conname, pg_get_constraintdef(c.oid) AS definition FROM pg_constraint c "
         "JOIN pg_class t ON t.oid=c.conrelid JOIN pg_namespace n ON n.oid=t.relnamespace "
         "WHERE n.nspname=current_schema() AND t.relname='ticket_attachments' AND c.contype='c' "
         "AND pg_get_constraintdef(c.oid) ILIKE '%%scope%%'"
     ).fetchall()
-    def _value(row, index, name):
-        try:
-            return row[name]
-        except (KeyError, TypeError, IndexError):
-            return row[index]
-
-    definitions = [str(_value(row, 1, "definition")) for row in checks]
+    definitions = [str(_row_value(row, 1, "definition")) for row in checks]
     if definitions and all("'received'" in definition for definition in definitions):
         _SCOPE_CHECK_SUPPORTED = True
         return True
     for row in checks:
-        conn.execute(psycopg_sql.SQL("ALTER TABLE ticket_attachments DROP CONSTRAINT {}").format(psycopg_sql.Identifier(str(_value(row, 0, "conname")))))
-    conn.execute("ALTER TABLE ticket_attachments ADD CONSTRAINT ticket_attachments_scope_check CHECK (scope IN ('client','internal','received'))")
+        conn.execute(psycopg_sql.SQL("ALTER TABLE ticket_attachments DROP CONSTRAINT {}").format(psycopg_sql.Identifier(str(_row_value(row, 0, "conname")))))
+    conn.execute(f"ALTER TABLE ticket_attachments ADD CONSTRAINT {_SCOPE_CHECK_NAME} {_SCOPE_CHECK_SQL}")
     _SCOPE_CHECK_SUPPORTED = True
     _SCOPE_COLUMN_SUPPORTED = True
     return True

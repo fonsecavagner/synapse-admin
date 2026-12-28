@@ -223,3 +223,44 @@ def test_attachment_note_limits_sync_budget(monkeypatch, tmp_path):
         conn, 7, {"attachments": [{"filename": "a.txt", "content": b"x" * 10}], "sender_email": "c@acme.example"}, {"bytes": ticket_email.MAX_SYNC_ATTACHMENT_BYTES}
     )
     assert note == "Anexos ignorados: a.txt (limite de anexos por sincronização)"
+
+
+def _old_attachments_table(conn, *, with_scope: bool) -> None:
+    conn.execute("DROP TABLE ticket_attachments")
+    if with_scope:
+        conn.execute("""CREATE TABLE ticket_attachments (id BIGSERIAL PRIMARY KEY, ticket_id BIGINT, object_id BIGINT,
+            original_filename TEXT, uploaded_by TEXT, scope TEXT NOT NULL DEFAULT 'internal' CHECK(scope IN ('client','internal')),
+            created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(ticket_id,object_id))""")
+    else:  # esquema anterior à 1.6.21: sem a coluna scope
+        conn.execute("""CREATE TABLE ticket_attachments (id BIGSERIAL PRIMARY KEY, ticket_id BIGINT, object_id BIGINT,
+            original_filename TEXT, uploaded_by TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(ticket_id,object_id))""")
+
+
+def test_scope_column_is_added_on_pre_1621_databases(pg_env, monkeypatch):
+    monkeypatch.setattr(ta, "_SCOPE_CHECK_SUPPORTED", None)
+    monkeypatch.setattr(ta, "_SCOPE_COLUMN_SUPPORTED", None)
+    with psycopg.connect(pg_env, autocommit=True) as conn:
+        _old_attachments_table(conn, with_scope=False)
+        conn.execute("INSERT INTO ticket_attachment_objects(sha256,storage_key,byte_size,mime_type,is_image) VALUES(%s,'a.blob',1,'text/plain',FALSE)", ("a" * 64,))
+        conn.execute("INSERT INTO ticket_attachments(ticket_id,object_id,original_filename,uploaded_by) VALUES(1,1,'antigo.txt','system')")
+    _ingest(pg_env, _raw_email(attachments=[("novo.txt", b"texto\n", "text", "plain")]))
+    rows = {row["original_filename"]: row["scope"] for row in _attachments(pg_env)}
+    assert rows == {"antigo.txt": "internal", "novo.txt": "received"}
+    with psycopg.connect(pg_env) as conn:
+        assert ta.ensure_attachment_scope_values(conn) is True  # idempotente após a criação
+        conn.rollback()
+
+
+def test_failed_scope_migration_rolls_back_to_savepoint(pg_env):
+    """Como no init_db: uma falha na migração não pode abortar a transação principal."""
+    with psycopg.connect(pg_env, row_factory=_row_factory) as conn:
+        conn.execute("INSERT INTO tickets(subject) VALUES ('antes')")
+        try:
+            with conn.transaction():
+                conn.execute("SELECT * FROM tabela_que_nao_existe")
+        except psycopg.errors.UndefinedTable:
+            pass
+        conn.execute("INSERT INTO tickets(subject) VALUES ('depois')")
+        conn.commit()
+        assert [row["subject"] for row in conn.execute("SELECT subject FROM tickets ORDER BY id").fetchall()] == ["antes", "depois"]

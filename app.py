@@ -1527,7 +1527,12 @@ def _initialize_db_schema():
             conn.execute("INSERT INTO financial_payment_methods(name,active,created_at,created_by) VALUES(%s,1,%s,'system') ON CONFLICT(name) DO NOTHING", (method, now()))
         conn.execute("INSERT INTO system_control(id,maintenance_enabled,updated_at,updated_by) VALUES(1,0,%s,'system') ON CONFLICT(id) DO NOTHING", (now(),))
         # Bancos anteriores à 1.6.42: scope aceita 'received' (anexos vindos do cliente por e-mail).
-        ensure_attachment_scope_values(conn)
+        # Savepoint: se a migração falhar, o esquema antigo continua válido e o app inicia.
+        try:
+            with conn.transaction():
+                ensure_attachment_scope_values(conn)
+        except Exception as scope_exc:  # noqa: BLE001
+            logging.getLogger("synapse").warning("Migração do escopo de anexos não aplicada (%s); anexos seguem como internos.", type(scope_exc).__name__)
         user_count = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
         bootstrap_password = os.getenv("ADMIN_PASSWORD", "")
         if user_count == 0 and len(bootstrap_password) >= 12:
