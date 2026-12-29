@@ -164,3 +164,58 @@ def test_systemd_units_installed_with_project_paths(tmp_path):
     # segunda execução: mantém a existente sem sobrescrever
     out = subprocess.run(["bash", str(harness)], capture_output=True, text=True)
     assert out.returncode == 0 and "já instalada" in out.stdout
+
+
+def _extract_fn(src: str, name: str) -> str:
+    m = re.search(rf"^{name}\(\) \{{\n.*?^\}}\n", src, re.S | re.M)
+    assert m, name
+    return m.group(0)
+
+
+def _run_cert(tmp_path: Path, dry_run: int = 0) -> subprocess.CompletedProcess:
+    src = _src()
+    funcs = "".join(_extract_fn(src, n) for n in ("public_host_from_env", "env_value", "ensure_self_signed_cert"))
+    script = tmp_path / "run.sh"
+    script.write_text(
+        "set -euo pipefail\n"
+        "c_red= c_green= c_yellow= c_blue= c_reset=\n"
+        'say(){ printf "%s\\n" "$*"; }\n'
+        'ok(){ say "OK $*"; }; warn(){ say "WARN $*"; }; info(){ say "INFO $*"; }\n'
+        'ask_yes_no(){ echo "sim"; }; backup_path(){ :; }\n'
+        f"PROJECT_DIR={tmp_path}/proj; LOG_FILE={tmp_path}/log.txt; DRY_RUN={dry_run}\n"
+        "ASSUME_YES=1; SERVICE_OWNER=ubuntu; SERVICE_GROUP=ubuntu\n"
+        + funcs
+        + "ensure_self_signed_cert\n",
+        encoding="utf-8",
+    )
+    return subprocess.run(["bash", str(script)], capture_output=True, text=True, timeout=60)
+
+
+def test_self_signed_cert_created_for_365_days(tmp_path):
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    (proj / ".env").write_text("PUBLIC_APP_URL=https://monitor.exemplo.com\n", encoding="utf-8")
+    res = _run_cert(tmp_path)
+    assert res.returncode == 0, res.stderr
+    cert, key = proj / "tls" / "server.crt", proj / "tls" / "server.key"
+    assert cert.is_file() and key.is_file()
+    assert oct(key.stat().st_mode & 0o777) == "0o600"
+    check = subprocess.run(["openssl", "x509", "-in", str(cert), "-noout", "-checkend", str(364 * 86400)],
+                           capture_output=True, text=True)
+    assert check.returncode == 0, "certificado válido por menos de 364 dias"
+    text = subprocess.run(["openssl", "x509", "-in", str(cert), "-noout", "-subject", "-ext", "subjectAltName"],
+                          capture_output=True, text=True).stdout
+    assert "CN = monitor.exemplo.com" in text
+    assert "DNS:localhost" in text and "IP Address:127.0.0.1" in text
+    # segundo run não sobrescreve
+    before = cert.read_bytes()
+    res2 = _run_cert(tmp_path)
+    assert "mantido" in res2.stdout and cert.read_bytes() == before
+
+
+def test_self_signed_cert_respects_existing_paths_and_dry_run(tmp_path):
+    proj = tmp_path / "proj"
+    (proj / "tls").mkdir(parents=True)
+    (proj / ".env").write_text(f"TLS_CERT_PATH={proj}/tls/meu.crt\nTLS_KEY_PATH={proj}/tls/meu.key\n", encoding="utf-8")
+    res = _run_cert(tmp_path, dry_run=1)
+    assert "[dry-run]" in res.stdout and not (proj / "tls" / "meu.crt").exists()

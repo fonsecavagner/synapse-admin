@@ -362,6 +362,51 @@ install_systemd_units() {
 info "[3/9] Serviço systemd"
 install_systemd_units
 
+# ---------------------------------------------------------------- autoassinado
+ensure_self_signed_cert() {
+  # Primeiro uso sem certificado: gera um autoassinado de 365 dias para o
+  # launcher/nginx subirem. Não mexe em certificado que já existe.
+  local cert key hostname sans ans ip
+  cert="$(env_value TLS_CERT_PATH)"; cert="${cert:-${PROJECT_DIR}/tls/server.crt}"
+  key="$(env_value TLS_KEY_PATH)"; key="${key:-${PROJECT_DIR}/tls/server.key}"
+  if [[ -s "$cert" && -s "$key" ]]; then
+    say "  certificado existente mantido: ${cert}"
+    return 0
+  fi
+  hostname="$(public_host_from_env)"
+  sans="DNS:${hostname},DNS:localhost,IP:127.0.0.1,IP:::1"
+  for ip in $(hostname -I 2>/dev/null || true); do
+    [[ "$ip" == *:* || "$ip" == 127.* ]] && continue
+    sans+=",IP:${ip}"
+  done
+  ans="$(ask_yes_no "Certificado TLS não encontrado em ${cert}: criar um autoassinado válido por 365 dias para o primeiro uso?" "sim")"
+  if [[ "$ans" != "sim" ]]; then
+    warn "  sem certificado o launcher só abre por túnel SSH local."
+    return 1
+  fi
+  if [[ $DRY_RUN -eq 1 ]]; then
+    say "   [dry-run] openssl req -x509 ... CN=${hostname}, 365 dias -> ${cert}"
+    return 0
+  fi
+  command -v openssl >/dev/null 2>&1 || { warn "  openssl não encontrado; instale openssl."; return 1; }
+  mkdir -p "$(dirname "$cert")" "$(dirname "$key")"
+  backup_path "$cert"; backup_path "$key"
+  if openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days 365 -keyout "$key" -out "$cert" \
+       -subj "/O=Synapse Admin (autoassinado)/CN=${hostname}" -addext "subjectAltName=${sans}" \
+       >>"$LOG_FILE" 2>&1; then
+    chmod 600 "$key"; chmod 644 "$cert"
+    chown "$SERVICE_OWNER":"$SERVICE_GROUP" "$cert" "$key" 2>/dev/null || true
+    ok "  certificado autoassinado criado: ${cert} (CN=${hostname}, 365 dias; troque por um válido depois)"
+    return 0
+  fi
+  warn "  falha ao gerar o certificado; veja ${LOG_FILE}"
+  return 1
+}
+if [[ "$MODE" == "direct" || "$NGINX_CERT_KIND" == "own" ]]; then
+  info "Certificado TLS (primeiro uso)"
+  ensure_self_signed_cert || true
+fi
+
 # ---------------------------------------------------------------- Let's Encrypt
 open_port_now() {
   # Abre uma porta para qualquer origem (ACME do Let's Encrypt). A etapa do
@@ -456,7 +501,7 @@ e rode o instalador de novo."
     cert="$(grep -E '^[[:space:]]*TLS_CERT_PATH=' "${PROJECT_DIR}/.env" | cut -d= -f2- | tr -d "\"'" || true)"
     key="$(grep -E '^[[:space:]]*TLS_KEY_PATH=' "${PROJECT_DIR}/.env" | cut -d= -f2- | tr -d "\"'" || true)"
     cert="${cert:-${PROJECT_DIR}/tls/server.crt}"; key="${key:-${PROJECT_DIR}/tls/server.key}"
-    [[ -f "$cert" && -f "$key" ]] || die "certificado/chave TLS não encontrados ($cert / $key)."
+    [[ -f "$cert" && -f "$key" ]] || die "certificado/chave TLS não encontrados ($cert / $key); rode o instalador e aceite o autoassinado."
     server_name="$(ask_text "Nome usado no navegador (Hostname)" "$(public_host_from_env)")"
   fi
   server_name="${server_name:-controle.vagner.local}"
