@@ -36,10 +36,9 @@ def test_agent_item_editor_lists_observed_and_assigned_plugins_and_saves_disable
     assert "payload = apply_agent_item_rules(payload, monitoring_rules)" in telemetry_source
 
 
-def test_check_policy_guide_covers_all_agent_platforms_and_verification_steps():
+def test_check_policy_guide_is_marked_historical_and_points_to_current_guides():
+    # O guia antigo descrevia os checks declarativos removidos; agora é registro
+    # histórico e precisa avisar isso e apontar os guias atuais.
     guide = (ROOT / "docs" / "CHECK_POLICY_PENDING.md").read_text(encoding="utf-8")
-    for platform in ("Linux", "Windows", "FreeBSD", "OpenBSD", "macOS"):
-        assert platform in guide
-    assert "check_policy_applied: true" in guide
-    assert "±5 minutos" in guide
-    assert "8766" in guide
+    assert "Registro histórico (não é guia vigente)" in guide
+    assert "INSTALACAO_AGENTES.md" in guide

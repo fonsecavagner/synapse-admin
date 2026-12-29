@@ -18,7 +18,7 @@ Somente administradores podem criar e administrar respostas prontas e regras de 
 
 ## Instalação nova
 
-O schema completo de chamados — campos encadeados, modelos e favoritos, linha do tempo, anexos e demais relações — é criado no primeiro boot pela inicialização do aplicativo. Não há scripts de migração histórica. Instalações existentes não devem usar os scripts deste pacote para alterar ou converter dados; faça backup e planeje a substituição como uma instalação nova, conforme a política operacional do ambiente.
+Esta distribuição é destinada a instalação nova. Não há atualização nem conversão de bancos legados; preserve os dados anteriores e faça a substituição conforme o procedimento aprovado.
 
 ## Inspiração de UX
 

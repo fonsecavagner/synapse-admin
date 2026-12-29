@@ -119,7 +119,7 @@ A reabertura de chamado resolvido/fechado é **exclusiva de administradores**. O
 
 ## Monitoração
 
-Desde a 1.6.30 a Monitoração tem sete abas principais: **Visão Geral**, **Problemas ativos**, **Dashboards**, **Dispositivos**, **Administração**, **Agendas de manutenção** e **Relatórios**.
+Na versão atual, a Monitoração possui **Visão Geral, Problemas ativos, Previsões, Dashboards, Dispositivos, Administração, Agendas de manutenção e Relatórios**; Relatórios depende da permissão de acesso.
 
 - **Dispositivos** reúne quatro subabas: **Painel Geral** (NOC, semáforos e máquinas monitoradas), **Detalhes da Máquina**, **Dispositivos SNMP** e **Meus gráficos**.
 - **Administração** reúne **Agentes, chaves e SNMP** e **Downloads do agente**, quando há releases compiladas. Exige permissão de edição ou admin. Desde a 1.6.32, **Agentes, chaves e SNMP** tem quatro subabas, carregadas só quando abertas:
@@ -212,9 +212,9 @@ Filtre cliente e máquina. A ficha expansível mostra UUID, fingerprint, geraç�
 
 **Como ler os limiares:** só **Warn** preenchido alerta quando o valor for **maior ou igual** (ex.: CPU Warn 80 → WARN a partir de 80%). **Warn 5 e Crit 0** é limiar **mínimo**: CRIT quando o valor for **menor ou igual** a 0 (ex.: `reboot_required` = 0, `av_enabled` = 0). Deixe a célula **vazia** para não alertar por aquele limiar. O servidor 1.6.17 ignora zeros gravados por engano (fonte do falso alerta de Windows Update) e o agente 1.6.4 envia a direção de cada métrica, então os alertas seguem os limites reais do check. No Windows, o agente 1.6.5 deixou de mostrar "Logs de segurança indisponíveis: falha de leitura ou permissão" quando simplesmente não houve evento no período, e o plugin **Synapse: Windows Antivirus** (agente 1.6.4) cobre Defender, Sophos, Bitdefender, Kaspersky, ESET, CrowdStrike e SentinelOne. No painel do agente, o menu **Biblioteca de MIBs específicas por equipamento** importa modelos prontos, cadastra perfis de MIB e exclui perfis já criados, com os botões alinhados às caixas.
 
-**Checks de API REST** é uma aba do gerenciador de plugins: cria, edita e remove verificações HTTP locais nos hosts com agente. O antigo menu de checks DNS/TCP/TLS/HTTP/SSH foi removido. Não existe esse menu de verificação de alvo nesta distribuição.
+**Monitoramento API REST** é uma subaba de **Modelos prontos Synapse**, no painel de agentes: cria, edita e remove verificações HTTP locais nos hosts com agente. O antigo menu de checks DNS/TCP/TLS/HTTP/SSH foi removido. Não existe esse menu de verificação de alvo nesta distribuição.
 
-Em **Plugins prontos Synapse**, escolha modelo pronto no seletor; **Novo script personalizado** cria/edita código, nome, SO, interpretador e cache. Revise e marque explicitamente a ciência de execução **localmente no host, sem sandbox, com os privilégios do serviço**. **Testar sintaxe e habilitar** aplica triagem antimalware e registra ocorrências. Atribua em **Atribuir aos agentes e gerenciar**, somente às máquinas necessárias. Não execute scripts no servidor como teste e não presuma que triagem ou assinatura garantem segurança.
+Use **Modelos prontos → Criar / editar script** para revisar o código, nome, SO, interpretador e cache. Revise e marque explicitamente a ciência de execução **localmente no host, sem sandbox, com os privilégios do serviço**; salve o script. A triagem antimalware é executada antes da entrega e registra ocorrências. Atribua em **Atribuir aos agentes e gerenciar**, somente às máquinas necessárias. Não execute scripts no servidor como teste e não presuma que triagem ou assinatura garantem segurança.
 
 **Descoberta de itens · aprovação e retenção** mostra novos itens como pendentes. Aprove/rejeite selecionados; órfãs podem ser retidas sem apagar histórico. Novos itens não são ativados automaticamente. Os itens aprovados tornam-se opções dos dashboards e da política.
 
@@ -388,4 +388,4 @@ Operadores e visualizadores (inclusive o visualizador de painéis) veem no menu 
 
 **Sair** apaga sessão/cookie, libera os bloqueios daquela sessão e retorna ao login. Sessão ociosa expirada exige login novo, com MFA quando aplicável. Só uma sessão edita cada registro. O abandono de edição é configurável de 1 a 15 minutos; após perder o bloqueio, cancele e reabra o formulário.
 
-Distinga **auditoria da aplicação**, **logs diagnósticos de sessão/API** e **eventos de segurança do host**. Não apague arquivos de log, backup ou fila do agente por impulso. Antes do suporte, confira permissões, escopo, conta ativa, horário de coleta, política, TLS, saída de rede e logs. Nunca compartilhe tokens, chaves privadas, senhas ou conteúdo sensível de `config.json`.
+Distinga **auditoria da aplicação**, **logs diagnósticos de sessão/API** e **eventos de segurança do host**. Não apague arquivos de log, backup ou fila do agente por impulso. No servidor, consulte `session_control.log`, `session_cookie_gateway.log`, `agent_api.log` e, quando houver erro de ingestão, `agent_ingest_errors.log` em `/var/log/synapse-admin`; use `SYNAPSE_LOG_DIR` quando configurado e os fallbacks do aplicativo. Antes do suporte, confira permissões, escopo, conta ativa, horário de coleta, política, TLS e saída de rede. Nunca compartilhe tokens, chaves privadas, senhas ou conteúdo sensível de `config.json`.

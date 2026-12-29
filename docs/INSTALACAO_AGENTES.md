@@ -2,7 +2,7 @@
 
 O **Synapse Agent** é o agente oficial multiplataforma do Synapse Admin, escrito em **Go** e compilado como um **binário estático único (`CGO_ENABLED=0`)**. Ele opera em modo **push**: o agente sempre inicia a conexão de saída para a API do servidor Synapse Admin (porta padrão `8766`), usando criptografia assimétrica individual por máquina (`X25519 + Ed25519 + HKDF-SHA256 + AES-256-GCM`) e autenticação mútua.
 
-> **Versão 1.6.3 (agente) e servidor 1.6.16.** Corrige o `HTTP 500 internal_error` da telemetria (visto no primeiro pareamento do agente Windows): caracteres de controle (NUL) vindos do sistema são removidos antes da gravação, blocos opcionais (SCA, VULN, inventário de hardware, logs de segurança, SNMP, poda) rodam em savepoints e não derrubam mais a telemetria, e o esquema de telemetria é reconciliado no início do servidor (colunas ausentes e contadores INTEGER→BIGINT). Falhas restantes são gravadas em `logs/agent_ingest_errors.log` com uma `ref` que aparece na mensagem do agente. Também força UTF-8 nas coletas PowerShell do Windows.
+> **Versão 1.6.3 (agente) e servidor 1.6.16.** Corrige o `HTTP 500 internal_error` da telemetria (visto no primeiro pareamento do agente Windows): caracteres de controle (NUL) vindos do sistema são removidos antes da gravação, blocos opcionais (SCA, VULN, inventário de hardware, logs de segurança, SNMP, poda) rodam em savepoints e não derrubam mais a telemetria, e o esquema de telemetria é reconciliado no início do servidor (colunas ausentes e contadores INTEGER→BIGINT). Desde a versão atual, consulte `/var/log/synapse-admin/agent_ingest_errors.log`; `SYNAPSE_LOG_DIR` altera o diretório e falhas de escrita usam os fallbacks do aplicativo. A `ref` aparece na mensagem do agente. Também força UTF-8 nas coletas PowerShell do Windows.
 
 > **Versão 1.6.4 (agente) e servidor 1.6.17.** O check **Synapse: Windows Antivirus** passa a detectar, além do Microsoft Defender, **Sophos, Bitdefender, Kaspersky, ESET, CrowdStrike (Falcon) e SentinelOne**, consultando o Security Center (`root/SecurityCenter2`), programas instalados (registro), serviços e processos em execução; o resumo lista os produtos ativos, os parados e a idade das assinaturas, e o item fica **CRIT** quando nenhum antivírus/EDR está ativo. Corrige também o **falso CRIT de Windows Update** ("Windows Update pendentes: 0 … métricas fora do limite: updates_pending=0 (crítico ≤ 0), reboot_required=0 (crítico ≥ 0)"): a tabela de itens mostrava `0` em limiares vazios e, ao salvar, esses zeros viravam regras; agora limiar superior vale como **≥** e limiar mínimo como **≤** (direção enviada pelo agente com o prefixo `~`, ex. `av_enabled=1;~0;~0`), zeros gravados por engano são ignorados e células vazias significam **sem limiar**. Veja a seção **Limiares por item (WARN/CRIT)** abaixo.
 
@@ -70,7 +70,7 @@ Checks específicos de hardware só emitem resultados quando a ferramenta de dia
 | macOS (Intel) | x86_64 (`amd64`) | `synapse-agent-darwin-amd64` |
 | macOS (Apple Silicon) | ARM64 (`arm64`) | `synapse-agent-darwin-arm64` |
 
-Para recompilar todos os binários a partir do código-fonte (requer Go `1.24+`):
+Para recompilar todos os binários a partir do código-fonte, use Go 1.27.5 ou superior, conforme `synapse-agent/go.mod`:
 
 ```bash
 cd synapse-agent
@@ -89,7 +89,7 @@ Antes de instalar na máquina cliente, prepare o cadastro no servidor Synapse Ad
 1. No `.env` do servidor, confirme que `SYNAPSE_AGENT_API_ENABLED=1` e `SYNAPSE_AGENT_API_BIND=0.0.0.0` (e reinicie o servidor se alterou).
 2. Libere a porta `8766/tcp` no firewall do servidor para as redes/VPN dos clientes.
 3. Em **Cadastrar → Máquinas**, certifique-se de que a máquina existe e marque o modo de monitoramento como **Monitorada via Agente Synapse (Go)** (ou marque também como **Agente Coletor SNMP** se ela for consultar switches/firewalls/impressoras daquela rede).
-4. Abra **Monitoramento → Agentes, Chaves e SNMP**, selecione o cliente e a máquina, clique em **Habilitar / Gerar token de pareamento** e copie o **token único** exibido (ele expira automaticamente após o prazo configurado e só pode ser usado uma vez).
+4. Em **Monitoração → Administração → Agentes, chaves e SNMP**, escolha cliente e agente e use **Parear agente de monitoração ou SNMP**. Copie o **token único** exibido (ele expira automaticamente após o prazo configurado e só pode ser usado uma vez).
 
 Depois de instalado, um administrador pode selecionar o host na mesma aba e usar **Solicitar atualização segura**. A ação aparece somente para agentes ativos, conectados recentemente e com asset compatível no manifesto; requer confirmação na interface. Para frotas inteiras, o administrador usa **Atualizar todos os agentes**, logo abaixo do filtro global de cliente da Monitoração e ao lado da caixa de confirmação: o lote inclui todos os agentes elegíveis do cliente escolhido (ou de todos os clientes acessíveis). Cada máquina passa pelas mesmas verificações da atualização individual; agentes offline, inativos, sem binário para a plataforma, já na versão publicada ou com pedido pendente ficam de fora e são listados com o motivo. O resultado por máquina é mostrado na tela e registrado na auditoria como `REQUEST_AGENT_UPDATE_BULK`. O agente valida a política assinada, o caminho fixo, tamanho e SHA-256 do binário. A atualização substitui apenas o executável e conserva `config.json`, identidade e chaves. O pedido pode ser cancelado antes do próximo contato.
 
@@ -155,7 +155,7 @@ chmod +x install_linux.sh synapse-agent-linux-amd64
 sudo ./install_linux.sh ./synapse-agent-linux-amd64
 ```
 
-O script pergunta a URL do servidor (ex.: `https://monitor.suaempresa.com:8766`), o token único, o intervalo (`30s`, `1 min`, `2 min`, `3 min` ou `5 min`), a opção de certificado TLS, realiza o pareamento (`enroll`) e registra/inicia o serviço systemd **`SynapseAgent.service`**.
+O script pergunta a URL do servidor (ex.: `https://monitor.suaempresa.com:8766`), o token único, o intervalo (`1 min`, `2 min`, `3 min` ou `5 min`; o intervalo mínimo aceito é 1 minuto), a opção de certificado TLS, realiza o pareamento (`enroll`) e registra/inicia o serviço systemd **`SynapseAgent.service`**.
 
 #### Opção B — Instalação manual (automação / Ansible / SSH)
 
@@ -332,7 +332,7 @@ chmod +x install_macos.sh synapse-agent-darwin-arm64
 sudo ./install_macos.sh ./synapse-agent-darwin-arm64
 ```
 
-O script instala o binário em `/usr/local/bin/synapse-agent`, salva a configuração em `/Library/Application Support/SynapseAgent/config.json` (permissão `0700`) e registra no `launchd` o label **`SynapseAgent`**, em `/Library/LaunchDaemons/SynapseAgent.plist`.
+O script instala o binário em `/usr/local/bin/synapse-agent`, salva a configuração em `/Library/Application Support/SynapseAgent/config.json` (diretório de configuração com permissão `0700` e `config.json` com permissão `0600`) e registra no `launchd` o label **`SynapseAgent`**, em `/Library/LaunchDaemons/SynapseAgent.plist`.
 
 Verificação no macOS:
 
@@ -615,7 +615,7 @@ No macOS o binário fica em `/usr/local/bin/synapse-agent` e a configuração em
 | Checks Python não aparecem | `python3` não está instalado no host | Comportamento esperado; instale `python3` se desejar os 12 checks multiplataforma. |
 | Pareou, mas o painel só mostra o contato do `enroll` | Serviço não está rodando (o `enroll` não inicia o serviço) ou falha em cada ciclo | Windows: `Get-Service SynapseAgent` e `synapse-agent.exe status --config C:\ProgramData\SynapseAgent\config.json` (mostra "Último erro de envio" e as últimas linhas de `agent.log`). Linux: `systemctl status SynapseAgent` e `journalctl -u SynapseAgent -n 30`. Teste um envio manual: `synapse-agent once`. |
 | Agente aparece `OFFLINE` após revogação | Chave antiga foi revogada pelo administrador | Gere novo token em **Agentes, Chaves e SNMP** e rode novo `enroll` no cliente. |
-| `erro no servidor de telemetria (HTTP 500): internal_error (ref=…)` | O servidor recusou gravar algum dado deste host (dado inválido enviado pelo agente ou estrutura de banco desatualizada) | Desde o servidor 1.6.16, a falha é registrada em `logs/agent_ingest_errors.log` (no diretório do servidor; `SYNAPSE_LOG_DIR` altera o local) com a `ref` exibida pelo agente, a tabela/coluna e o erro do PostgreSQL. SCA, VULN, inventário de hardware, logs de segurança e SNMP já não derrubam a telemetria principal. Peça o trecho do log com aquela `ref` ao suporte. |
+| `erro no servidor de telemetria (HTTP 500): internal_error (ref=…)` | O servidor recusou gravar algum dado deste host (dado inválido enviado pelo agente ou estrutura de banco desatualizada) | Localize `agent_ingest_errors.log` em `/var/log/synapse-admin` ou no diretório definido por `SYNAPSE_LOG_DIR`; os fallbacks são o diretório do projeto e o diretório temporário do servidor. A falha é registrada com a `ref` exibida pelo agente, a tabela/coluna e o erro do PostgreSQL. SCA, VULN, inventário de hardware, logs de segurança e SNMP já não derrubam a telemetria principal. Peça o trecho do log com aquela `ref` ao suporte. |
 | `Windows Update pendentes: 0 … métricas fora do limite: updates_pending=0 (crítico ≤ 0)` (falso CRIT) | Regras com `0` gravadas pela tabela antiga de itens | Corrigido no servidor 1.6.17 e no agente 1.6.4. Atualize servidor e agente; a regra errada é ignorada e some ao salvar a configuração do agente novamente (seção **6.4 Limiares por item**). |
 | `Synapse: Security Logs`: `Logs de segurança indisponíveis: falha de leitura ou permissão` | Até o agente 1.6.4, qualquer erro do `Get-WinEvent` (inclusive "No events were found", quando simplesmente não houve logon falho, bloqueio ou alerta do Defender na última hora) virava UNKNOWN | Atualize o agente para **1.6.5**: sem eventos o item fica **OK** (0 falhas). Se a mensagem passar a terminar em `— sem permissão para ler o Event Log Security`, o agente não está rodando como serviço (SYSTEM): use `synapse-agent.exe install-service`/`start-service` em terminal elevado em vez de rodar `once` como usuário comum. `Defender: log ausente` apenas indica que o canal do Defender não existe (comum com outro antivírus). |
 | `Synapse: Windows Antivirus`: nenhum produto ativo / CRIT em máquina com antivírus | Antivírus desligado, serviço parado, assinaturas > 14 dias ou produto não reconhecido | O resumo do item lista os produtos encontrados (ativos e inativos). Inicie o serviço, atualize as assinaturas ou abra o console do produto. Produtos não suportados: `synapse-agent checks results` no cliente mostra o resultado detalhado. |
@@ -642,7 +642,7 @@ No macOS o binário fica em `/usr/local/bin/synapse-agent` e a configuração em
 
 #### Novidades do agente 1.6.3
 
-- Mensagem de erro do servidor mostra a referência curta (`ref`) gravada em `logs/agent_ingest_errors.log` no servidor.
+- Mensagem de erro do servidor mostra a referência curta (`ref`) gravada em `/var/log/synapse-admin/agent_ingest_errors.log`, com fallback configurável. Não confunda os logs do agente com os do servidor.
 - Coletas no Windows via PowerShell forçam saída UTF-8 (`[Console]::OutputEncoding`), evitando nomes de serviços, discos e fabricantes com acentos corrompidos.
 
 ### Listar no cliente os itens monitorados pelo agente

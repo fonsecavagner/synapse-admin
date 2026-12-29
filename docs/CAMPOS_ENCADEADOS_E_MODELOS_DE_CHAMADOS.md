@@ -28,9 +28,9 @@ A importação exige a confirmação do administrador e registra `IMPORT_TICKET_
 
 ## Classificação do chamado (campos encadeados)
 
-No chamado aberto (lista de chamados), logo abaixo da descrição, aparece o bloco **Classificação do chamado · <caminho atual>**. Ele existe somente quando o administrador criou ao menos um campo ativo. A dinâmica segue as telas de categorização de chamados do Desk Manager:
+No chamado aberto, a classificação aparece em uma única linha logo abaixo da descrição, na tela de detalhe. A classificação existe somente quando o administrador criou ao menos um campo ativo. A dinâmica segue as telas de categorização de chamados do Desk Manager:
 
-- O primeiro nível mostra o nome do campo raiz (por exemplo, **Tipo de chamado**). Campos raiz que não têm nenhum campo dependente ficam agrupados no subpainel **Campos complementares sem dependência (x/y preenchidos)**, para que a hierarquia principal fique no topo.
+- O primeiro nível mostra o nome do campo raiz (por exemplo, **Tipo de chamado**). Campos raiz que não têm nenhum campo dependente ficam no grupo **Campos sem dependência**.
 - Quando uma opção é escolhida, o nível seguinte aparece automaticamente, indentado, com a seta ↳ e o nome do campo derivado, apenas com as opções ligadas àquela escolha. Isso vale para qualquer profundidade (até quatro níveis de indentação).
 - Cada ramo raiz evolui de forma independente: escolher TI não bloqueia um campo raiz que depende de outra escolha.
 - Se o próximo campo derivado ainda não aparece, o sistema informa quais opções superiores liberam esse campo e como corrigir em Configurações.
@@ -60,7 +60,7 @@ O texto é substituído literalmente; não é executado como código nem como te
 
 ## Modelos padrão
 
-Em **Configurações → Modelos de resposta ao solicitante**, o botão **Criar modelos padrão** cria (sem sobrescrever modelos existentes de mesmo nome) quatro modelos já ligados à sugestão pelo status:
+Em **Configurações → Campos e respostas dos Chamados**, abra a seção **Modelos de resposta ao solicitante**. O botão **Criar modelos padrão** cria (sem sobrescrever modelos existentes de mesmo nome) quatro modelos já ligados à sugestão pelo status:
 
 | Modelo | Sugerido quando o status for | Texto |
 | --- | --- | --- |
@@ -69,11 +69,11 @@ Em **Configurações → Modelos de resposta ao solicitante**, o botão **Criar 
 | Chamado Pendente | Em andamento | Olá [cliente], tudo bem? Seu chamado com o Assunto: [assunto] e número: #[chamado] está pendente com nossa equipe. Assim que possível entraremos em contato. Até logo. |
 | Chamado Transferido | Em triagem | Olá [cliente], tudo bem? Seu chamado com o Assunto: [assunto] e número: #[chamado] foi transferido para o responsável. Qualquer dúvida estamos à disposição. Até logo! |
 
-Cada modelo pode receber outros padrões de sugestão (forma de atendimento e causa) na seção **Padrões de sugestão manual** ou pelo seletor **Sugerir quando o status for** dentro do modelo.
+Cadastre os padrões em **Padrões de sugestão manual**, escolhendo resposta, status, forma de atendimento e causa.
 
 ## Envio e segurança
 
-No chamado, escolher/carregar o modelo apenas preenche o editor. Quando existe um modelo com regra compatível com o status atual, ele já vem pré-selecionado com o marcador **Sugestão ·**; o atendente pode editar e revisar o texto e a pré-visualização. A mensagem só é enviada ao solicitante ao pressionar **Enviar resposta ao solicitante**, com o bloqueio de edição do chamado adquirido. Respostas enviadas são adicionadas ao histórico e à auditoria.
+No chamado, escolher/carregar o modelo apenas preenche o editor. Quando existe um modelo com regra compatível com o status atual, ele já vem pré-selecionado com o marcador **Sugestão ·**; o atendente pode editar e revisar o texto e a pré-visualização. Revise a prévia na aba **Responder ao cliente** e use **Enviar ao cliente**, com o bloqueio de edição do chamado adquirido. Respostas enviadas são adicionadas ao histórico e à auditoria.
 
 ## Envio da resposta e limpeza do editor
 

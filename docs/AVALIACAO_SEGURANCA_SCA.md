@@ -48,11 +48,11 @@ Cada **perfil** é um catálogo de regras com sistema operacional, família (CIS
 | Debian 12 | `ssg-debian12-cis-l1` / `-cis-l2` | SSG CIS | 42 / 46 | Servidores Debian 12. |
 | Windows 10/11/Server | `hardeningkitty-disa-stig` / `hardeningkitty-ms-baseline` | DISA STIG / Microsoft Baseline | 13 / 11 | Estações e servidores com políticas corporativas. |
 
-São 15 perfis e 441 regras no pacote (2 do CIS, 11 do SCAP Security Guide e 2 do HardeningKitty).
+O pacote contém 15 perfis e 509 regras; o total varia quando perfis são importados pelo administrador.
 
-Os catálogos SSG/STIG/HK foram gerados pelo conversor reproduzível `tools/build_sca_catalog.py` a partir dos repositórios oficiais (SCAP Security Guide `d03edcc` e HardeningKitty `da09760`, registrados em `source`). Para regenerar: `pip install pyyaml` e `python tools/build_sca_catalog.py` (o primeiro uso baixa os repositórios para `tools/upstream/`; `--reuse-upstream` reaproveita). O conversor inclui apenas critérios integralmente representáveis pelos tipos de verificação somente leitura do agente (`sshd_value`, `sysctl`, `file_perm`, `keyfile` e verificadores de Registro Windows); critérios com `oscap`/`bash` arbitrário, PAM complexo ou GPO não são convertidos. No Ubuntu 22.04 de teste, a execução completa dos perfis L1/L2/STIG levou entre 50 e 141 ms cada. Cobertura: SSH (configuração direta, sem `Include`), sysctl, permissões exatas de arquivos críticos e pwquality; em alguns controles o modo exato é mais restritivo que o upstream (use as exceções). Como os benchmarks são genéricos, cada perfil do Linux vale para todas as distribuições que usam as mesmas ferramentas; a categoria escolhida evita que regras de servidor gerem ruído em desktops e vice-versa.
+Os catálogos SSG/STIG/HK foram gerados pelo conversor reproduzível `tools/build_sca_catalog.py` a partir dos repositórios oficiais (SCAP Security Guide `d03edcc` e HardeningKitty `da09760`, registrados em `source`). Para regenerar: `pip install pyyaml` e `python tools/build_sca_catalog.py` (o primeiro uso baixa os repositórios para `tools/upstream/`; `--reuse-upstream` reaproveita). O conversor inclui apenas critérios integralmente representáveis pelos tipos de verificação somente leitura do agente (`sshd_value`, `sysctl`, `file_perm`, `keyfile` e verificadores de Registro Windows); critérios com `oscap`/`bash` arbitrário, PAM complexo ou GPO não são convertidos. No Ubuntu 22.04 de teste, a execução completa dos perfis L1/L2/STIG levou entre 50 e 141 ms cada. SSH: `Include` é expandido em ordem; blocos `Match` não definem o valor global e vale a primeira diretiva encontrada fora desses blocos. Cobertura: sysctl, permissões exatas de arquivos críticos e pwquality; em alguns controles o modo exato é mais restritivo que o upstream (use as exceções). Como os benchmarks são genéricos, cada perfil do Linux vale para todas as distribuições que usam as mesmas ferramentas; a categoria escolhida evita que regras de servidor gerem ruído em desktops e vice-versa.
 
-Na aba **Perfis de verificação** (`Monitoração › Agentes, Chaves e SNMP › Avaliação de Segurança (SCA) › Perfis de verificação`), o administrador:
+Em **Monitoração → Administração → Agentes, chaves e SNMP → Segurança (SCA) → Perfis de verificação**, o administrador:
 
 1. Liga cada perfil e escolhe as **categorias de máquina** em que ele vale (Servidor, Desktop, Notebook, Firewall, Roteador, NAS/Storage, Máquina virtual, Outro). Vazio = categorias declaradas no catálogo.
 2. Vê o custo estimado (regras × execuções por dia) antes de salvar.
@@ -211,20 +211,20 @@ Para máquinas com muitos desvios, crie uma regra por item monitorado (ex.: esco
 **Mensagens antigas enviadas em excesso.** Um bot do Telegram não consegue ler o histórico do chat; ele só apaga as **próprias** mensagens enviadas nas últimas 48 horas. Para limpar:
 
 1. atualize o servidor e aguarde um ciclo de telemetria de cada agente;
-2. em **Monitoração › Notificações › Fila de notificações** (administrador), use **Limpar todas as notificações pendentes (apenas administrador)** para descartar o que ficou acumulado na fila agrupada; **Limpar notificações repetidas** mantém só a mais recente de cada tipo;
+2. em **Monitoração → Administração → Agentes, chaves e SNMP → Alertas e regras → Fila de notificações** (administrador), use **Limpar todas as notificações pendentes (apenas administrador)** para descartar o que ficou acumulado na fila agrupada; **Limpar notificações repetidas** mantém só a mais recente de cada tipo;
 3. no Telegram, no desktop ou no Telegram Web, selecione as mensagens antigas do bot e use **Excluir** (disponível para as mensagens com menos de 48 h); ou desative temporariamente o bot, limpe e reative.
 
 ## Onde ver os resultados
 
 | Tela | Conteúdo |
 |---|---|
-| Monitoração › Agentes, Chaves e SNMP › *Avaliação de Segurança (SCA · CIS, SSG, STIG e vulnerabilidades)* › | › **Geral** | Ativar/desativar, frequência (1 a 4 por dia, com custo estimado), **janela horária** (ex.: 01:00 às 05:00), aprendizado, execuções consecutivas, retenção da observação, sistemas avaliados, elevação do estado da máquina, notificação, validade do resultado e pontuação por máquina. |
+| Monitoração → Administração → Agentes, chaves e SNMP → Segurança (SCA) → **Geral** | Ativar/desativar, frequência (1 a 4 por dia, com custo estimado), **janela horária** (ex.: 01:00 às 05:00), aprendizado, execuções consecutivas, retenção da observação, sistemas avaliados, elevação do estado da máquina, notificação, validade do resultado e pontuação por máquina. |
 | › **Perfis de verificação** | Perfis ativos por SO, categorias de máquina por perfil, custo estimado, voltar ao padrão. |
 | › **Catálogos e atualizações** | Pendentes (com changelog, Aprovar/Rejeitar), tabela de perfis e versões, histórico com rollback, importar/exportar bundle, feed e fontes oficiais mensais, eventos. |
 | › **Conformidade (CIS Controls v8)** | Relatório por subcontrole, detalhe por máquina, CSV. |
 | › **Vulnerabilidades (CVE)** | Ativar, frequência, limite de CVEs por máquina, resumo por máquina e detalhe. |
 | › **Exceções e ajustes** | Exceções aprendidas e manuais (reativar, desativar, obsoleta, remover) e ajustes de regras por máquina (ativar/desativar, trocar CRIT/WARN) para todos os perfis ativos. |
-| Monitoração › Detalhes da Máquina › *Resultados da coleta SCA desta máquina* | Resumo na legenda; alertas; pontuação, geral, OK/falhas e duração; falhas com valores observados e **Recomendação da solução** (comando/correção do benchmark + referência CIS); Reconhecer e Criar exceção manual; itens não avaliados (com recomendação) e em conformidade; comportamento observado; **Vulnerabilidades conhecidas (CVE)** com a coluna **Recomendação da solução** (versão corrigida ou mitigação do fornecedor). |
+| Monitoração → Dispositivos → Detalhes da Máquina → *Resultados da coleta SCA desta máquina* | Resumo na legenda; alertas; pontuação, geral, OK/falhas e duração; falhas com valores observados e **Recomendação da solução** (comando/correção do benchmark + referência CIS); Reconhecer e Criar exceção manual; itens não avaliados (com recomendação) e em conformidade; comportamento observado; **Vulnerabilidades conhecidas (CVE)** com a coluna **Recomendação da solução** (versão corrigida ou mitigação do fornecedor). |
 | Visão Geral e Dashboards | Os itens SCA e VULN entram nas estatísticas de itens por estado. |
 | CLI no agente | `synapse-agent sca results`, `synapse-agent sca rules`, `synapse-agent sca run [--save]` e `synapse-agent checks results`. |
 

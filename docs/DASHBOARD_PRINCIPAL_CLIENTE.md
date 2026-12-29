@@ -1,6 +1,6 @@
 # Dashboard principal por cliente
 
-A aba **Monitoração → Visão Geral de Clientes** apresenta um painel padrão para cada cliente com máquinas ou alvos SNMP monitorados. O cliente vem do **filtro global de cliente** e a lista usa somente os clientes já autorizados para a sessão. Preferências, filtros de hostname e consultas históricas são limitados ao cliente selecionado.
+A aba **Monitoração → Visão Geral** apresenta o dashboard padrão de cada cliente com máquinas ou alvos SNMP monitorados. O cliente vem do **filtro global de cliente** e a lista usa somente os clientes já autorizados para a sessão. Preferências, filtros de hostname e consultas históricas são limitados ao cliente selecionado.
 
 O painel contém, sem numeração interna: **indicadores** (OK, Atenção, Crítico / offline, Itens monitorados críticos e Notificações no período), **janela temporal** e **atualização**, **estados de hosts**, **histórico de problemas dos hosts**, **estados dos itens monitorados**, **histórico de problemas dos itens**, **histórico de notificações enfileiradas**, **histórico total de itens monitorados**, **visão geral de hosts por estado**, **principais alertas** com contagem/host/item/estado e **filtros de hosts** com inclusão ou exclusão por curingas `*` e `?`. Contagem de hosts soma agentes e alvos SNMP.
 

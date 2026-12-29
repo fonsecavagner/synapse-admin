@@ -50,7 +50,7 @@ Os indicadores passam a usar os rótulos **Atenção**, **Crítico / offline** e
 
 ## 6. Estruturas do banco
 
-A tabela `telemetry.monitoring_user_preferences` faz parte do bootstrap do schema de telemetria (`ensure_telemetry_schema`), como as demais. As tabelas `monitoring_service_latest` e `monitoring_service_events` também passaram a ser criadas no bootstrap (antes eram criadas na primeira telemetria recebida; agora nenhum DDL é executado no caminho de ingestão). Não há script de migração: instalações existentes recebem as tabelas no próximo start, porque todas as instruções usam `CREATE TABLE IF NOT EXISTS`.
+A tabela `telemetry.monitoring_user_preferences` faz parte do bootstrap do schema de telemetria (`ensure_telemetry_schema`), como as demais. As tabelas `monitoring_service_latest` e `monitoring_service_events` também passaram a ser criadas no bootstrap (antes eram criadas na primeira telemetria recebida; agora nenhum DDL é executado no caminho de ingestão). A distribuição é destinada a instalação nova. A criação automática de schema não autoriza atualização ou conversão de bancos de versões anteriores.
 
 ## 7. Testes
 
@@ -82,4 +82,4 @@ Testes: `tests/test_monitoring_tabs_reorganization.py` (migração de rótulos, 
 
 ## 9. Instruções do token ao revogar e refazer negociação (1.6.12)
 
-Ao clicar em **Revogar e refazer negociação (reinstalação)** no painel do agente, o token único e os comandos de primeira conexão (Linux/macOS e Windows, com `--ca-cert` para certificado autoassinado) agora aparecem **logo abaixo dos botões do agente**, onde foi clicado, e permanecem na tela até **Ocultar instruções do token**. O resultado fica na sessão (`mon_reissue_result`) apenas até ser ocultado. A criação de token em **Parear agente** continua usando o mesmo bloco de instruções (função `_render_enrollment_token_block`).
+O token de reinstalação aparece em **Monitoração → Administração → Agentes, chaves e SNMP**, no painel do agente, abaixo de **Revogar e refazer negociação**. Ao clicar em **Revogar e refazer negociação (reinstalação)**, o token único e os comandos de primeira conexão (Linux/macOS e Windows, com `--ca-cert` para certificado autoassinado) agora aparecem **logo abaixo dos botões do agente**, onde foi clicado, e permanecem na tela até **Ocultar instruções do token**. O resultado fica na sessão (`mon_reissue_result`) apenas até ser ocultado. A criação de token em **Parear agente** continua usando o mesmo bloco de instruções (função `_render_enrollment_token_block`).

@@ -6,18 +6,22 @@ O painel mostra **OFFLINE** e "Último contato" parado em um horário antigo, em
 
 ## Como o servidor calcula o offline
 
-Cada envio aceito em `/api/agent/v1/ingest` atualiza `agent_registrations.last_seen_at`. Se o intervalo configurado (padrão 50 minutos) passa sem nenhum envio aceito, o painel marca OFFLINE. Uma rejeição de segurança (replay, relógio, chave) **não** atualiza o contato, por projeto.
+Cada envio aceito em `/api/agent/v1/ingest` atualiza `agent_registrations.last_seen_at`. Sem envio aceito durante o intervalo configurado — padrão atual: 5 minutos — o painel marca OFFLINE. Uma rejeição de segurança (replay, relógio, chave) **não** atualiza o contato, por projeto.
 
 ## Causas mais comuns de rejeição permanente
 
-| Rejeição (HTTP 401) | Causa | Resolução |
-|---|---|---|
-| `timestamp_out_of_window` | Relógio do cliente diferente do servidor em mais de 5 minutos (comum após queda de energia ou suspensão de VM). | Sincronizar o relógio no cliente: Linux `sudo timedatectl set-ntp true`; Windows `w32tm /resync`; macOS `sudo sntp -sS time.apple.com`. O agente volta sozinho em até 2 minutos. |
-| `replay_detected` | O banco do servidor já tem uma sequência maior (restauração de backup do PostgreSQL ou `config.json` restaurado de uma cópia antiga). | Na versão 1.2.4 o agente ressincroniza o contador automaticamente. Em versões anteriores, renegocie: **Revogar e refazer negociação** no painel e execute `enroll` no cliente. |
-| `agent_not_enrolled` / `agent_revoked` / `key_generation_mismatch` | Chaves invalidadas (revogação ou reinstalação da máquina). | Gerar novo token no painel e executar `synapse-agent enroll`. |
-| Erro de rede / TLS | Firewall, DNS local ou certificado. | Testar `curl -k https://servidor:8766/health` e revisar `--ca-cert`. |
+HTTP 401: chave inválida e falhas de autenticação/replay; HTTP 403: agente revogado, não cadastrado ou geração de chave divergente.
+
+| Rejeição | Código HTTP | Causa | Resolução |
+|---|---|---|---|
+| `timestamp_out_of_window` | HTTP 401 | Relógio do cliente diferente do servidor em mais de 5 minutos (comum após queda de energia ou suspensão de VM). | Sincronizar o relógio no cliente: Linux `sudo timedatectl set-ntp true`; Windows `w32tm /resync`; macOS `sudo sntp -sS time.apple.com`. O agente volta sozinho em até 2 minutos. |
+| `replay_detected` | HTTP 401 | O banco do servidor já tem uma sequência maior (restauração de backup do PostgreSQL ou `config.json` restaurado de uma cópia antiga). | Na versão 1.2.4 o agente ressincroniza o contador automaticamente. Em versões anteriores, renegocie: **Revogar e refazer negociação** no painel e execute `enroll` no cliente. |
+| `agent_not_enrolled` / `agent_revoked` / `key_generation_mismatch` | HTTP 403 | Chaves invalidadas (revogação ou reinstalação da máquina). | Gerar novo token no painel e executar `synapse-agent enroll`. |
+| Erro de rede / TLS | Rede/TLS | Firewall, DNS local ou certificado. | Testar `curl --cacert /caminho/server.crt https://servidor:8766/health` e revisar `--ca-cert`; não desative a validação TLS. |
 
 ## Passos de diagnóstico no cliente
+
+Use `/usr/local/bin/synapse-agent`, o caminho da instalação padrão; instalações personalizadas podem usar outro caminho. Os logs do servidor ficam em `/var/log/synapse-admin`, com fallback configurável por `SYNAPSE_LOG_DIR`.
 
 ```bash
 # 1. Forçar um envio imediato: mostra o erro exato devolvido pelo servidor

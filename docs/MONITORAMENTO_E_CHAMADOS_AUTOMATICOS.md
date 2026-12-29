@@ -12,11 +12,11 @@ O editor agora usa widgets Streamlit reativos, fora de `st.form`, com chaves esp
 
 ## Banco e instalação
 
-As estruturas `monitoring_ticket_links` e `monitoring_ticket_events`, incluindo índices de unicidade para correlação ativa e replay idempotente, são declaradas no bootstrap idempotente de schema. Ao iniciar o aplicativo, `CREATE TABLE/INDEX IF NOT EXISTS` cria essas estruturas ausentes também em uma instalação já existente; não há migração manual de dados para esta funcionalidade. Faça backup antes de atualizar e permita que o bootstrap execute no primeiro início da nova versão. Nenhum banco foi acessado ou alterado durante a implementação/testes locais.
+As estruturas `monitoring_ticket_links` e `monitoring_ticket_events`, incluindo índices de unicidade para correlação ativa e replay idempotente, são declaradas no bootstrap idempotente de schema. Esta distribuição não inclui atualização de bancos legados. O bootstrap automático se aplica à instalação nova; não use a rotina para converter dados históricos.
 
 ## Validação local
 
-Os testes de unidade usam uma conexão fake e não acessam PostgreSQL. Cobrem deduplicação, atualização de severidade, fechamento em `OK`, criação de novo incidente em ciclo posterior, bloqueio de cliente divergente e o uso de controles reativos no editor.
+A rotina possui testes unitários com conexões simuladas; validação em PostgreSQL deve ser feita exclusivamente em instalação nova e isolada. Cobrem deduplicação, atualização de severidade, fechamento em `OK`, criação de novo incidente em ciclo posterior, bloqueio de cliente divergente e o uso de controles reativos no editor.
 
 
 ## Itens específicos nos alertas e nas mudanças de estado
@@ -25,5 +25,4 @@ Os testes de unidade usam uma conexão fake e não acessam PostgreSQL. Cobrem de
 
 Em cada transição de estado, `telemetry_alerts.describe_state_changes` compara os alertas da coleta anterior com os atuais e grava em `telemetry_events.changes_json` somente os itens que mudaram (novos em WARN/CRIT, pioraram, melhoraram ou resolveram; o mesmo item que troca de código, como `disk_high:/var` → `disk_warn:/var`, aparece uma vez como `CRIT → WARN`). O resumo da transição prioriza os itens CRIT.
 
-Instalação existente atualizada sem recriar o banco: adicionar manualmente a coluna com
-`ALTER TABLE telemetry.telemetry_events ADD COLUMN IF NOT EXISTS changes_json TEXT NOT NULL DEFAULT '[]';` (a instalação nova já cria a coluna).
+Não altere manualmente o schema. Em instalação nova, `ensure_telemetry_schema` garante `changes_json`; bancos legados não são suportados por esta distribuição.

@@ -2,7 +2,7 @@
 
 ## Anexos
 
-- Até **20 MiB por arquivo** e 10 arquivos por envio. Tipos aceitos: PDF, PNG/JPEG/GIF/WebP, TXT/CSV/LOG/Markdown/JSON, DOCX/XLSX/ODT/ODS e ZIP. Executáveis, HTML e SVG são bloqueados.
+- Anexos: até **20 MiB por arquivo** e **50 MiB por submissão**. Envios de resposta ao cliente: até **cinco arquivos e 12 MiB agregados**; os demais fluxos possuem seus próprios limites. Tipos aceitos: PDF, PNG/JPEG/GIF/WebP, TXT/CSV/LOG/Markdown/JSON, DOCX/XLSX/ODT/ODS e ZIP. Executáveis, HTML e SVG são bloqueados.
 - O conteúdo fica em diretório privado do servidor, fora do PostgreSQL. O banco guarda metadados, hash e vínculo com o chamado.
 - O nome físico é um identificador SHA-256 opaco (`<hash>.blob`); objetos de conteúdo idêntico são compartilhados, inclusive imagens. A aplicação usa diretório `0700` e arquivos `0600`.
 - Configure `TICKET_ATTACHMENT_DIR` para um volume persistente, especialmente em instalação systemd. Inclua esse diretório nos backups: um dump PostgreSQL sozinho não contém bytes de anexos.

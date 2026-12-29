@@ -59,4 +59,4 @@ Registre resultado, ambiente de teste, versão do backup, responsável, aprovaç
 - Não registre ou transmita senhas, hashes de senha, segredos ou tokens no manifesto, em comandos, logs ou documentação.
 - A configuração de roles e grants depende do inventário e da política aprovados para cada ambiente; este documento não inventa nomes, senhas, ownership nem privilégios de produção.
 
-> **Não executado/validado em produção:** a criação deste documento foi uma revisão textual dos arquivos vinculados. Nenhuma conexão a banco, `pg_dump`, `pg_restore`, recriação de roles ou teste de banco foi executado; nada foi validado contra produção.
+A ausência de validação em produção não é requisito: execute a recuperação somente em instalação nova isolada, com autorização explícita e registro dos testes realizados.

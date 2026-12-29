@@ -2,7 +2,7 @@
 
 ## Testar comunicação SNMP pelo agente
 
-Em **Monitoração → Agentes, Chaves e SNMP**, abra a configuração da máquina e selecione ou cadastre um alvo SNMP. O botão **Testar comunicação no agente** envia um pedido one-shot ao agente Synapse já pareado.
+Em **Monitoração → Administração → Agentes, chaves e SNMP**, abra a configuração da máquina e selecione ou cadastre um alvo SNMP. O botão **Testar comunicação no agente** envia um pedido one-shot ao agente Synapse já pareado.
 
 O agente executa uma consulta SNMP com limite de 12 segundos. A interface informa somente **comunicação realizada com sucesso** ou **não foi possível estabelecer comunicação**. O resultado não entra em tabelas de telemetria, amostras, alertas ou descoberta. O nome usado para o teste é temporário.
 

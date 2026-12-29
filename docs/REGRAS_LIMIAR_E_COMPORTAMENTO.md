@@ -1,6 +1,6 @@
 # Regras de limiar e regras de comportamento
 
-**Synapse Admin 1.6.32 — Guia completo**
+**Synapse Admin 1.6.42 — Guia completo; versão do agente conforme o manifesto publicado.**
 
 Este guia explica as duas camadas de regras da monitoração do Synapse Admin:
 
@@ -18,7 +18,7 @@ Quando o agente ou o coletor SNMP envia uma telemetria, o servidor faz esta sequ
 1. **O agente calcula o estado com os limiares da máquina.** O agente compara o valor medido (CPU, RAM, swap, conexões TCP, discos por mountpoint e as métricas numéricas dos checks de plugins e scripts) com os limiares gravados na configuração daquela máquina. Se nada foi ajustado, valem os padrões globais (por exemplo, disco WARN 80% / CRIT 90%) ou o limiar do próprio check. O agente já devolve o item como OK, WARN ou CRIT.
 2. **O servidor aplica as regras de limiar.** Para cada host, ele pega as regras que casam com o cliente, o host, os rótulos e os **itens numéricos que aquele host realmente reporta** e as usa como os limites efetivos (padrão < máquina < regra) ao recalcular o estado: disco WARN em 70% numa regra global vira alerta mesmo com o limiar da máquina em 90%, e uma métrica de plugin acima do limite da regra vira WARN/CRIT do plugin. Hosts que não têm o item não recebem nada.
 3. **O servidor aplica as regras de comportamento.** Elas decidem o que fazer com o item já avaliado: mudar a severidade, enviar ou não notificação, abrir ou não chamado, contar ou não no SLA e contar ou não na saúde do host.
-4. **A notificação passa pelas regras de notificação.** É ali que ficam o agrupamento por tempo ou quantidade, a janela de manutenção e os canais (e-mail, Telegram, webhook).
+4. **A notificação passa pelas regras de notificação.** É ali que ficam o agrupamento por tempo ou quantidade, a janela de manutenção e os canais Telegram e e-mail. Não existe canal webhook neste módulo.
 5. **O chamado automático é aberto ou fechado.** O fechamento acontece quando o host ou item volta para OK, desde que a regra de comportamento não tenha proibido o chamado.
 6. **O SLA e a saúde do host são recalculados** nos relatórios e painéis, já desconsiderando os itens que as regras de comportamento excluíram.
 
@@ -57,8 +57,8 @@ Se a regra 3 mudar o limite, ela prevalece sobre o valor do agente. Se nenhuma r
 | **Rótulo** | Tag do host no formato `chave:valor`, por exemplo `site:matriz` ou `tipo:servidor`. |
 | **Itens numéricos monitorados (opcional)** | Lista de itens **com valor numérico comparável**, escolhida sem digitar nada. Vale para **todos os hosts e clientes** que tiverem o item; nos hosts sem o item a regra é simplesmente ignorada. Itens fixos: **CPU (%)**, **Memória RAM (%)**, **Swap (%)**, **Conexões TCP (total)** e **Todos os discos** (qualquer ponto de montagem). Itens dinâmicos: discos já vistos (`Disco /var`, `Disco C:`) e **cada métrica numérica de plugins e scripts** lida da última telemetria dos agentes, nativos ou próprios — por exemplo `Plugin Backup · last_backup_hours`, `Plugin Certificado · cert_days_left` (marcado "menor é pior"), `Plugin Ping · ping_loss_percent` ou um script que devolva uma contagem. Plugin ou script novo entra sozinho na lista depois do primeiro reporte com métrica numérica. Serviços, processos e itens que só têm estado (OK/WARN/CRIT) não aparecem, porque não há número a comparar. Uma regra "Memória RAM 85/92" atua na RAM de todos os servidores que reportam RAM, sem tocar em CPU ou disco. Quando você escolhe itens, o campo **Item (regex)** é ignorado. |
 | **Item (regex, avançado)** | Alternativa à lista, para casos que a lista não cobre. Padrão `disk\|.*`, que significa discos. Também aceita `cpu`, `ram`, `swap` e `tcp`. A regex é validada ao salvar. |
-| **Sentido** | **Acima é pior (max)**: crítico quando o valor é ≥ CRIT e alerta quando é ≥ WARN. É o caso de uso de disco, CPU e RAM. **Abaixo é pior (min)**: crítico quando o valor é ≤ CRIT e alerta quando é ≤ WARN. É o caso de disco livre, bateria ou disponibilidade. |
-| **WARN / CRIT** | Os valores de corte em %. O formulário sugere 70 e 95. |
+| **Sentido** | **Acima é pior (max)**: crítico quando o valor é ≥ CRIT e alerta quando é ≥ WARN. É o caso de uso de disco, CPU e RAM. **Abaixo é pior (min)**: crítico quando o valor é ≤ CRIT e alerta quando o valor é ≤ WARN; é o caso de disco livre, bateria ou disponibilidade. |
+| **WARN / CRIT** | Os valores de corte usam a unidade do item; o percentual é apenas exemplo para CPU, RAM, swap e discos. O formulário sugere 70 e 95. |
 | **Ativa/desativa** | Regras desativadas são ignoradas sem precisar excluir. |
 
 Ao salvar, o sistema valida que a regra tem pelo menos um valor definido (WARN ou CRIT). Também valida que o sentido faz sentido: em "max", CRIT precisa ser maior ou igual ao WARN; em "min", precisa ser menor ou igual.
@@ -111,7 +111,7 @@ Todas as condições preenchidas precisam bater ao mesmo tempo, como um filtro c
 | Hosts (agente ou SNMP) | A lista mostra só os hosts dos clientes escolhidos, agentes e SNMP juntos |
 | Alvos SNMP | Um alvo específico de um coletor |
 | Rótulos do host | `site:filial`, `tipo:pdv` |
-| Categoria | Servidor, desktop, impressora, rede etc. |
+| Categoria | Valores de **Tipo** em Máquinas: Servidor, Desktop, Notebook, Firewall, Roteador, NAS/Storage, Máquina virtual ou Outro. |
 | Sistema operacional (curinga) | `Windows*`, `Ubuntu*` |
 | Nome do host (curinga) | `PDV-*` |
 | Item (regex) | `disk`, `plugin\|backup.*`, `sca.*` |
@@ -140,7 +140,7 @@ Cada ação tem três opções: **Manter** (não mexe no que as regras anteriore
 |---|---|---|
 | **Severidade** | Manter · Tratar como OK · Rebaixar para WARN · Elevar para CRIT | Muda o nível do item. Em **Tratar como OK**, o item sai da lista de problemas. |
 | **Notificações** | Manter · Notificar · **Não notificar** | Com **Não notificar**, a notificação é descartada antes de ir ao e-mail, Telegram ou webhook. O item continua visível na monitoração. O botão "Enviar teste" ignora as regras, para que o administrador possa testar os canais. |
-| **Chamados automáticos** | Manter · Permitir · **Não abrir** | Com **Não abrir**, nenhum chamado automático é aberto para o item, mesmo com a integração ligada. Também impede o fechamento automático desse chamado. |
+| **Chamados automáticos** | Manter · Permitir · **Não abrir** | Com **Não abrir**, nenhum chamado automático é aberto para o item, mesmo com a integração ligada. Não abrir impede novas aberturas automáticas, mas a recuperação fecha o chamado já correlacionado, mesmo que a regra atual já não permita chamados. |
 | **SLA** | Manter · Contar · **Fora do SLA** | O item sai do cálculo de disponibilidade nos relatórios de SLA. Um backup com alerta deixa de derrubar a disponibilidade do servidor. |
 | **Saúde do host** | Marcar "Não contar estes itens na saúde do host" | O item deixa de influenciar o semáforo do host. O host pode ficar OK mesmo com esse item em WARN. Exemplo típico: o SCA. |
 
@@ -168,7 +168,7 @@ Duas garantias valem sempre:
 | Telemetria do agente | Ingestão | Ajusta a severidade gravada dos problemas e remove os itens que viraram OK |
 | Coleta SNMP | Ingestão SNMP | Faz o mesmo, olhando o alvo SNMP (não o host coletor) |
 | Notificação | Envio de alertas | Suprime o envio. Uma falha nas regras nunca impede a notificação: nesse caso, vale o padrão. |
-| Chamado automático | Ponte monitoração → chamados | Bloqueia a abertura. O fechamento continua acontecendo quando o item volta a OK, para não deixar chamados abertos. |
+| Chamado automático | Ponte monitoração → chamados | Bloqueia a abertura. Recuperação fecha o chamado correlacionado quando a transição OK chega à ponte e o fechamento está habilitado; não é bloqueada por uma regra de abertura desativada. |
 | SLA | Relatórios de SLA | Tira o item do cálculo de disponibilidade |
 | Saúde do host | Painéis e semáforos | Tira o item da piora do estado do host |
 

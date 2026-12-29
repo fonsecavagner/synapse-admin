@@ -6,7 +6,7 @@ Atualizado em 20/12/2026. Este documento registra conceitos de produto observado
 
 - **ferramenta de monitoração de mercado:** host tags como condições estáveis de regras e descoberta/configuração de itens monitorados. No Synapse, tags de host podem direcionar regras, enquanto o catálogo próprio de itens preserva a coleta já fornecida pelo agente e por SNMP.
 - **ferramenta de monitoração de mercado:** descoberta de entidades, filtros e tratamento cuidadoso de itens que deixam de ser observados. No Synapse, novas entidades ficam pendentes de aprovação; itens desaparecidos tornam-se órfãos e depois retidos, sem apagar registros ou histórico.
-- **ferramenta de monitoração de mercado:** saída de checks com estado e dados de performance limitados. No Synapse, probes declarativos geram estado estruturado e têm limites de quantidade, timeout e saída.
+- **ferramenta de monitoração de mercado:** saída de checks com estado e dados de performance limitados. O catálogo atual inclui API REST, plugins remotos, SCA e checagens nativas do agente; os antigos probes declarativos DNS/TCP/TLS/HTTP/SSH não fazem parte da política atual.
 - **ferramenta de monitoração de mercado:** dependências de alertas, manutenção, limiares e distribuição de carga. No Synapse, regras têm dependências e janela diária de manutenção UTC; checks são concorrentes de forma limitada e o agente envia métricas de carga.
 
 
@@ -18,9 +18,7 @@ A configuração global aceita uma janela diária em UTC. Dentro dela, as notifi
 
 ### Probes DNS, TCP, TLS e HTTP(S)
 
-O servidor valida e transmite checks declarativos na política cifrada e assinada do agente. Não existe execução de shell para esses probes. São aceitos até 16 checks por host, com timeout de 1 a 10 segundos. DNS exige nome DNS e allowlist exata. Os endereços resolvidos são revalidados e conexões para loopback, redes privadas, link-local, multicast, não especificadas ou não globais são bloqueadas. Essa proteção também impede checagem direta de serviços em redes internas privadas. TLS valida certificado e nome do host. HTTP usa HTTPS, permite apenas GET/HEAD, não segue redirecionamentos e limita a leitura da resposta a 1 KiB. A concorrência global dessas sondas em cada processo do agente é limitada a oito.
-
-Falhas de checks configurados são convertidas em alerta CRIT e estado de item monitorado. Resultados de checks não configurados são ignorados pelo servidor. Configurações inválidas são removidas pelo validador server-side e não são enviadas na política.
+Para APIs, consulte **MONITORAMENTO_REST_API_REFERENCIAS.md**; para instalação e recursos por plataforma, consulte **INSTALACAO_AGENTES.md**. Não configure campos `native_checks` de rede/SSH removidos.
 
 ### Descoberta, aprovação e retenção
 
@@ -38,4 +36,4 @@ O backend valida limiares de CPU, RAM, disco e TCP. Rejeita campos desconhecidos
 
 A interface administrativa e os contratos de política ficam em `monitoring_ui.py` e `telemetry.py`. A normalização e o envio das regras de alerta ficam em `monitoring_notifications.py`. Os checks de API REST são mantidos separados dos plugins remotos; as antigas sondas DNS/TCP/TLS/HTTP/SSH foram retiradas do código do agente.
 
-A validação desta entrega está registrada em `VALIDACAO_INCREMENTO_REGRAS_HOST_20261220.md`. Os testes são offline e não usam banco de produção.
+Valide os recursos atuais conforme o manifesto publicado e os testes do checkout; o relatório de validação de 20/12 é histórico.

@@ -11,7 +11,7 @@ Esta revisão não substitui um pentest, uma análise dinâmica de dependências
 - **Relatórios de atividades:** o bootstrap PostgreSQL agora declara índices para filtrar atividades por data e resolver a relação de atividades de máquina com chamados. Os índices são criados de forma idempotente junto à inicialização do schema.
 - **Fila de chamados:** mudar categoria, busca, status, prioridade ou responsável retorna a paginação para a primeira página. Isso evita exibir uma página sem resultados quando os filtros reduzem a quantidade de chamados.
 - **Lista de acessos:** a consulta agora calcula o total no escopo permitido, limita a página ao intervalo existente, reinicia a página ao mudar empresa ou tamanho e diferencia lista vazia de página sem resultados.
-- **Agente Go:** o README agora declara Go 1.27.3 como mínimo, em concordância com `synapse-agent/go.mod`.
+- **Agente Go:** Esta observação descreve a revisão histórica de 23/12/2026; o mínimo atual é Go 1.27.5.
 - **Testes:** foram adicionados testes unitários para reset e limite de páginas e uma verificação dos índices no schema de instalação inicial.
 
 O cookie de autenticação continua sendo de sessão do navegador. Isso é intencional: fechar o navegador encerra a persistência local, conforme o requisito de controle de sessão definido para o sistema. Não alterei essa política para emitir um cookie permanente.
@@ -43,7 +43,7 @@ A análise do diff e dos caminhos de sessão não demonstrou um defeito novo de 
 - Testes Python focados: **16 aprovados**.
 - Suíte Python completa: **343 aprovados, 1 ignorado e 38 subtestes aprovados**.
 - `make test` do agente Go: **aprovado**.
-- `make build-all`: **nove binários multiplataforma** compilados; manifesto da versão **1.2.3** gerado.
+- `make build-all`: **nove binários multiplataforma** compilados; manifesto da versão **1.2.3** gerado. Resultado histórico daquela revisão; não representa o manifesto da versão atual.
 - `git diff --check`: sem erros de whitespace.
 
 Os testes não se conectaram ao banco de dados de produção. A melhora de tempo de consulta ainda precisa ser medida com uma base de volume representativo.

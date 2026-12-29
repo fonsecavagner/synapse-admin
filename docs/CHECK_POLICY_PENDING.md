@@ -1,6 +1,9 @@
 # Resolução de `check_policy_pending`
 
-`check_policy_pending` informa que o agente **ainda não aplicou ou confirmou a impressão digital (fingerprint) da política assinada atual do servidor**. Até que uma telemetria subsequente autenticada chegue com o fingerprint aplicado correspondente à política atual, resultados ausentes de verificações de rede/SSH permanecem **UNKNOWN**. Esta mensagem é um **estado de sincronização**, não é, por si só, prova de que o alvo da verificação falhou.
+> **Registro histórico (não é guia vigente).** A política atual inclui checks REST, plugins, SCA e configurações nativas, não um catálogo DNS/TCP/TLS/HTTP/SSH. Consulte **INSTALACAO_AGENTES.md** para instalação e recursos atuais.
+> Não use `check_policy_pending` para diagnosticar um check DNS/TCP/TLS/HTTP/SSH removido; confira a geração de chave, a última telemetria e os recursos suportados. Não presuma `check_policy_applied`.
+
+`check_policy_pending` informa que o agente **ainda não aplicou ou confirmou a impressão digital (fingerprint) da política assinada atual do servidor**. Esses resultados não são gerados pela política atual; o estado de sincronização não representa falha de um alvo DNS/TCP/TLS/HTTP/SSH.
 
 ## Resolução ordenada
 
@@ -90,7 +93,7 @@ O pacote padrão registra o label `SynapseAgent` em `/Library/LaunchDaemons/Syna
 
 Arquiteturas suportadas: **Linux amd64/arm64, Windows amd64/arm64, FreeBSD amd64/arm64, OpenBSD amd64 e macOS amd64/arm64**. Confirme sempre a correspondência exata entre SO/arquitetura e o **manifesto de release publicado**; não instale um binário apenas por semelhança de arquitetura.
 
-Após o servidor receber a telemetria autenticada correta, o resultado esperado é `check_policy_applied: true` e fingerprint aplicado correspondente à política atual. As verificações devem então produzir linhas com resultados; se uma verificação realmente falhar, seu resultado passa a refletir isso (por exemplo, **CRIT**) em vez de permanecer ausente/UNKNOWN apenas por falta de sincronização.
+O diagnóstico de sincronização da política atual deve conferir o agente, a geração de chave, a última telemetria e os recursos de monitoração suportados; não presuma `check_policy_applied`.
 
 **Segurança:** nunca compartilhe tokens de pareamento, chaves privadas, credenciais, senhas ou conteúdo sensível de `config.json`. Não faça edições ad hoc no banco de dados de produção nem altere registros para remover o estado pendente.
 

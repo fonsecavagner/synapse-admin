@@ -1,10 +1,13 @@
 # Execução do roadmap de auditoria — 20 de dezembro de 2026
 
+> **Registro histórico (não é guia vigente).** Consulte **INSTALACAO_AGENTES.md**, **MANUAL_DE_USO.md** e **SEGURANCA_TRIAGEM_SCRIPTS.md** para instalação, operação e execução atual de plugins.
+> `/tmp/controle` é um checkout histórico, não caminho de suporte. Manutenção com expiração e descoberta/aprovação já existem; plugins remotos rodam localmente sem sandbox, com timeout e limite de saída e privilégio mínimo.
+
 > **Registro histórico:** este relatório descreve o estado do checkout em 20/12/2026 e não representa a política atual para plugins. A atualização de 21/12/2026 removeu o requisito de sandbox e passou a executar plugins diretamente no host; consulte `SEGURANCA_TRIAGEM_SCRIPTS.md` e `INSTALACAO_AGENTES.md` para as instruções vigentes e os riscos.
 
 ## Escopo e segurança operacional
 
-As alterações foram aplicadas no checkout de sandbox `/tmp/controle`. Nenhum PostgreSQL real/de produção foi acessado, consultado, migrado ou alterado. Não houve teste de restauração real, pentest, benchmark de frota ou validação em navegador. O objetivo foi corrigir os itens de baixo risco aplicáveis ao código e registrar dependências que exigem decisão, infraestrutura ou medição.
+As alterações foram aplicadas no checkout histórico `/tmp/controle`. Nenhum PostgreSQL real/de produção foi acessado, consultado, migrado ou alterado. Não houve teste de restauração real, pentest, benchmark de frota ou validação em navegador. O objetivo foi corrigir os itens de baixo risco aplicáveis ao código e registrar dependências que exigem decisão, infraestrutura ou medição.
 
 ## Fase imediata — aplicada e testada
 
@@ -49,9 +52,9 @@ Essas melhorias tornam alguns fluxos mais seguros/claros, mas não demonstram pa
 ## Itens não executados nesta distribuição
 
 - **Escala 400+ hosts, rollups/downsampling, particionamento, proxy/HA e paralelismo de plugins:** dependem de benchmark representativo, SLO e medição de cardinalidade/armazenamento. Não se deve afirmar capacidade de 400+ hosts sem essas medições.
-- **Saúde da monitoração, manutenção/silenciamento com expiração, descoberta/aprovação em lote e on-call:** são oportunidades do roadmap, mas não foram implementadas por não haver definição de UX/política operacional suficiente para alterar o comportamento de alertas e descoberta sem risco de ocultar falhas.
+- **Saúde da monitoração, manutenção/silenciamento com expiração, descoberta/aprovação em lote e on-call:** manutenção/silenciamento com expiração e descoberta/aprovação em lote já estão implementadas no código atual; o relatório de 20/12 descreve um estado anterior. As demais capacidades deste item dependiam de definição de política operacional.
 - **SLA contratual, calendário, pausas e escalonamento:** depende de decisão de negócio sobre calendário, fuso, prioridades e relógios. O produto continua apresentando prazo estimado em horas corridas.
-- **Plugin remoto:** implementado sandbox Linux fail-closed com bubblewrap; ainda faltam sandbox para outros sistemas operacionais, inventário operacional dos hosts opt-in e validação com agentes implantados. Nenhum endpoint de produção foi inspecionado. Como o sandbox atual não oferece rede, sockets ou dados do host, plugins que dependem de acesso a bancos/serviços/processos locais podem não funcionar.
+- **Plugin remoto:** plugins remotos são executados localmente pelo agente, sem sandbox, com timeout e limite de saída; revise o código e aplique privilégio mínimo.
 - **Portal/KB, omnichannel amplo e automação avançada de chamados:** exigiriam isolamento multi-tenant, fluxo de autenticação, operação e decisão de produto.
 - **RMM/controle remoto, fiscal/contabilidade ou ERP:** não implementados; fora do escopo expressamente autorizado.
 - **Taxonomia de propostas, CSAT, aging/throughput, reconciliação avançada de ativos e privacidade/retenção de contatos:** oportunidades para planejamento posterior; algumas exigem política de negócio/privacidade.
@@ -75,6 +78,5 @@ O pacote full associado a este relatório contém o código do servidor e agente
 - **Descoberta de entidades:** a interface agora filtra na sequência cliente → host → itens daquele host. A lista não é renderizada de forma plana; a consulta é paginada em até 500 registros, com seletor explícito de cliente e host. Nomes repetidos de clientes/hosts recebem desambiguação.
 - **Checks DNS/TCP/TLS/HTTP:** formulários por protocolo aparecem como subabas dentro de “Modelos prontos Synapse”, com uma subaba adicional de checks atribuídos. Checks são validados no formulário, podem ser aplicados a múltiplos hosts-agentes ativos do escopo do usuário e são mesclados sem substituir configurações existentes; repetição exata não altera a política, colisão de nome é rejeitada, máximo de 16 por agente e 100 hosts por lote. Remoções na aba de atribuídos também revalidam tenant, host e modo agente.
 - O editor JSON por host foi removido. O formulário geral da política preserva checks configurados em outras abas e a aplicação/remoção dos checks atualiza somente `monitoring_rules_json`, sem chamar a rotina que altera alvos SNMP. A atribuição consulta novamente o vínculo cliente/máquina, status do agente e `monitoring_mode` dentro da transação.
-- **Plugins remotos:** a execução agora exige bubblewrap no Linux; valida-se caminho absoluto, binário regular de propriedade de `root` e não gravável por grupo/outros. O sandbox cria namespaces (rede incluída), ambiente limpo, binds somente leitura de runtime/plugin, `/proc` próprio, `/tmp` tmpfs de 64 MiB, timeout existente e saída máxima de 1 MiB. Interpretadores suportados nessa sandbox: `sh`, `bash` e `python3`. Ausência/erro do runtime e sistemas não Linux bloqueiam execução sem fallback. O opt-in por host não contorna a exigência.
-- Limitação operacional relevante: sem rede, sockets ou diretórios de dados do host, plugins que precisem consultar bancos, serviços locais, arquivos de configuração ou processos do host não funcionam atualmente. Ainda não há sandbox específico para Windows/macOS/BSD. O sandbox reduz exposição, mas não é garantia absoluta nem inclui limites de CPU/memória por cgroup. `bubblewrap` não está instalado neste sandbox; foram testadas as políticas de falha fechada e montagem de argumentos, mas não uma execução ponta a ponta em Linux com runtime.
+- **Plugins remotos:** o procedimento vigente de execução local sem sandbox está em **SEGURANCA_TRIAGEM_SCRIPTS.md**; não exija bubblewrap para essa versão.
 - **Validação deste incremento:** suíte Python completa: **173 aprovados, 1 ignorado, 30 subtests aprovados**; `go test ./...` aprovado no Linux e os testes do collector compilaram para Windows/amd64 e macOS/arm64; `py_compile` aprovou 92 arquivos Python. Nenhum PostgreSQL real/de produção foi acessado.

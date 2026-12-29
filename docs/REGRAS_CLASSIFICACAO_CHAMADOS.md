@@ -7,7 +7,7 @@ Este documento explica como o Synapse Admin associa cada mensagem recebida na ca
 
 ## 1. Onde fica
 
-O painel fica em **Configurações → Chamados por Email → Regras de classificação automática por cliente**, abaixo da política de retenção de chamados. Só administradores veem e editam as regras. As regras ficam armazenadas cifradas nas configurações de integração (`ticket_email_classification_rules`) e toda criação, alteração e remoção é registrada na auditoria (`CREATE/UPDATE/DELETE_TICKET_EMAIL_CLASSIFICATION_RULE`).
+O painel fica em **Configurações → Chamados por Email → Regras de classificação automática por cliente**, antes da política de retenção de chamados. Só administradores veem e editam as regras. As regras ficam armazenadas cifradas nas configurações de integração (`ticket_email_classification_rules`) e toda criação, alteração e remoção é registrada na auditoria (`CREATE/UPDATE/DELETE_TICKET_EMAIL_CLASSIFICATION_RULE`).
 
 ## 2. Quando as regras são aplicadas
 
@@ -122,7 +122,7 @@ Para evitar ambiguidade, torne as regras específicas: prefira o e-mail completo
 
 ## 8. Fallback por domínios cadastrados no cliente
 
-Quando **nenhuma regra corresponde**, o sistema usa os **Domínios do cliente para triagem automática de chamados** cadastrados na ficha do cliente (**Clientes → Novo/Editar cliente**, campo ao lado do SLA). A nota do campo explica o formato.
+Quando **nenhuma regra corresponde**, o sistema usa os **Domínios do cliente para triagem automática de chamados** cadastrados na ficha do cliente (**Clientes → Editar cliente**, na ficha do cliente, campo ao lado do SLA). A nota do campo explica o formato.
 
 - Separe vários domínios por linha, vírgula, ponto e vírgula ou espaço. Ex.: `acme.com.br`, `acme.eng.br`.
 - Até **50 domínios por cliente**.

@@ -32,15 +32,22 @@ Esta distribuição é para **instalação nova**. O bootstrap cria os schemas e
 
 ## 3. Instalação nova do servidor
 
-Siga [INSTALACAO_SERVIDOR_E_CONFIGURACAO.md](INSTALACAO_SERVIDOR_E_CONFIGURACAO.md). O guia Linux é o procedimento de produção recomendado; o Windows suporta execução local ou implantação atrás de proxy HTTPS. Consulte [INSTALACAO_LINUX.md](INSTALACAO_LINUX.md) e [INSTALACAO_WINDOWS.md](INSTALACAO_WINDOWS.md) para detalhes.
+Siga [INSTALACAO_SERVIDOR_E_CONFIGURACAO.md](INSTALACAO_SERVIDOR_E_CONFIGURACAO.md). O guia é escrito para Linux (o servidor de produção) e também roda em Windows ou macOS para avaliação local; o servidor deve ficar atrás de HTTPS (nginx ou o launcher com `run_https.sh`). Os agentes têm guia próprio em [INSTALACAO_AGENTES.md](INSTALACAO_AGENTES.md).
 
-Requisitos: Python **3.12 ou superior**, `venv`, `pip`, PostgreSQL com acesso permitido e `pg_dump`/`pg_restore` para backup. No Linux, o launcher exige OpenSSL para validar o par TLS. Capacidade depende da quantidade de agentes, histórico e backups; o guia recomenda como ponto de partida 2 vCPUs, 2 GB de RAM e 10 GB livres. Go **1.27.5+** é necessário somente para recompilar o agente; os clientes recebem binário estático.
+Requisitos: Python **3.12 ou superior**, `venv`, `pip`, PostgreSQL com acesso permitido, `pg_dump`/`pg_restore` para backup e a extensão **TimescaleDB** (etapa essencial desde a instalação; ver §13.1). No Linux, o launcher exige OpenSSL para validar o par TLS. Capacidade depende da quantidade de agentes, histórico e backups; o guia recomenda como ponto de partida 2 vCPUs, 2 GB de RAM e 10 GB livres. Go **1.27.5+** é necessário somente para recompilar o agente; os clientes recebem binário estático.
 
 ```bash
 sudo apt install python3-venv python3-pip postgresql postgresql-client unzip
 getent passwd synapse >/dev/null || sudo useradd --system --home /opt/Synapse --shell /usr/sbin/nologin synapse
 sudo -u postgres createuser --login synapse
 sudo -u postgres createdb --owner=synapse synapse_admin
+
+# TimescaleDB (essencial desde o início): ver §13.1 para o repositório oficial e a chave GPG.
+PG_MAJOR="$(sudo -u postgres psql -Atqc 'SHOW server_version' | cut -d. -f1)"
+sudo apt install "timescaledb-2-postgresql-${PG_MAJOR}" "postgresql-client-${PG_MAJOR}"
+# Acrescente timescaledb ao shared_preload_libraries preservando as demais bibliotecas, reinicie
+# o PostgreSQL e só então: sudo -u postgres psql -d synapse_admin -c 'CREATE EXTENSION IF NOT EXISTS timescaledb;'
+
 sudo mkdir -p /opt/Synapse
 sudo chown -R "$USER":"$USER" /opt/Synapse
 cd /opt/Synapse
@@ -72,9 +79,9 @@ Copie a distribuição/clone para `/opt/Synapse` antes de instalar as dependênc
 | `SESSION_COOKIE_SECURE` | Indica HTTPS; usar somente quando todo acesso externo exigir HTTPS, especialmente com proxy. |
 | `SYNAPSE_AGENT_API_ENABLED`, `SYNAPSE_AGENT_API_BIND`, `SYNAPSE_AGENT_API_PORT`, `SYNAPSE_AGENT_API_TLS` | API de agentes; padrão HTTPS 8766. Bind 0.0.0.0 para agentes externos/VPN. |
 | `SYNAPSE_TELEMETRY_RETENTION_DAYS` | Histórico de telemetria: 30, 60, 120, 365 ou 730 dias; padrão 30. |
-| `SYNAPSE_TIMESCALEDB` | `auto` (padrão) usa o TimescaleDB quando a extensão existe no banco (hypertables + compressão ≈15x); `off` desliga. Recomenda-se criar a extensão antes do primeiro acesso (ver §13). |
-| `SYNAPSE_TIMESCALEDB_MAX_ROWS` | Linhas acima das quais a conversão automática é adiada (padrão 5 000 000); use `python telemetry_timescale.py --migrate`. |
-| `SYNAPSE_TIMESCALEDB_COMPRESS_AFTER` | Idade mínima de um chunk para compressão (padrão `1 day`; `0` desliga). |
+| `SYNAPSE_TIMESCALEDB` | `auto` (padrão) usa o TimescaleDB quando a extensão existe no banco (hypertables + compressão); `off` desliga sem consultar a extensão. Crie a extensão antes do primeiro acesso (ver §13.1). |
+| `SYNAPSE_TIMESCALEDB_MAX_ROWS` | Linhas por tabela acima das quais a conversão automática para hypertable é adiada (padrão 5 000 000); use `python telemetry_timescale.py --migrate`, que ignora o limite. |
+| `SYNAPSE_TIMESCALEDB_COMPRESS_AFTER` | Idade mínima de um chunk para compressão (padrão `1 day`; `0`/`off` desliga só a compressão, não a retenção). |
 | `SYNAPSE_SECURITY_EVENT_RETENTION_DAYS` | Histórico de eventos de segurança/alertas: padrão 90 dias; 0 desabilita expurgo. |
 | `SYNAPSE_AUTO_BACKUP_KEY` | Chave dedicada opcional para automação sem senha própria configurada na interface. |
 | `SYNAPSE_LOG_DIR` | Diretório dos logs do Synapse; padrão `/var/log/synapse-admin` (sem acesso, usa `<pasta do projeto>/logs`). |
@@ -87,7 +94,7 @@ Mantenha `.env` com permissões `0600`, arquivo regular do usuário do serviço,
 
 ### Primeiro acesso e HTTPS
 
-Sem o par TLS, o launcher mantém o painel acessível localmente via túnel SSH. Depois do primeiro login e configuração MFA, instale o certificado pela tela **Configuração de certificado HTTPS** e reinicie. O launcher valida certificado/chave, protege a chave e exige as duas variáveis do gateway. Com proxy reverso, encaminhe os portos necessários preservando o protocolo HTTPS até cada serviço; o gateway deve ter a mesma origem pública usada pelo navegador.
+Sem o par TLS, o launcher mantém o painel acessível localmente via túnel SSH. Para o primeiro uso, `scripts/install_protection.sh` cria um certificado autoassinado de 365 dias (CN = host público, SAN com host, `localhost`, `127.0.0.1`, `::1` e os IPs da máquina) ou prepara o Let's Encrypt; um certificado válido também pode ser enviado pela tela **Configuração de certificado HTTPS**, com reinício depois. O launcher valida certificado/chave, protege a chave e exige as duas variáveis do gateway. Com proxy reverso, encaminhe os portos necessários preservando o protocolo HTTPS até cada serviço; o gateway deve ter a mesma origem pública usada pelo navegador.
 
 A configuração em `SYNAPSE_AGENT_API_BIND` tem prioridade sobre o padrão do launcher. Libere 8766/tcp no servidor somente para as máquinas/VPN autorizadas. Não existe necessidade de abrir portas de entrada no cliente para o agente fazer coletas.
 
@@ -409,11 +416,90 @@ Na tela **Backup e Restauração**, defina senha, armazenamento e limite, crie o
 
 Restauração pela aplicação exige **manutenção habilitada**, arquivo `.enc` e senha original. O fluxo usa `pg_restore --exit-on-error --single-transaction --clean --if-exists`, substitui os dados e exige confirmação do administrador. Não restaurar em banco de produção durante ensaio. **Recriar banco** exige digitar `RECRIAR` e é destrutivo; não é operação rotineira de reparo.
 
-**TimescaleDB desde o início (recomendado).** Crie a extensão no banco novo antes do primeiro acesso ao sistema: `sudo -u postgres psql -d synapse_admin -c "CREATE EXTENSION IF NOT EXISTS timescaledb;"`, com `shared_preload_libraries='timescaledb'` e reinício do PostgreSQL. O histórico nasce em hypertables comprimidos (826 MB → 56 MB por dia com 1 000 hosts) e a retenção apaga blocos vencidos sem `DELETE`. Sem ela o sistema funciona igual, mas sem compressão; habilitá-la depois converte o histórico existente na inicialização, em lotes, sem bloquear o uso.
-
-**TimescaleDB e compatibilidade de backups.** Quando `telemetry_samples` e/ou `telemetry_events` são hypertables, um `pg_dump` com filtro de schema não exportaria os dados delas (eles ficam nos chunks de `_timescaledb_internal`). Por isso o backup passa a ser um *bundle portátil*: `base.dump` (pg_dump sem as hypertables), `tables.sql` (DDL delas como tabelas comuns) e `<tabela>.copy.gz` (dados por `COPY`), tudo dentro do mesmo arquivo cifrado. A restauração recria tabelas comuns, carrega os dados numa única transação e, se o banco tiver a extensão, reconverte em hypertables e recria a política de compressão. Assim, backups antigos (formato único) restauram em instalações com TimescaleDB e backups novos restauram em instalações sem ele. Antes do `pg_restore`, o app remove hypertables existentes com `DROP TABLE`, porque `--clean` usa `ALTER TABLE ONLY`, que hypertables não aceitam; se a restauração falhar, o backup de segurança feito imediatamente antes é reposto. A retenção (`SYNAPSE_TELEMETRY_RETENTION_DAYS`) descarta chunks vencidos com `drop_chunks`, sem `DELETE` (que falha em chunks comprimidos). Comandos de apoio: `python telemetry_timescale.py --status` e `python telemetry_timescale.py --migrate`.
+**TimescaleDB e backups.** Com `telemetry_samples` e `telemetry_events` como hypertables, um `pg_dump` filtrado por schema não exportaria os dados delas (ficam nos chunks de `_timescaledb_internal`). O backup detecta as hypertables da origem e grava um *bundle portátil* cifrado (`SYNAPSE-PG-BUNDLE-v1`): `base.dump` (pg_dump sem as hypertables), `tables.sql` (DDL delas como tabelas comuns) e `telemetry_samples.copy.gz`/`telemetry_events.copy.gz`. No destino, prepare o PostgreSQL e, para manter a compressão, a extensão TimescaleDB antes de restaurar (ver §13.1); depois da carga, a reconversão em hypertables e a política de compressão são refeitas quando `SYNAPSE_TIMESCALEDB=auto` e a extensão existe. A remoção das hypertables do destino (`DROP TABLE ... CASCADE`) é commit separado do `pg_restore --single-transaction`; se a restauração falhar, o app tenta repor o backup de segurança criado antes e, se isso também falhar, registra `post_restore_safety_restore_failed` e mantém o erro original. Backups antigos (formato único) restauram normalmente.
 
 Backups guardam configurações/segredos cifrados. Sem a senha e chave corretas não há recuperação. A fila do agente e `config.json` são separados do backup do banco: proteja os arquivos do cliente e não os apague em manutenção. O conteúdo da fila e chaves privadas não devem ser compartilhados em suporte.
+
+## 13.1 PostgreSQL com TimescaleDB
+
+**PostgreSQL com a extensão TimescaleDB é etapa essencial de toda instalação nova, antes do primeiro acesso ao Synapse.** A integração é uma extensão do servidor PostgreSQL, não um pacote Python: TimescaleDB não aparece em `requirements.txt`, e PostgreSQL é o único backend suportado. O código não impõe versão mínima; escolha o pacote compatível com a versão do PostgreSQL instalado.
+
+Sem a extensão, o Synapse funciona (tabelas comuns, retenção por `DELETE`), mas sem compressão, com mais disco e mais custo de limpeza. Não trate esse modo como equivalente em desempenho.
+
+### Instalação (Debian/Ubuntu, superusuário do PostgreSQL)
+
+1. Confira a versão do servidor (`pg_lsclusters` ou `SHOW server_version`) e escolha o pacote `timescaledb-2-postgresql-N` com **N igual à versão principal do PostgreSQL**.
+2. Configure o repositório oficial (packagecloud) para o codename real da distribuição:
+
+```bash
+sudo apt update
+sudo apt install -y gnupg postgresql-common apt-transport-https lsb-release wget
+# Debian: troque "ubuntu" por "debian" na URL abaixo.
+DISTRO_CODENAME="$(lsb_release -c -s)"
+echo "deb https://packagecloud.io/timescale/timescaledb/ubuntu/ ${DISTRO_CODENAME} main" \
+  | sudo tee /etc/apt/sources.list.d/timescaledb.list
+wget --quiet -O - https://packagecloud.io/timescale/timescaledb/gpgkey \
+  | sudo gpg --dearmor -o /etc/apt/trusted.gpg.d/timescaledb.gpg
+sudo apt update
+PG_MAJOR="$(sudo -u postgres psql -Atqc 'SHOW server_version' | cut -d. -f1)"
+sudo apt install "timescaledb-2-postgresql-${PG_MAJOR}" "postgresql-client-${PG_MAJOR}"
+```
+
+3. Confira `SHOW shared_preload_libraries` e **acrescente** `timescaledb` preservando as outras bibliotecas (ex.: `pg_stat_statements,timescaledb`). Reinicie: `sudo systemctl restart postgresql`.
+4. **Depois do reinício**, crie a extensão no banco do Synapse com superusuário (o usuário do app não precisa desse privilégio):
+
+```bash
+sudo -u postgres psql -d synapse_admin -c 'CREATE EXTENSION IF NOT EXISTS timescaledb;'
+sudo -u postgres psql -d synapse_admin -c "SELECT extversion FROM pg_extension WHERE extname='timescaledb';"
+```
+
+5. Inicie o Synapse e confirme o diagnóstico. Só então considere a etapa concluída:
+
+```bash
+.venv/bin/python telemetry_timescale.py --status     # mode: ready, hypertable: True nas duas tabelas
+```
+
+| Variável | Padrão | Efeito |
+|---|---|---|
+| `SYNAPSE_TIMESCALEDB` | `auto` | `auto` age só se a extensão existir; `off`/`0`/`false` desliga (sem consulta e sem `drop_chunks`). |
+| `SYNAPSE_TIMESCALEDB_MAX_ROWS` | `5000000` | Limite de linhas por tabela para conversão automática; acima disso a conversão é adiada e fica para `--migrate`. |
+| `SYNAPSE_TIMESCALEDB_COMPRESS_AFTER` | `1 day` | Idade mínima do chunk para comprimir (`second/minute/hour/day`); `0`/`off` desliga a compressão. |
+| `SYNAPSE_TELEMETRY_RETENTION_DAYS` | `30` | Retenção do histórico: 30, 60, 120, 365 ou 730 dias (o servidor da API recusa 0). |
+
+### O que o Synapse faz com a extensão
+
+- Somente `telemetry.telemetry_samples` (eixo `collected_ts`, chunk de **1 dia**) e `telemetry.telemetry_events` (eixo `created_ts`, chunk de **7 dias**) viram hypertables. O estado mais recente, o SNMP, os serviços e os eventos de segurança continuam em tabelas comuns.
+- Compressão com `segmentby = machine_id` e `orderby = <eixo de tempo> DESC`, aplicada por política (`add_compression_policy`) a chunks mais velhos que `COMPRESS_AFTER`. Comprimir não apaga dados.
+- Retenção por `drop_chunks`, disparada pela ingestão a cada 20 sequências recebidas (não há política nativa nem horário fixo): descarta o **chunk inteiro** vencido, inclusive a parte dentro da janela. Sem agentes enviando, a limpeza é adiada. Se `drop_chunks` falhar (`timescaledb_drop_chunks_failed`), o expurgo tenta `DELETE`, que não funciona em chunk comprimido: corrija a causa e confira o resultado.
+- As demais tabelas históricas usam `DELETE` por idade em lotes (`optional_step_failed: retention_prune` no log quando falha).
+
+### Migração e diagnóstico
+
+Habilitar a extensão num banco que já tem dados converte as tabelas na inicialização seguinte, em lotes de 50 000 linhas, sob advisory lock e de forma idempotente; com bases grandes isso pode demorar e segurar a inicialização. Acima de `MAX_ROWS`, a conversão é adiada (`deferred`) e o histórico continua em tabelas comuns até:
+
+```bash
+.venv/bin/python telemetry_timescale.py --status     # modo, versão da extensão, chunks e comprimidos
+.venv/bin/python telemetry_timescale.py --migrate    # converte sem limite e comprime chunks fechados
+.venv/bin/python telemetry_timescale.py --dsn 'host=/var/run/postgresql dbname=synapse_admin'
+```
+
+`--migrate` não executa o expurgo por retenção. Rode-o em janela de manutenção para bases grandes e confirme `resultado: ready` (código 0; `absent` = 2; outros não prontos = 1). Os workers não reexecutam o CLI: a inicialização da telemetria chama a mesma rotina.
+
+### Backup e restauração
+
+O bundle cifrado descrito em §13 é decidido pela origem: se houver hypertables, vai `base.dump` + `tables.sql` + `.copy.gz`. No destino, prepare o PostgreSQL e, para manter a compressão, a extensão (passos 1–4 acima) antes de restaurar; sem ela, as duas tabelas ficam como tabelas comuns. Depois da restauração, confira `--status`. O bundle não leva extensão, `shared_preload_libraries` nem parâmetros do servidor.
+
+### Problemas comuns
+
+- `mode: absent`: extensão não criada no banco certo, pacote incompatível ou `shared_preload_libraries` sem `timescaledb` (ou sem reinício). `CREATE EXTENSION` sem preload falha.
+- `deferred`: tabela acima do limite; faça backup e rode `--migrate` em janela de manutenção.
+- `error` / `timescaledb_ensure_failed`: leia o log; não presuma `ready` nem dados completos.
+- Chunks não comprimidos: verifique a janela `COMPRESS_AFTER` e `timescaledb_information.jobs`.
+- Dados antigos demais: a retenção depende de ingestão ativa e descarta chunks inteiros.
+
+**Checklist:** pacote e repositório conferidos; preload preservando outras bibliotecas; PostgreSQL reiniciado; extensão criada como superusuário; `pg_dump`/`pg_restore` instalados; `--status` com `ready` e as duas hypertables; retenção escolhida; backup/restauração testados numa instalação isolada. O `install_protection.sh` e a auditoria de segurança não instalam nem verificam o TimescaleDB.
+
+Referência oficial: [Timescale — instalação no Linux](https://docs.timescale.com/self-hosted/latest/install/installation-linux/).
 
 ## 14. Limites e responsabilidades operacionais
 
