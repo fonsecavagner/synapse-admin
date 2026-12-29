@@ -38,12 +38,20 @@ AGENT_BIND="0.0.0.0"
 
 c_reset=$'\033[0m'; c_bold=$'\033[1m'; c_green=$'\033[32m'; c_yellow=$'\033[33m'; c_red=$'\033[31m'; c_cyan=$'\033[36m'
 
-say()  { printf '%s\n' "$*" | tee -a "$LOG_FILE"; }
+# Saída direta (sem tee: com stdout redirecionado o tee segura o texto no buffer)
+# e gravação no log.
+say()  { printf '%s\n' "$*"; printf '%s\n' "$*" >>"$LOG_FILE" || true; }
 info() { say "${c_cyan}$*${c_reset}"; }
 ok()   { say "${c_green}$*${c_reset}"; }
 warn() { say "${c_yellow}$*${c_reset}"; }
 err()  { say "${c_red}$*${c_reset}"; }
 die()  { err "ERRO: $*"; exit 1; }
+
+# Menus interativos: texto da pergunta e opções vão direto para o terminal,
+# nunca para stdout. ask_choice/ask_yes_no/ask_text são chamados dentro de
+# "$( ... )": o que for escrito em stdout é capturado como resposta, e foi isso
+# que fazia o menu sumir e a resposta digitada ser ignorada.
+ui() { printf '%s\n' "$*" >/dev/tty 2>/dev/null || printf '%s\n' "$*" >&2; }
 
 for arg in "$@"; do
   case "$arg" in
@@ -60,7 +68,7 @@ touch "$LOG_FILE"; chmod 600 "$LOG_FILE"
 run() {
   # Executa (ou apenas mostra, em --dry-run) um comando.
   if [[ $DRY_RUN -eq 1 ]]; then
-    printf '   [dry-run] %s\n' "$*" | tee -a "$LOG_FILE"
+    say "   [dry-run] $*"
     return 0
   fi
   printf '   + %s\n' "$*" >>"$LOG_FILE"
@@ -78,51 +86,64 @@ backup_path() {
 ask_choice() {
   # ask_choice "Pergunta" "padrão" opção1 opção2 ...
   local question="$1" default="$2"; shift 2
-  local reply
+  local -a opts=("$@")
+  local reply i
   if [[ $ASSUME_YES -eq 1 || ! -t 0 ]]; then
     printf '%s' "$default"; return
   fi
   while true; do
-    say ""
-    say "${c_bold}${question}${c_reset}"
-    local i=1
-    for opt in "$@"; do say "  [$i] $opt"; i=$((i+1)); done
-    read -r -p "Escolha [$default]: " reply </dev/tty || reply=""
+    ui ""
+    ui "${c_bold}${question}${c_reset}"
+    for i in "${!opts[@]}"; do ui "  [$((i+1))] ${opts[$i]}"; done
+    ui "  (Enter = padrão ${default})"
+    read -r -p "Escolha 1-${#opts[@]} [${default}]: " reply </dev/tty || reply=""
     reply="${reply:-$default}"
-    if [[ "$reply" =~ ^[0-9]+$ ]] && (( reply >= 1 && reply < i )); then
+    if [[ "$reply" =~ ^[0-9]+$ ]] && (( reply >= 1 && reply <= ${#opts[@]} )); then
+      ui "${c_green}   -> escolhido: [$reply] ${opts[$((reply-1))]}${c_reset}"
+      printf '%s\n' "   -> ${question} [$reply] ${opts[$((reply-1))]}" >>"$LOG_FILE" || true
       printf '%s' "$reply"; return
     fi
-    warn "Opção inválida."
+    ui "${c_yellow}   Opção inválida: digite só o número, de 1 a ${#opts[@]}.${c_reset}"
   done
 }
 
 ask_yes_no() {
-  local question="$1" default="$2" reply
+  local question="$1" default="$2" reply label="[S/n]"
+  [[ "$default" == "nao" ]] && label="[s/N]"
   if [[ $ASSUME_YES -eq 1 || ! -t 0 ]]; then printf '%s' "$default"; return; fi
-  read -r -p "${c_bold}${question} [S/n]: ${c_reset}" reply </dev/tty || reply=""
+  read -r -p "${c_bold}${question} ${label}: ${c_reset}" reply </dev/tty || reply=""
   reply="${reply:-$default}"
-  case "${reply,,}" in s|sim|y|yes) printf 'sim' ;; n|nao|não|no) printf 'nao' ;; *) printf '%s' "$default" ;; esac
+  case "${reply,,}" in
+    s|sim|y|yes) reply="sim" ;;
+    n|nao|não|no) reply="nao" ;;
+    *) reply="$default" ;;
+  esac
+  printf '%s\n' "   -> ${question} ${reply}" >>"$LOG_FILE" || true
+  printf '%s' "$reply"
 }
 
 ask_text() {
   local question="$1" default="$2" reply
   if [[ $ASSUME_YES -eq 1 || ! -t 0 ]]; then printf '%s' "$default"; return; fi
   read -r -p "${c_bold}${question} [${default}]: ${c_reset}" reply </dev/tty || reply=""
-  printf '%s' "${reply:-$default}"
+  reply="${reply:-$default}"
+  printf '%s\n' "   -> ${question} ${reply}" >>"$LOG_FILE" || true
+  printf '%s' "$reply"
 }
 
 public_host_from_env() {
   # Host de PUBLIC_APP_URL ou SESSION_COOKIE_GATEWAY_ALLOWED_ORIGIN do .env, se houver.
   local url host
   url="$(grep -E '^[[:space:]]*(PUBLIC_APP_URL|SESSION_COOKIE_GATEWAY_ALLOWED_ORIGIN)=' "${PROJECT_DIR}/.env" \
-    | head -1 | cut -d= -f2- | tr -d "\"'")"
+    | head -1 | cut -d= -f2- | tr -d "\"'" || true)"
   host="$(printf '%s' "$url" | sed -E 's#^[a-zA-Z]+://##; s#/.*$##; s#:[0-9]+$##')"
   printf '%s' "${host:-controle.vagner.local}"
 }
 
 env_value() {
-  # Valor da variável no .env (sem aspas), ou vazio.
-  grep -E "^[[:space:]]*$1=" "${PROJECT_DIR}/.env" | head -1 | cut -d= -f2- | tr -d "\"'"
+  # Valor da variável no .env (sem aspas), ou vazio. O "|| true" evita que o
+  # grep sem resultado (exit 1) encerre o script por causa de set -e/pipefail.
+  grep -E "^[[:space:]]*$1=" "${PROJECT_DIR}/.env" 2>/dev/null | head -1 | cut -d= -f2- | tr -d "\"'" || true
 }
 
 # ---------------------------------------------------------------- inventário
@@ -145,6 +166,7 @@ esac
 case "$(ask_choice "Qual firewall usar?" "1" "ufw" "iptables")" in
   1) FIREWALL="ufw" ;; 2) FIREWALL="iptables" ;;
 esac
+[[ -n "$MODE" && -n "$FIREWALL" ]] || die "respostas dos menus inválidas; nada foi alterado."
 
 if [[ "$MODE" == "proxy" ]]; then
   case "$(ask_choice "Qual certificado HTTPS o nginx vai usar?" "1" \
@@ -160,6 +182,10 @@ if [[ "$MODE" == "proxy" ]]; then
 fi
 
 LAN_CIDR="$(ask_text "Rede local confiável (CIDR) que pode acessar as portas do Synapse e o SSH" "192.168.0.0/16")"
+if [[ "$MODE" == "direct" ]]; then
+  warn "Modo direto: SSH (22), painel (8501), gateway (8767) e agentes (8766) ficarão abertos SOMENTE para ${LAN_CIDR}."
+  warn "Agentes, clientes ou SSH vindos de fora dessa rede serão bloqueados. Se for o caso, Ctrl+C agora e rode de novo escolhendo o modo proxy."
+fi
 INSTALL_FAIL2BAN="$(ask_yes_no "Instalar/configurar fail2ban (bane IPs de força bruta no firewall)?" "sim")"
 APPLY_SYSCTL="$(ask_yes_no "Aplicar ajustes de kernel contra DDoS/spoofing (sysctl)?" "sim")"
 APPLY_SYSTEMD="$(ask_yes_no "Aplicar endurecimento do serviço systemd (contra invasão e fileless)?" "sim")"
@@ -376,6 +402,7 @@ apply_iptables() {
   run iptables -w -A "$IPT_CHAIN" -j RETURN
   run iptables -w -C INPUT -j "$IPT_CHAIN" 2>/dev/null || run iptables -w -I INPUT 1 -j "$IPT_CHAIN"
   backup_path /etc/iptables/rules.v4
+  backup_path /etc/systemd/system/synapse-firewall.service
   if [[ $DRY_RUN -eq 0 ]]; then
     mkdir -p /etc/iptables
     if command -v netfilter-persistent >/dev/null 2>&1; then
@@ -383,11 +410,34 @@ apply_iptables() {
       systemctl enable netfilter-persistent >>"$LOG_FILE" 2>&1 || true
     else
       iptables-save > /etc/iptables/rules.v4
-      warn "  netfilter-persistent não instalado: as regras ficam em /etc/iptables/rules.v4."
-      warn "  Para persistir após reboot: sudo apt-get install -y iptables-persistent"
     fi
+    # Carga no boot: unidade própria (não depende de iptables-persistent, que
+    # pergunta durante o apt). iptables-restore limpa e recarrega as tabelas,
+    # então rodar junto com netfilter-persistent não duplica regras.
+    local ipt_restore
+    ipt_restore="$(command -v iptables-restore || echo /usr/sbin/iptables-restore)"
+    {
+      printf '[Unit]\n'
+      printf 'Description=Synapse Admin - firewall (iptables de /etc/iptables/rules.v4)\n'
+      printf 'DefaultDependencies=no\n'
+      printf 'After=local-fs.target\n'
+      printf 'Before=network-pre.target shutdown.target\n'
+      printf 'Wants=network-pre.target\n'
+      printf 'Conflicts=shutdown.target\n\n'
+      printf '[Service]\n'
+      printf 'Type=oneshot\n'
+      printf "ExecStart=/bin/sh -c '%s < /etc/iptables/rules.v4'\n" "$ipt_restore"
+      printf 'ExecStop=%s --flush\n' "$ipt_restore"
+      printf 'RemainAfterExit=yes\n\n'
+      printf '[Install]\n'
+      printf 'WantedBy=sysinit.target\n'
+    } > /etc/systemd/system/synapse-firewall.service
+    chmod 0644 /etc/systemd/system/synapse-firewall.service
+    systemctl daemon-reload >>"$LOG_FILE" 2>&1 || true
+    systemctl enable synapse-firewall.service >>"$LOG_FILE" 2>&1 \
+      || warn "  não foi possível habilitar synapse-firewall.service (veja ${LOG_FILE})"
   fi
-  ok "  iptables: chain ${IPT_CHAIN} aplicada (${PORTS[*]} para ${LAN_CIDR})"
+  ok "  iptables: chain ${IPT_CHAIN} aplicada (${PORTS[*]} para ${LAN_CIDR}); recarregada no boot por synapse-firewall.service"
 }
 
 info "[3/8] Firewall"

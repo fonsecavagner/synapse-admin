@@ -198,6 +198,8 @@ sudo bash scripts/install_protection.sh --dry-run   # mostra tudo sem alterar
 sudo bash scripts/install_protection.sh             # modo interativo
 ```
 
+**Como responder aos menus:** digite apenas o número da opção (ex.: `2`) e Enter; Enter sem número usa o padrão mostrado entre colchetes. O menu imprime a pergunta, as opções e o que foi escolhido (`-> escolhido: ...`), e repete a pergunta se a resposta não for um número válido. Em perguntas de sim/não, `[S/n]` tem padrão sim e `[s/N]` padrão não. Todas as respostas ficam registradas no log (`/root/synapse-protection-<data>.log`).
+
 O administrador escolhe:
 0. (Automático) Os logs do Synapse ficam em `/var/log/synapse-admin` (ou no caminho de `SYNAPSE_LOG_DIR`), com o dono do serviço; a rotação semanal vai para `/etc/logrotate.d/synapse-admin` e o `logpath` das jails recebe esse mesmo `security.log`.
 1. O modo de acesso: direto (portas 8501, 8766 e 8767, como hoje) ou atrás do nginx na porta 443 (recomendado).
@@ -215,7 +217,12 @@ O instalador faz backup de tudo em `/root/synapse-protection-backup-<data>/` e g
 
 Na opção iptables, ele usa uma chain própria, `SYNAPSE_PROTECT`, sem alterar as regras existentes. As regras cujo módulo de kernel não existe são ignoradas com aviso. No modo proxy, se `nginx -t` falhar, a configuração anterior é restaurada e o modo direto continua funcionando.
 
-**Atenção ao SSH:** se o administrador acessa o servidor por um IP fora do `LAN_CIDR`, informe um CIDR que inclua esse IP para não perder o acesso SSH.
+**Atenção ao SSH e aos agentes remotos:** no modo direto, as portas 22, 8501, 8766 e 8767 ficam liberadas somente para o `LAN_CIDR` (o instalador avisa isso ao pedir a rede). Se o administrador acessa o servidor por um IP fora dessa rede, ou se há agentes de clientes fora dela, informe um CIDR que os inclua ou use o modo proxy (agentes na 443). Nesse caso, Ctrl+C antes de "Aplicar agora?" não altera nada.
+
+**Persistência após reiniciar o servidor:**
+- **ufw:** o próprio serviço do ufw (`ufw.service`) reaplica as regras a cada boot.
+- **iptables:** o instalador grava `/etc/iptables/rules.v4` e, se existir, também executa `netfilter-persistent save`. Além disso, cria e habilita `synapse-firewall.service`, uma unidade própria que roda `iptables-restore < /etc/iptables/rules.v4` antes da rede subir (`Before=network-pre.target`). Assim as regras voltam mesmo sem o pacote `iptables-persistent`. Conferir com `systemctl is-enabled synapse-firewall` e `sudo iptables -L SYNAPSE_PROTECT -n`. Ao rodar o instalador de novo, a chain é recriada do zero, sem regras duplicadas.
+- **fail2ban:** o serviço reaplica no boot os IPs banidos que ainda não expiraram.
 
 ### Como desfazer
 
@@ -258,6 +265,7 @@ Cada item aparece como OK, AVISO ou CRÍTICO.
 - [ ] `openssl s_client -connect <host>:8501 -tls1` falha (TLS 1.0 recusado).
 - [ ] `sudo fail2ban-client status synapse-security` lista IPs banidos após erros de senha.
 - [ ] `sudo ufw status verbose` (ou `sudo iptables -L SYNAPSE_PROTECT -n -v`) mostra apenas as portas escolhidas.
+- [ ] Com iptables: `systemctl is-enabled synapse-firewall` mostra `enabled` e `systemctl is-active synapse-firewall` mostra `active` (depois de um reboot, as regras continuam carregadas).
 - [ ] `systemctl show synapse-admin -p NoNewPrivileges -p ProtectSystem` mostra `yes` e `strict`.
 - [ ] `journalctl -u synapse-admin -n 50` não mostra erros após o reinício.
 - [ ] `sudo ls -l /var/log/synapse-admin` mostra `security.log` e `agent_api.log` com dono `synapse` e modo 0600, e o diretório 0750.

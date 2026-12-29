@@ -270,6 +270,8 @@ Após ativar o HTTPS e autenticar como administrador, siga esta ordem para deixa
 
 ## Notas da versão 1.6.42
 
+**Instalador de proteção (`scripts/install_protection.sh`).** Os menus voltam a respeitar a resposta digitada: antes, a pergunta e as opções eram gravadas junto com a resposta, o número digitado era ignorado e o script aplicava sempre o padrão. Agora a pergunta aparece com as opções, mostra `-> escolhido: ...` e recusa letras com aviso; digite só o número (Enter usa o padrão). Em sim/não, `[S/N]` indica padrão não. O script também não encerra mais em silêncio quando o `.env` não tem `SYNAPSE_LOG_DIR`, e o modo direto avisa que as portas 22, 8501, 8766 e 8767 ficam restritas à rede confiável. Com iptables, o instalador cria e habilita `synapse-firewall.service`, que recarrega `/etc/iptables/rules.v4` no boot sem depender do pacote `iptables-persistent`.
+
 **Tema do perfil x tema do Streamlit.** O seletor **⋮ → Theme (System/Light/Dark)** do próprio Streamlit continua funcionando, mas o menu ⋮, as dicas de ajuda (tooltips), as notificações de aviso (toasts), o indicador "Running" e a barra de ferramentas de cada elemento agora seguem a paleta do perfil (Personalizar Interface → Tema/Paleta). Antes, esses elementos do Streamlit usavam cores claras fixas com o texto do perfil, e no modo Escuro a dica saía branca sobre branco. Não há migração; vale para todos os perfis.
  Os gráficos (Plotly) também seguem a paleta do perfil (eixos, legendas, títulos, balões de hover, barra de ferramentas e bloco de código).
 
