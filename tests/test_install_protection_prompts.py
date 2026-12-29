@@ -219,3 +219,8 @@ def test_self_signed_cert_respects_existing_paths_and_dry_run(tmp_path):
     (proj / ".env").write_text(f"TLS_CERT_PATH={proj}/tls/meu.crt\nTLS_KEY_PATH={proj}/tls/meu.key\n", encoding="utf-8")
     res = _run_cert(tmp_path, dry_run=1)
     assert "[dry-run]" in res.stdout and not (proj / "tls" / "meu.crt").exists()
+
+
+def test_own_cert_branch_allows_dry_run_without_cert():
+    src = _src()
+    assert "certificado simulado em $cert" in src

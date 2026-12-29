@@ -501,7 +501,13 @@ e rode o instalador de novo."
     cert="$(grep -E '^[[:space:]]*TLS_CERT_PATH=' "${PROJECT_DIR}/.env" | cut -d= -f2- | tr -d "\"'" || true)"
     key="$(grep -E '^[[:space:]]*TLS_KEY_PATH=' "${PROJECT_DIR}/.env" | cut -d= -f2- | tr -d "\"'" || true)"
     cert="${cert:-${PROJECT_DIR}/tls/server.crt}"; key="${key:-${PROJECT_DIR}/tls/server.key}"
-    [[ -f "$cert" && -f "$key" ]] || die "certificado/chave TLS não encontrados ($cert / $key); rode o instalador e aceite o autoassinado."
+    if [[ ! -f "$cert" || ! -f "$key" ]]; then
+      if [[ $DRY_RUN -eq 1 ]]; then
+        say "   [dry-run] certificado simulado em $cert (gerado no passo de primeiro uso)"
+      else
+        die "certificado/chave TLS não encontrados ($cert / $key); rode o instalador e aceite o autoassinado."
+      fi
+    fi
     server_name="$(ask_text "Nome usado no navegador (Hostname)" "$(public_host_from_env)")"
   fi
   server_name="${server_name:-controle.vagner.local}"
