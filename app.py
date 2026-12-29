@@ -45,7 +45,8 @@ from pathlib import Path
 from crm import money_to_cents, render_crm_page
 from smtp_settings import normalize_accounts_payload, pick_active_smtp_account
 from finance_integrations import SMTP_AUTH_ORDER, parse_ofx, send_configured_email, smtp_auth_preset, smtp_auth_provider_from_config, smtp_failure_detail, validate_configured_email, validate_signature_image
-from security_events import log_security_event, normalize_ip as _security_normalize_ip
+from security_events import log_security_event, normalize_ip as _security_normalize_ip, security_log_path
+from login_unlock import format_remaining, list_login_blocks, unlock_login_blocks
 from proposals import proposals_user_can_view, render_proposals_page, render_public_acceptance_page
 from licensing import render_source_offer
 from mfa import consume_recovery_code, encode_recovery_digests, generate_recovery_codes, generate_totp_secret, matching_totp_counter, otpauth_uri
@@ -7968,6 +7969,58 @@ def _render_main_page_content():
                 else:
                     audit_event("UPDATE_LOGIN_LOCKOUT_POLICY", "system_security", "login_lockout", saved_policy)
                     st.success(f"Política atualizada: bloqueio após {saved_policy['max_attempts']} falhas por {saved_policy['duration_hours']} hora(s).")
+                    st.rerun(scope="fragment")
+        with st.container(border=True):
+            st.markdown("**Bloqueios ativos · liberar manualmente**")
+            st.caption(
+                "Contas e origens com login bloqueado agora. O IP aparece quando consta no log de segurança "
+                "(/var/log/synapse-admin/security.log); senão, mostra parte do código interno. "
+                "Pelo terminal: `sudo -u synapse .venv/bin/python scripts/unlock_login.py list` "
+                "(`unlock --user <usuário>`, `unlock --ip <IP>` ou `unlock --all --yes`). "
+                "Ban do firewall (fail2ban) é outra camada: `sudo fail2ban-client status synapse-security` e "
+                "`sudo fail2ban-client set synapse-security unbanip <IP>`."
+            )
+            try:
+                _sec_log_path = str(security_log_path())
+            except Exception:
+                _sec_log_path = None
+            with db() as conn:
+                active_login_blocks = list_login_blocks(conn, _sec_log_path)
+            if not active_login_blocks:
+                st.caption("Nenhum bloqueio ativo no momento.")
+            else:
+                st.caption(f"{len(active_login_blocks)} bloqueio(s) ativo(s).")
+                _ub_h1, _ub_h2, _ub_h3, _ub_h4 = st.columns([2.6, 1.3, 1.1, 1.4], vertical_alignment="bottom")
+                _ub_h1.caption("Quem")
+                _ub_h2.caption("Restante")
+                _ub_h3.caption("Falhas")
+                _ub_h4.caption("Liberar")
+                for _block in active_login_blocks:
+                    _ub1, _ub2, _ub3, _ub4 = st.columns([2.6, 1.3, 1.1, 1.4], vertical_alignment="center")
+                    _ub1.markdown(("**Conta** " if _block["kind"] == "account" else "**Origem** ") + _block["label"])
+                    _ub2.markdown(format_remaining(_block["remaining_seconds"]))
+                    _ub3.markdown(str(_block["failures"]))
+                    if _ub4.button("Desbloquear", key=f"unlock_block_{_block['key'][:16]}", width="stretch"):
+                        with db() as conn:
+                            _removed = unlock_login_blocks(conn, [_block["key"]])
+                        audit_event(
+                            "ADMIN_UNLOCK_LOGIN_BLOCK", "system_security", _block["key"][:9],
+                            {"kind": _block["kind"], "label": _block["label"], "removed": _removed},
+                        )
+                        st.success(f"Bloqueio liberado: {_block['label']}.")
+                        st.rerun(scope="fragment")
+                _ub_c1, _ub_c2 = st.columns([3.4, 1.4], vertical_alignment="center")
+                _ub_confirm = _ub_c1.checkbox("Confirmo liberar todos os bloqueios acima", key="unlock_all_login_blocks_confirm")
+                if _ub_c2.button("Desbloquear todos", key="unlock_all_login_blocks", type="primary", width="stretch", disabled=not _ub_confirm):
+                    with db() as conn:
+                        _removed = unlock_login_blocks(conn, [b["key"] for b in active_login_blocks])
+                    audit_event(
+                        "ADMIN_UNLOCK_ALL_LOGIN_BLOCKS", "system_security", "login_rate_limits",
+                        {"removed": _removed, "accounts": sum(1 for b in active_login_blocks if b["kind"] == "account"),
+                         "origins": sum(1 for b in active_login_blocks if b["kind"] == "ip")},
+                    )
+                    st.session_state.pop("unlock_all_login_blocks_confirm", None)
+                    st.success(f"{_removed} bloqueio(s) liberado(s).")
                     st.rerun(scope="fragment")
         with st.container(border=True):
             st.markdown("**Tempo de abandono de edição (bloqueio de registros)**")

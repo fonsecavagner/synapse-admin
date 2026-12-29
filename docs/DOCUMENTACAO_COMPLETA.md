@@ -120,6 +120,17 @@ O primeiro administrador recebe senha configurada no bootstrap; demais usuários
 
 Há proteção por chave de origem e conta, com janela de 15 minutos. A partir de **10 falhas**, a chave de origem recebe cooldown exponencial de 60 s até o máximo de 15 min. O bloqueio da conta usa a política administrativa de número de tentativas e horas de duração; falhas de MFA também registram a tentativa. Falhas bem-sucedidas limpam os contadores da conta/origem. O cooldown é retornado no login e a conta ativa é revalidada antes da permissão.
 
+**Liberar um bloqueio antes do prazo.** O administrador vê os bloqueios em vigor em Configurações → Usuários → **Bloqueios ativos · liberar manualmente**: cada linha mostra a conta (`@usuário`) ou a origem (o IP, quando ele consta em `security.log`; senão, parte do código interno), o tempo restante, as falhas e um botão **Desbloquear**; **Desbloquear todos** exige confirmação. Pelo terminal, com o usuário e o `.env` do serviço:
+
+```bash
+sudo -u synapse .venv/bin/python scripts/unlock_login.py list
+sudo -u synapse .venv/bin/python scripts/unlock_login.py unlock --user maria
+sudo -u synapse .venv/bin/python scripts/unlock_login.py unlock --ip 203.0.113.9
+sudo -u synapse .venv/bin/python scripts/unlock_login.py unlock --all --yes
+```
+
+Cada liberação pelo botão grava `ADMIN_UNLOCK_LOGIN_BLOCK` na auditoria (as chaves são HMAC e aparecem só truncadas). Ban do fail2ban é outra camada, em que o IP nem chega ao sistema: `sudo fail2ban-client status synapse-security` e `sudo fail2ban-client set synapse-security unbanip <IP>`.
+
 Sessões são armazenadas no banco com token criptograficamente aleatório/hash e `last_activity`. As opções ociosas são **5, 10, 15, 20, 25, 30 ou 35 minutos**; o padrão é 15. O modo `dashboard_viewer` pode dispensar ociosidade somente quando `dashboard_viewer_no_idle_expiration` estiver marcado. Desativar a conta ou apagar a sessão invalida a autenticação.
 
 ### Cookie HttpOnly e abas
