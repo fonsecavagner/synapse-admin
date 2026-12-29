@@ -203,6 +203,8 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now synapse-admin.service
 ```
 
+Se você ainda não instalou as unidades, o instalador de proteção (`sudo bash scripts/install_protection.sh`) cria as duas em `/etc/systemd/system/` com o usuário do `.env` e a pasta do projeto reais, e as habilita no boot.
+
 O worker de backup agendado inicia junto com o serviço principal, consulta a configuração criptografada no PostgreSQL e para quando o serviço principal é parado. Comandos de operação:
 
 ```bash
@@ -269,6 +271,8 @@ Após ativar o HTTPS e autenticar como administrador, siga esta ordem para deixa
 10. Em **Configurações → Backup e restauração**, informe uma senha de criptografia para novos backups automáticos. A senha fica cifrada nas configurações. Uma troca afeta arquivos futuros; para restaurar backups existentes, use a senha da criação correspondente. Deixe os dois campos vazios para manter a senha atual.
 
 ## Notas da versão 1.6.42
+
+**Instalador de proteção: serviço, Let's Encrypt e fail2ban.** O instalador agora cria `/etc/systemd/system/synapse-admin.service` e `synapse-backup-worker.service` quando faltam (usuário do `.env`, pasta do projeto, `run_https.sh` executável) antes de aplicar os drop-ins de endurecimento. No Let's Encrypt ele pergunta domínio, e-mail e se deve preparar agora: sobe o nginx só com HTTP, libera a 80 e emite o certificado com o certbot, antes de fechar as outras portas. Se o nginx ou o certificado falhar, o `.env` volta aos binds `0.0.0.0` e o acesso direto continua. Os logs do Synapse passam a ser criados antes do fail2ban, que também recebe todos os arquivos de log das jails já criados (sem eles não iniciaria), e o instalador confere se o serviço subiu.
 
 **Liberar bloqueio de login manualmente.** Em Configurações → Usuários, a caixa **Bloqueios ativos · liberar manualmente** lista contas e origens bloqueadas pelo próprio sistema (tentativas de senha/MFA), com tempo restante, falhas e botões **Desbloquear** (por linha) e **Desbloquear todos** (com confirmação). Só o administrador vê a caixa. O IP é exibido quando aparece em `security.log`; a comparação é feita recifrando os IPs do log com a mesma chave, sem gravar nada. Comando equivalente: `sudo -u synapse .venv/bin/python scripts/unlock_login.py list|unlock --user <usuário>|--ip <IP>|--all --yes`. Não há migração. Bans do fail2ban continuam sendo removidos com `fail2ban-client set synapse-security unbanip <IP>`.
 

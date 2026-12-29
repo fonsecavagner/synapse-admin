@@ -98,3 +98,69 @@ def test_choice_answer_is_returned_and_question_visible(tmp_path):
     assert "[2] iptables" in text
     assert "escolhido: [2] iptables" in text
     assert "RES=2" in text
+
+
+def _fn(name: str) -> str:
+    src = _src()
+    start = src.index(f"{name}() {{")
+    end = src.index("\n}\n", start) + 3
+    return src[start:end]
+
+
+def test_logs_step_runs_before_fail2ban():
+    src = _src()
+    assert src.index("install_logs\n") < src.index("install_fail2ban ||")
+    assert "ensure_jail_logs\n" in src
+    jail_fn = _fn("ensure_jail_logs")
+    assert 'logpath' in jail_fn and "[[ -e \"$f\" ]] || : > \"$f\"" in jail_fn
+
+
+def test_letsencrypt_prep_and_port80():
+    src = _src()
+    assert "prepare_letsencrypt() {" in src
+    assert "Preparar o Let's Encrypt agora?" in src
+    assert '[[ "$NGINX_CERT_KIND" == "letsencrypt" ]] && PORTS=(80 "${PORTS[@]}")' in src
+    ipt = _fn("apply_iptables")
+    assert "--dport 80" in ipt  # 80 de qualquer origem antes do DROP
+    ufw = _fn("apply_ufw")
+    assert '[[ "$p" == 80 ]] && continue' in ufw
+
+
+def test_nginx_failure_restores_direct_binds():
+    src = _src()
+    assert "SYNAPSE_STREAMLIT_BIND=0.0.0.0#" in src  # .env volta ao modo direto
+
+
+def test_systemd_units_installed_with_project_paths(tmp_path):
+    import shutil
+    import subprocess
+
+    proj = tmp_path / "proj"
+    (proj / "scripts").mkdir(parents=True)
+    (proj / "systemd").mkdir()
+    for unit in ("synapse-admin.service", "synapse-backup-worker.service"):
+        shutil.copy(ROOT / "systemd" / unit, proj / "systemd" / unit)
+    unit_dir = tmp_path / "units"
+    unit_dir.mkdir()
+    harness = tmp_path / "u.sh"
+    harness.write_text(
+        "set -euo pipefail\n"
+        f"DRY_RUN=0; LOG_FILE={tmp_path}/log.txt; BACKUP_DIR={tmp_path}/bk\n"
+        f"PROJECT_DIR={proj}; UNIT_DIR={unit_dir}; SERVICE_OWNER=svc; SERVICE_GROUP=svcgrp\n"
+        'say(){ printf "%s\\n" "$*"; }; ok(){ printf "%s\\n" "$*"; }; warn(){ printf "AVISO %s\\n" "$*"; }\n'
+        'backup_path(){ :; }\n'
+        + _fn("install_systemd_units")
+        + "\ninstall_systemd_units\n",
+        encoding="utf-8",
+    )
+    out = subprocess.run(["bash", str(harness)], capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr
+    admin = (unit_dir / "synapse-admin.service").read_text()
+    worker = (unit_dir / "synapse-backup-worker.service").read_text()
+    assert "User=svc" in admin and "Group=svcgrp" in admin
+    assert f"WorkingDirectory={proj}" in admin and f"ExecStart={proj}/run_https.sh" in admin
+    assert f"{proj}/.venv/bin/python {proj}/backup_worker.py" in worker
+    assert "/opt/Synapse" not in admin + worker
+    # segunda execução: mantém a existente sem sobrescrever
+    out = subprocess.run(["bash", str(harness)], capture_output=True, text=True)
+    assert out.returncode == 0 and "já instalada" in out.stdout

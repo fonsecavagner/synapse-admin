@@ -201,9 +201,8 @@ sudo bash scripts/install_protection.sh             # modo interativo
 **Como responder aos menus:** digite apenas o número da opção (ex.: `2`) e Enter; Enter sem número usa o padrão mostrado entre colchetes. O menu imprime a pergunta, as opções e o que foi escolhido (`-> escolhido: ...`), e repete a pergunta se a resposta não for um número válido. Em perguntas de sim/não, `[S/n]` tem padrão sim e `[s/N]` padrão não. Todas as respostas ficam registradas no log (`/root/synapse-protection-<data>.log`).
 
 O administrador escolhe:
-0. (Automático) Os logs do Synapse ficam em `/var/log/synapse-admin` (ou no caminho de `SYNAPSE_LOG_DIR`), com o dono do serviço; a rotação semanal vai para `/etc/logrotate.d/synapse-admin` e o `logpath` das jails recebe esse mesmo `security.log`.
 1. O modo de acesso: direto (portas 8501, 8766 e 8767, como hoje) ou atrás do nginx na porta 443 (recomendado).
-2. No modo proxy: o certificado HTTPS, próprio (`TLS_CERT_PATH`/`TLS_KEY_PATH`, padrão `tls/server.crt`) ou **Let's Encrypt** (informa o domínio e usa `/etc/letsencrypt/live/<domínio>/`; se o certificado não existir, o instalador mostra o comando `certbot certonly --webroot -w /var/www/html -d <domínio>` e para). O template já responde ao desafio ACME na porta 80, e um gancho de renovação (`/etc/letsencrypt/renewal-hooks/deploy/synapse-nginx-reload.sh`) recarrega o nginx.
+2. No modo proxy: o certificado HTTPS, próprio (`TLS_CERT_PATH`/`TLS_KEY_PATH`, padrão `tls/server.crt`) ou **Let's Encrypt**. No Let's Encrypt, ele pergunta o domínio, o e-mail de avisos e **"Preparar o Let's Encrypt agora?"** (padrão sim): instala nginx e certbot se faltarem, sobe o nginx só com HTTP na porta 80 (`/etc/nginx/conf.d/00-synapse-acme.conf`), libera a 80 para qualquer origem (é o desafio ACME) e emite o certificado com `certbot certonly --webroot -w /var/www/html -d <domínio>`; o arquivo temporário é removido e o certificado fica em `/etc/letsencrypt/live/<domínio>/`. Se a emissão falhar (DNS não aponta para o servidor ou a 80 não chega), o instalador explica e para. O domínio precisa apontar para este servidor antes. Um gancho de renovação (`/etc/letsencrypt/renewal-hooks/deploy/synapse-nginx-reload.sh`) recarrega o nginx, e a porta 80 continua liberada para todos só por causa da renovação.
 3. No modo proxy: se os agentes usam a mesma 443 (`location /api/agent/` → `127.0.0.1:8766`, padrão sim). Aí a porta 8766 sai do firewall, o `.env` recebe `SYNAPSE_AGENT_API_BIND=127.0.0.1` e `SYNAPSE_AGENT_TRUSTED_PROXIES=127.0.0.1` (o IP real do agente vem do `X-Forwarded-For`, só do próprio nginx); senão, o bloco é removido do nginx e a 8766 continua liberada para a rede confiável. Também preenche `PUBLIC_APP_URL`, `SESSION_COOKIE_GATEWAY_ALLOWED_ORIGIN` e `SESSION_COOKIE_GATEWAY_URL` com `https://<hostname>` quando estiverem vazias.
 4. O firewall: **ufw** ou **iptables**. Não há opção de nftables. Com ufw, o fail2ban passa a banir pelo próprio ufw (`banaction = ufw`).
 5. A rede confiável (CIDR) que pode acessar o SSH e as portas do Synapse. Ela também entra em `ignoreip` do fail2ban, então nunca é banida.
@@ -213,9 +212,14 @@ O administrador escolhe:
 9. Se carrega o AppArmor em modo complain.
 10. Se reinicia o serviço no final.
 
-O instalador faz backup de tudo em `/root/synapse-protection-backup-<data>/` e grava o log em `/root/synapse-protection-<data>.log`. Também atualiza o `.env` (`SYNAPSE_STREAMLIT_BIND` e `SESSION_COOKIE_GATEWAY_BIND`), cria `/var/log/synapse-admin`, copia para lá os logs antigos de `<pasta do projeto>/logs` e instala `/etc/logrotate.d/synapse-admin`.
+O instalador faz backup de tudo em `/root/synapse-protection-backup-<data>/` e grava o log em `/root/synapse-protection-<data>.log`. Na ordem em que aplica:
 
-Na opção iptables, ele usa uma chain própria, `SYNAPSE_PROTECT`, sem alterar as regras existentes. As regras cujo módulo de kernel não existe são ignoradas com aviso. No modo proxy, se `nginx -t` falhar, a configuração anterior é restaurada e o modo direto continua funcionando.
+1. **`.env`:** `SYNAPSE_STREAMLIT_BIND` e `SESSION_COOKIE_GATEWAY_BIND` (e, no proxy, a API do agente e as origens públicas).
+2. **Logs:** cria `/var/log/synapse-admin` com o dono do serviço, copia os logs antigos de `<pasta do projeto>/logs` e instala `/etc/logrotate.d/synapse-admin`. Vem antes do fail2ban justamente para que os arquivos existam.
+3. **Serviço systemd:** cria `/etc/systemd/system/synapse-admin.service` e `synapse-backup-worker.service` a partir de `systemd/` do pacote, com `User`/`Group` do dono do `.env` e caminhos da pasta do projeto (não depende de `/opt/Synapse`), torna `run_https.sh` executável, faz `daemon-reload` e habilita no boot. Se a unidade já existir e diferir do pacote, ela é mantida (cópia no backup) para não sobrescrever personalização.
+4. **nginx** (modo proxy), 5. **firewall**, 6. **fail2ban** (cria antes todos os `logpath` das jails que ainda não existem; sem eles o fail2ban com backend polling recusa iniciar; depois confere se subiu), 7. **sysctl**, 8. **endurecimento systemd** (drop-ins, só para unidades instaladas), 9. **AppArmor** e, por fim, **reinicia** (ou inicia, se estava parado) o `synapse-admin.service`.
+
+Na opção iptables, ele usa uma chain própria, `SYNAPSE_PROTECT`, sem alterar as regras existentes. As regras cujo módulo de kernel não existe são ignoradas com aviso. No modo proxy, se `nginx -t` falhar (ou a emissão do Let's Encrypt não der certo), a configuração anterior é restaurada, o `.env` volta para os binds `0.0.0.0` e o modo direto continua funcionando.
 
 **Atenção ao SSH e aos agentes remotos:** no modo direto, as portas 22, 8501, 8766 e 8767 ficam liberadas somente para o `LAN_CIDR` (o instalador avisa isso ao pedir a rede). Se o administrador acessa o servidor por um IP fora dessa rede, ou se há agentes de clientes fora dela, informe um CIDR que os inclua ou use o modo proxy (agentes na 443). Nesse caso, Ctrl+C antes de "Aplicar agora?" não altera nada.
 
@@ -267,6 +271,8 @@ Cada item aparece como OK, AVISO ou CRÍTICO.
 - [ ] `sudo ufw status verbose` (ou `sudo iptables -L SYNAPSE_PROTECT -n -v`) mostra apenas as portas escolhidas.
 - [ ] Com iptables: `systemctl is-enabled synapse-firewall` mostra `enabled` e `systemctl is-active synapse-firewall` mostra `active` (depois de um reboot, as regras continuam carregadas).
 - [ ] `systemctl show synapse-admin -p NoNewPrivileges -p ProtectSystem` mostra `yes` e `strict`.
+- [ ] `systemctl is-enabled synapse-admin` mostra `enabled` e `systemctl is-active synapse-admin fail2ban` mostra `active` para os dois.
+- [ ] Let's Encrypt: `sudo certbot certificates` mostra o domínio e `systemctl list-timers | grep certbot` mostra a renovação agendada.
 - [ ] `journalctl -u synapse-admin -n 50` não mostra erros após o reinício.
 - [ ] `sudo ls -l /var/log/synapse-admin` mostra `security.log` e `agent_api.log` com dono `synapse` e modo 0600, e o diretório 0750.
 - [ ] `sudo grep '^logpath' /etc/fail2ban/jail.d/synapse.local` mostra `/var/log/synapse-admin/security.log` nas duas jails do Synapse.

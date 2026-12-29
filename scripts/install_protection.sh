@@ -17,6 +17,7 @@ PROJECT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 DEPLOY="${PROJECT_DIR}/deploy"
 STAMP="$(date +%Y%m%d-%H%M%S)"
 BACKUP_DIR="/root/synapse-protection-backup-${STAMP}"
+UNIT_DIR="${SYNAPSE_UNIT_DIR:-/etc/systemd/system}"   # SYNAPSE_UNIT_DIR só para testes
 LOG_FILE="/root/synapse-protection-${STAMP}.log"
 DRY_RUN=0
 ASSUME_YES=0
@@ -31,6 +32,8 @@ APPLY_APPARMOR="no"
 RESTART_SERVICE=""
 NGINX_CERT_KIND=""   # "own" (TLS_CERT_PATH/tls/server.crt) ou "letsencrypt"
 LE_DOMAIN=""
+LE_EMAIL=""
+LE_SETUP="nao"
 SERVER_NAME=""
 AGENT_VIA_PROXY="nao"  # agentes usam /api/agent/ na 443 em vez da porta 8766
 AGENT_PROXY_ACTIVE="nao"
@@ -177,6 +180,8 @@ if [[ "$MODE" == "proxy" ]]; then
   if [[ "$NGINX_CERT_KIND" == "letsencrypt" ]]; then
     LE_DOMAIN="$(ask_text "Domínio público do certificado Let's Encrypt (ex.: monitor.suaempresa.com)" \
       "$(public_host_from_env)")"
+    LE_EMAIL="$(ask_text "E-mail para avisos do Let's Encrypt (expiração do certificado)" "$(env_value COMPANY_EMAIL)")"
+    LE_SETUP="$(ask_yes_no "Preparar o Let's Encrypt agora? (nginx na porta 80 + certbot emite o certificado)" "sim")"
   fi
   AGENT_VIA_PROXY="$(ask_yes_no "Agentes pela mesma porta 443 do nginx (fecha a 8766 para fora)?" "sim")"
 fi
@@ -203,6 +208,8 @@ if [[ "$MODE" == "proxy" ]]; then
   else
     PORTS=(22 443 8766); AGENT_BIND="0.0.0.0"
   fi
+  # Porta 80 (HTTP) só para o desafio/renovação do Let's Encrypt.
+  [[ "$NGINX_CERT_KIND" == "letsencrypt" ]] && PORTS=(80 "${PORTS[@]}")
 else
   PORTS=(22 8501 8766 8767); STREAMLIT_BIND="0.0.0.0"; GATEWAY_BIND="0.0.0.0"
 fi
@@ -217,7 +224,7 @@ say "${c_bold}Resumo:${c_reset}"
 say "  Modo de acesso ........ ${MODE}"
 if [[ "$MODE" == "proxy" ]]; then
   if [[ "$NGINX_CERT_KIND" == "letsencrypt" ]]; then
-    say "  Certificado HTTPS ..... Let's Encrypt (${LE_DOMAIN})"
+    say "  Certificado HTTPS ..... Let's Encrypt (${LE_DOMAIN}), preparar agora: ${LE_SETUP}"
   else
     say "  Certificado HTTPS ..... próprio (tls/server.crt ou TLS_CERT_PATH)"
   fi
@@ -226,6 +233,7 @@ fi
 say "  Firewall .............. ${FIREWALL}"
 say "  Rede confiável ........ ${LAN_CIDR}"
 say "  Portas liberadas ...... ${PORTS[*]} (TCP, somente da rede confiável)"
+say "  Serviço systemd ....... unidade em /etc/systemd/system (criada se faltar)"
 say "  fail2ban .............. ${INSTALL_FAIL2BAN}"
 say "  sysctl ................ ${APPLY_SYSCTL}"
 say "  systemd ............... ${APPLY_SYSTEMD}"
@@ -281,10 +289,140 @@ apply_env() {
     say "   [dry-run] ajustaria SYNAPSE_STREAMLIT_BIND=${STREAMLIT_BIND}, SESSION_COOKIE_GATEWAY_BIND=${GATEWAY_BIND}"
   fi
 }
-info "[1/8] Variáveis do serviço (.env)"
+info "[1/9] Variáveis do serviço (.env)"
 apply_env
 
-# ---------------------------------------------------------------- 2. nginx
+# ---------------------------------------------------------------- 2. logs
+info "[2/9] Logs do Synapse (${LOG_DIR})"
+install_logs() {
+  if [[ $DRY_RUN -eq 0 ]]; then
+    mkdir -p "${LOG_DIR}"
+    touch "${LOG_DIR}/security.log" "${LOG_DIR}/agent_api.log"
+    chown -R "$SERVICE_OWNER":"$SERVICE_GROUP" "${LOG_DIR}"
+    chmod 750 "${LOG_DIR}"; chmod 600 "${LOG_DIR}/security.log" "${LOG_DIR}/agent_api.log"
+    # Logs de versões anteriores (<projeto>/logs e agent_api.log ao lado do .env).
+    local old new
+    for pair in "${PROJECT_DIR}/logs/security.log:${LOG_DIR}/security.log" \
+                "${PROJECT_DIR}/agent_api.log:${LOG_DIR}/agent_api.log" \
+                "${PROJECT_DIR}/session_cookie_gateway.log:${LOG_DIR}/session_cookie_gateway.log" \
+                "${PROJECT_DIR}/session_control.log:${LOG_DIR}/session_control.log"; do
+      old="${pair%%:*}"; new="${pair##*:}"
+      [[ -f "$old" && ! -s "$new" ]] && cp -a "$old" "$new" && chown "$SERVICE_OWNER":"$SERVICE_GROUP" "$new" && \
+        say "   migrado: ${old} -> ${new}"
+    done
+    backup_path /etc/logrotate.d/synapse-admin
+    sed -e "s#@LOG_DIR@#${LOG_DIR}#g" -e "s#@OWNER@#${SERVICE_OWNER}#g" -e "s#@GROUP@#${SERVICE_GROUP}#g" \
+      "${DEPLOY}/logrotate/synapse-admin" > /etc/logrotate.d/synapse-admin
+    chmod 0644 /etc/logrotate.d/synapse-admin
+    logrotate -d /etc/logrotate.d/synapse-admin >>"$LOG_FILE" 2>&1 && ok "  diretório e logrotate prontos" || warn "  logrotate -d falhou; veja ${LOG_FILE}"
+  else
+    say "   [dry-run] criaria ${LOG_DIR} (dono ${SERVICE_OWNER}) e /etc/logrotate.d/synapse-admin"
+  fi
+}
+install_logs
+
+# ---------------------------------------------------------------- 3. serviço
+install_systemd_units() {
+  # Unidades principais (systemd/synapse-*.service): o pacote também tem os
+  # drop-ins de endurecimento, que só valem se a unidade existir.
+  local unit src dest rendered
+  for unit in synapse-admin.service synapse-backup-worker.service; do
+    src="${PROJECT_DIR}/systemd/${unit}"; dest="${UNIT_DIR}/${unit}"
+    if [[ ! -f "$src" ]]; then warn "  ${src} não encontrado; ${unit} não instalada."; continue; fi
+    rendered="$(sed -e "s#^User=.*#User=${SERVICE_OWNER}#" -e "s#^Group=.*#Group=${SERVICE_GROUP}#" \
+      -e "s#/opt/Synapse#${PROJECT_DIR}#g" "$src")"
+    if [[ -f "$dest" ]]; then
+      if [[ "$rendered" == "$(cat "$dest")" ]]; then
+        say "  ${unit}: já instalada em ${dest}"
+      else
+        backup_path "$dest"
+        warn "  ${unit}: já existe em ${dest} e difere do pacote; mantida (cópia em ${BACKUP_DIR})"
+      fi
+      continue
+    fi
+    if [[ $DRY_RUN -eq 0 ]]; then
+      printf '%s\n' "$rendered" > "$dest"
+      chown root:root "$dest" 2>/dev/null || true; chmod 0644 "$dest"
+      ok "  ${unit} criada em ${dest} (User=${SERVICE_OWNER}, ${PROJECT_DIR})"
+    else
+      say "   [dry-run] criaria ${dest} (User=${SERVICE_OWNER}, WorkingDirectory=${PROJECT_DIR})"
+    fi
+  done
+  if [[ "$UNIT_DIR" != "/etc/systemd/system" ]]; then
+    return 0   # teste: só gera os arquivos, sem systemctl
+  fi
+  if [[ $DRY_RUN -eq 0 ]]; then
+    # systemd exige ExecStart executável.
+    [[ -f "${PROJECT_DIR}/run_https.sh" ]] && chmod 0750 "${PROJECT_DIR}/run_https.sh"
+    systemctl daemon-reload >>"$LOG_FILE" 2>&1 || true
+    systemctl enable synapse-admin.service >>"$LOG_FILE" 2>&1 || warn "  não foi possível habilitar synapse-admin.service"
+    [[ -f ${UNIT_DIR}/synapse-backup-worker.service ]] && systemctl enable synapse-backup-worker.service >>"$LOG_FILE" 2>&1 || true
+  fi
+}
+info "[3/9] Serviço systemd"
+install_systemd_units
+
+# ---------------------------------------------------------------- Let's Encrypt
+open_port_now() {
+  # Abre uma porta para qualquer origem (ACME do Let's Encrypt). A etapa do
+  # firewall mantém a 80 liberada para todos e fecha o resto para LAN_CIDR.
+  local port="$1"
+  if [[ "$FIREWALL" == "ufw" ]]; then
+    command -v ufw >/dev/null 2>&1 || run apt-get install -y ufw
+    run ufw allow proto tcp from any to any port "$port" comment synapse-acme
+  elif ! iptables -w -C INPUT -p tcp --dport "$port" -j ACCEPT 2>/dev/null; then
+    run iptables -w -I INPUT 1 -p tcp --dport "$port" -j ACCEPT
+  fi
+}
+
+prepare_letsencrypt() {
+  # Emite o certificado antes da configuração final: nginx só com HTTP na 80,
+  # porta 80 aberta para o desafio, certbot webroot.
+  local acme_conf=/etc/nginx/conf.d/00-synapse-acme.conf certbot_args
+  command -v nginx >/dev/null 2>&1 || run apt-get install -y nginx
+  command -v certbot >/dev/null 2>&1 || run apt-get install -y certbot
+  backup_path "$acme_conf"
+  if [[ $DRY_RUN -eq 0 ]]; then
+    install -d -m 0755 /var/www/html
+    cat > "$acme_conf" <<EOF
+# Synapse Admin - temporário, só para o desafio ACME do certbot (webroot)
+server {
+    listen 80;
+    listen [::]:80;
+    server_name ${LE_DOMAIN};
+    root /var/www/html;
+    location ^~ /.well-known/acme-challenge/ { root /var/www/html; }
+    location / { return 404; }
+}
+EOF
+    if ! nginx -t >>"$LOG_FILE" 2>&1; then
+      warn "  nginx -t falhou ao preparar o HTTP da 80; veja ${LOG_FILE}"
+      nginx -t 2>&1 | tail -5 | tee -a "$LOG_FILE"
+      rm -f "$acme_conf"
+      return 1
+    fi
+    systemctl enable --now nginx >>"$LOG_FILE" 2>&1 || true
+    systemctl reload nginx >>"$LOG_FILE" 2>&1 || systemctl restart nginx >>"$LOG_FILE" 2>&1 || true
+  else
+    say "   [dry-run] escreveria ${acme_conf} (HTTP 80 só para ACME)"
+  fi
+  open_port_now 80
+  certbot_args=(certonly --webroot -w /var/www/html -d "$LE_DOMAIN" --non-interactive --agree-tos --keep-until-expiring)
+  if [[ -n "$LE_EMAIL" ]]; then certbot_args+=(-m "$LE_EMAIL"); else certbot_args+=(--register-unsafely-without-email); fi
+  if run certbot "${certbot_args[@]}"; then
+    [[ $DRY_RUN -eq 0 ]] && rm -f "$acme_conf"
+    if [[ $DRY_RUN -eq 1 ]]; then say "   [dry-run] certificado emitido para ${LE_DOMAIN}"; else
+      ok "  certificado Let's Encrypt emitido para ${LE_DOMAIN} (renovação automática do certbot)"
+    fi
+    return 0
+  fi
+  warn "  certbot não conseguiu emitir o certificado."
+  warn "  Confira: DNS de ${LE_DOMAIN} aponta para este servidor e a porta 80 chega até o nginx."
+  warn "  Arquivo temporário mantido em ${acme_conf}; depois de resolver, rode o instalador de novo."
+  return 1
+}
+
+# ---------------------------------------------------------------- 4. nginx
 install_nginx() {
   command -v nginx >/dev/null 2>&1 || run apt-get install -y nginx
   backup_path /etc/nginx/sites-enabled/default
@@ -296,10 +434,22 @@ install_nginx() {
     cert="/etc/letsencrypt/live/${LE_DOMAIN}/fullchain.pem"
     key="/etc/letsencrypt/live/${LE_DOMAIN}/privkey.pem"
     if [[ ! -f "$cert" || ! -f "$key" ]]; then
-      die "certificado Let's Encrypt não encontrado ($cert). Emita antes com:
-  sudo apt-get install -y certbot
+      if [[ "$LE_SETUP" != "sim" ]]; then
+        die "certificado Let's Encrypt não encontrado ($cert) e a preparação automática foi recusada.
+  Emita antes com:
+  sudo apt-get install -y certbot nginx
   sudo certbot certonly --webroot -w /var/www/html -d ${LE_DOMAIN}
 e rode o instalador de novo."
+      fi
+      info "  Let's Encrypt: preparando nginx HTTP (80) e emitindo o certificado"
+      if ! prepare_letsencrypt; then
+        if [[ $DRY_RUN -eq 1 ]]; then
+          say "   [dry-run] seguiria com ${cert}"
+        else
+          return 1
+        fi
+      fi
+      [[ -f "$cert" && -f "$key" ]] || [[ $DRY_RUN -eq 1 ]] || die "certificado não ficou disponível em $cert"
     fi
     server_name="$(ask_text "Nome usado no navegador (Hostname)" "$LE_DOMAIN")"
   else
@@ -347,24 +497,38 @@ e rode o instalador de novo."
   fi
 }
 if [[ "$MODE" == "proxy" ]]; then
-  info "[2/8] Proxy reverso nginx"
+  info "[4/9] Proxy reverso nginx"
   if ! install_nginx; then
     warn "  Continuando sem nginx; modo direto permanece válido."
     MODE="direct"; PORTS=(22 8501 8766 8767); AGENT_PROXY_ACTIVE="nao"
+    # O .env já foi ajustado para 127.0.0.1: volta ao acesso direto.
+    if [[ $DRY_RUN -eq 0 ]]; then
+      env_file="${PROJECT_DIR}/.env"
+      sed -i -E "s#^[[:space:]]*SYNAPSE_STREAMLIT_BIND=.*#SYNAPSE_STREAMLIT_BIND=0.0.0.0#; s#^[[:space:]]*SESSION_COOKIE_GATEWAY_BIND=.*#SESSION_COOKIE_GATEWAY_BIND=0.0.0.0#; s#^[[:space:]]*SYNAPSE_BEHIND_TRUSTED_PROXY=.*#SYNAPSE_BEHIND_TRUSTED_PROXY=0#" "$env_file"
+      grep -qE "^[[:space:]]*SYNAPSE_STREAMLIT_BIND=" "$env_file" || printf 'SYNAPSE_STREAMLIT_BIND=0.0.0.0\n' >>"$env_file"
+      grep -qE "^[[:space:]]*SESSION_COOKIE_GATEWAY_BIND=" "$env_file" || printf 'SESSION_COOKIE_GATEWAY_BIND=0.0.0.0\n' >>"$env_file"
+      warn "  .env voltou ao acesso direto (binds 0.0.0.0)."
+    fi
   fi
 else
-  info "[2/8] Proxy reverso nginx: ignorado (modo direto)"
+  info "[4/9] Proxy reverso nginx: ignorado (modo direto)"
 fi
 
-# ---------------------------------------------------------------- 3. firewall
+# ---------------------------------------------------------------- 5. firewall
 apply_ufw() {
   command -v ufw >/dev/null 2>&1 || run apt-get install -y ufw
   run ufw default deny incoming
   run ufw default allow outgoing
   local p
-  for p in "${PORTS[@]}"; do run ufw allow proto tcp from "$LAN_CIDR" to any port "$p" comment synapse; done
+  for p in "${PORTS[@]}"; do
+    # 80 (Let's Encrypt) já foi liberada para qualquer origem no desafio ACME.
+    [[ "$p" == 80 ]] && continue
+    run ufw allow proto tcp from "$LAN_CIDR" to any port "$p" comment synapse
+  done
   run ufw --force enable
-  ok "  ufw ativo: ${PORTS[*]} liberadas somente para ${LAN_CIDR}"
+  local extra=""
+  [[ " ${PORTS[*]} " == *" 80 "* ]] && extra="; 80 aberta para o desafio/renovação do Let's Encrypt"
+  ok "  ufw ativo: ${PORTS[*]} (${LAN_CIDR}${extra})"
 }
 
 IPT_CHAIN="SYNAPSE_PROTECT"
@@ -397,8 +561,17 @@ apply_iptables() {
   ipt_optional -p icmp --icmp-type echo-request -m limit --limit 10/s --limit-burst 20 -j ACCEPT
   ipt_optional -p tcp --syn -m hashlimit --hashlimit-name synapse_syn --hashlimit-above 60/s --hashlimit-burst 120 -j DROP
   ipt_optional -p tcp --syn -m connlimit --connlimit-above 80 --connlimit-mask 32 -j REJECT --reject-with tcp-reset
-  ipt_optional -p tcp -s "$LAN_CIDR" -m multiport --dports "$(IFS=,; echo "${PORTS[*]}")" -j ACCEPT
-  ipt_optional -p tcp -m multiport --dports "$(IFS=,; echo "${PORTS[*]}")" -j DROP
+  local lan_ports=("${PORTS[@]}") drop_ports=("${PORTS[@]}")
+  if [[ " ${PORTS[*]} " == *" 80 "* ]]; then
+    # Let's Encrypt: 80 de qualquer origem (desafio e renovação).
+    ipt_optional -p tcp --dport 80 -m conntrack --ctstate NEW -j ACCEPT
+    drop_ports=()
+    for p in "${PORTS[@]}"; do [[ "$p" != 80 ]] && drop_ports+=("$p"); done
+  fi
+  ipt_optional -p tcp -s "$LAN_CIDR" -m multiport --dports "$(IFS=,; echo "${lan_ports[*]}")" -j ACCEPT
+  if (( ${#drop_ports[@]} )); then
+    ipt_optional -p tcp -m multiport --dports "$(IFS=,; echo "${drop_ports[*]}")" -j DROP
+  fi
   run iptables -w -A "$IPT_CHAIN" -j RETURN
   run iptables -w -C INPUT -j "$IPT_CHAIN" 2>/dev/null || run iptables -w -I INPUT 1 -j "$IPT_CHAIN"
   backup_path /etc/iptables/rules.v4
@@ -440,10 +613,29 @@ apply_iptables() {
   ok "  iptables: chain ${IPT_CHAIN} aplicada (${PORTS[*]} para ${LAN_CIDR}); recarregada no boot por synapse-firewall.service"
 }
 
-info "[3/8] Firewall"
+info "[5/9] Firewall"
 if [[ "$FIREWALL" == "ufw" ]]; then apply_ufw; else apply_iptables; fi
 
 # ---------------------------------------------------------------- 4. fail2ban
+ensure_jail_logs() {
+  # Cria (sem truncar) todos os logpath das jails. O fail2ban com backend
+  # polling recusa iniciar se algum arquivo ainda não existe.
+  local jail=/etc/fail2ban/jail.d/synapse.local f
+  while IFS='=' read -r _ lp; do
+    lp="${lp%%#*}"
+    for f in $lp; do
+      [[ "$f" == /* ]] || continue
+      if [[ $DRY_RUN -eq 1 ]]; then say "   [dry-run] garantiria o log $f"; continue; fi
+      mkdir -p "$(dirname "$f")"
+      [[ -e "$f" ]] || : > "$f"
+      if [[ "$(dirname "$f")" == "${LOG_DIR}" ]]; then
+        chown "$SERVICE_OWNER":"$SERVICE_GROUP" "$f"; chmod 0600 "$f"
+      fi
+      say "  log da jail garantido: $f"
+    done
+  done < <(grep -E '^[[:space:]]*logpath[[:space:]]*=' "$jail" 2>/dev/null || true)
+}
+
 install_fail2ban() {
   command -v fail2ban-client >/dev/null 2>&1 || run apt-get install -y fail2ban
   for f in filter.d/synapse-security.conf filter.d/synapse-agent.conf filter.d/synapse-nginx.conf jail.d/synapse.local; do
@@ -467,54 +659,31 @@ install_fail2ban() {
       sed -i -E "s#^banaction = iptables-multiport#banaction = ufw#; s#^banaction_allports = iptables-allports#banaction_allports = ufw#" \
         /etc/fail2ban/jail.d/synapse.local
     fi
-    # O fail2ban precisa ler logs 0600 do serviço: executa como root.
-    mkdir -p "${PROJECT_DIR}/logs"; touch "${PROJECT_DIR}/logs/security.log"
-    chown -R "$SERVICE_OWNER":"$SERVICE_GROUP" "${PROJECT_DIR}/logs"
+    # fail2ban (backend polling) não inicia se algum logpath não existir:
+    # cria todos os arquivos das jails antes de subir o serviço.
+    ensure_jail_logs
     if ! fail2ban-client -t >>"$LOG_FILE" 2>&1; then
       warn "  fail2ban-client -t falhou; veja ${LOG_FILE}"
+      fail2ban-client -t 2>&1 | tail -5 | tee -a "$LOG_FILE"
       return 1
     fi
     systemctl enable fail2ban >>"$LOG_FILE" 2>&1 || true
     systemctl restart fail2ban
     sleep 2
     fail2ban-client status >>"$LOG_FILE" 2>&1 || true
-    ok "  fail2ban ativo: $(fail2ban-client status 2>/dev/null | grep 'Jail list' | sed 's/.*://')"
+    if systemctl is-active --quiet fail2ban; then
+      ok "  fail2ban ativo: $(fail2ban-client status 2>/dev/null | grep 'Jail list' | sed 's/.*://')"
+    else
+      warn "  fail2ban NÃO subiu; veja journalctl -u fail2ban -n 20 e ${LOG_FILE}"
+      journalctl -u fail2ban -n 8 --no-pager 2>/dev/null | tee -a "$LOG_FILE" || true
+    fi
   fi
 }
-info "[4/8] fail2ban"
+info "[6/9] fail2ban"
 [[ "$INSTALL_FAIL2BAN" == "sim" ]] && install_fail2ban || say "  pulado."
 
-# ---------------------------------------------------------------- 5. logs
-info "[5/8] Logs do Synapse (${LOG_DIR})"
-install_logs() {
-  if [[ $DRY_RUN -eq 0 ]]; then
-    mkdir -p "${LOG_DIR}"
-    touch "${LOG_DIR}/security.log" "${LOG_DIR}/agent_api.log"
-    chown -R "$SERVICE_OWNER":"$SERVICE_GROUP" "${LOG_DIR}"
-    chmod 750 "${LOG_DIR}"; chmod 600 "${LOG_DIR}/security.log" "${LOG_DIR}/agent_api.log"
-    # Logs de versões anteriores (<projeto>/logs e agent_api.log ao lado do .env).
-    local old new
-    for pair in "${PROJECT_DIR}/logs/security.log:${LOG_DIR}/security.log" \
-                "${PROJECT_DIR}/agent_api.log:${LOG_DIR}/agent_api.log" \
-                "${PROJECT_DIR}/session_cookie_gateway.log:${LOG_DIR}/session_cookie_gateway.log" \
-                "${PROJECT_DIR}/session_control.log:${LOG_DIR}/session_control.log"; do
-      old="${pair%%:*}"; new="${pair##*:}"
-      [[ -f "$old" && ! -s "$new" ]] && cp -a "$old" "$new" && chown "$SERVICE_OWNER":"$SERVICE_GROUP" "$new" && \
-        say "   migrado: ${old} -> ${new}"
-    done
-    backup_path /etc/logrotate.d/synapse-admin
-    sed -e "s#@LOG_DIR@#${LOG_DIR}#g" -e "s#@OWNER@#${SERVICE_OWNER}#g" -e "s#@GROUP@#${SERVICE_GROUP}#g" \
-      "${DEPLOY}/logrotate/synapse-admin" > /etc/logrotate.d/synapse-admin
-    chmod 0644 /etc/logrotate.d/synapse-admin
-    logrotate -d /etc/logrotate.d/synapse-admin >>"$LOG_FILE" 2>&1 && ok "  diretório e logrotate prontos" || warn "  logrotate -d falhou; veja ${LOG_FILE}"
-  else
-    say "   [dry-run] criaria ${LOG_DIR} (dono ${SERVICE_OWNER}) e /etc/logrotate.d/synapse-admin"
-  fi
-}
-install_logs
-
-# ---------------------------------------------------------------- 6. sysctl
-info "[6/8] Kernel (sysctl)"
+# ---------------------------------------------------------------- 7. sysctl
+info "[7/9] Kernel (sysctl)"
 if [[ "$APPLY_SYSCTL" == "sim" ]]; then
   backup_path /etc/sysctl.d/90-synapse-hardening.conf
   if [[ $DRY_RUN -eq 0 ]]; then
@@ -526,10 +695,14 @@ else
   say "  pulado."
 fi
 
-# ---------------------------------------------------------------- 6. systemd
-info "[7/8] Endurecimento do serviço (systemd)"
+# ---------------------------------------------------------------- 8. systemd
+info "[8/9] Endurecimento do serviço (systemd)"
 if [[ "$APPLY_SYSTEMD" == "sim" ]]; then
   for unit in synapse-admin.service synapse-backup-worker.service; do
+    if [[ ! -f "${UNIT_DIR}/${unit}" ]]; then
+      say "  ${unit} não instalada (passo 3); drop-in não aplicado."
+      continue
+    fi
     dir="/etc/systemd/system/${unit}.d"
     backup_path "${dir}/90-hardening.conf"
     if [[ $DRY_RUN -eq 0 ]]; then
@@ -546,8 +719,8 @@ else
   say "  pulado."
 fi
 
-# ---------------------------------------------------------------- 7. apparmor
-info "[8/8] AppArmor (opcional)"
+# ---------------------------------------------------------------- 9. apparmor
+info "[9/9] AppArmor (opcional)"
 if [[ "$APPLY_APPARMOR" == "sim" ]]; then
   if [[ $DRY_RUN -eq 0 ]]; then
     command -v apparmor_parser >/dev/null 2>&1 || apt-get install -y apparmor apparmor-utils >>"$LOG_FILE" 2>&1
@@ -564,8 +737,13 @@ else
 fi
 
 if [[ "$RESTART_SERVICE" == "sim" ]]; then
-  info "Reiniciando synapse-admin.service"
-  run systemctl restart synapse-admin.service
+  if systemctl is-active --quiet synapse-admin.service; then
+    info "Reiniciando synapse-admin.service"
+    run systemctl restart synapse-admin.service
+  else
+    info "Iniciando synapse-admin.service"
+    run systemctl start synapse-admin.service
+  fi
   sleep 5
   if [[ $DRY_RUN -eq 1 ]] || systemctl is-active --quiet synapse-admin.service; then ok "  serviço ativo"; else
     err "  serviço NÃO subiu. Verifique: journalctl -u synapse-admin -n 80"
