@@ -43,3 +43,40 @@ def test_installer_always_creates_internal_cert():
     src = (ROOT / "scripts" / "install_protection.sh").read_text(encoding="utf-8")
     assert 'if [[ "$MODE" == "direct" || "$NGINX_CERT_KIND" == "own" ]]; then' not in src
     assert "ensure_self_signed_cert || true" in src
+
+
+def _preflight_src() -> str:
+    src = (ROOT / "run_https.sh").read_text(encoding="utf-8")
+    body = src.split("<<'PREFLIGHT_PY'\n", 1)[1].split("\nPREFLIGHT_PY", 1)[0]
+    return body
+
+
+def _run_preflight(tmp_path, app, url, public, port=8501) -> str:
+    import subprocess, sys
+    f = tmp_path / "pf.py"
+    f.write_text(_preflight_src())
+    r = subprocess.run([sys.executable, str(f), app, url, public, str(port)], capture_output=True, text=True)
+    return r.stdout.strip()
+
+
+def test_preflight_proxy_ok(tmp_path):
+    assert _run_preflight(tmp_path, "https://painel.ex.com", "https://painel.ex.com", "https://painel.ex.com/") == "ok"
+
+
+def test_preflight_reports_proxy_mismatch(tmp_path):
+    out = _run_preflight(tmp_path, "https://controle.local", "https://controle.local", "https://outro.local")
+    assert out.startswith("proxy_nao_confere") and "controle.local" in out
+
+
+def test_preflight_direct_needs_port(tmp_path):
+    assert _run_preflight(tmp_path, "https://h.local", "https://h.local:8767", "") .startswith("sem_public_app_url")
+    assert _run_preflight(tmp_path, "https://h.local:8501", "https://h.local:8767", "") == "ok"
+
+
+def test_preflight_rejects_http_origin(tmp_path):
+    assert _run_preflight(tmp_path, "http://h.local", "https://h.local", "https://h.local").startswith("app_invalida")
+
+
+def test_installer_fixes_incompatible_origins():
+    src = (ROOT / "scripts" / "install_protection.sh").read_text(encoding="utf-8")
+    assert "origens do .env incompatíveis com o nginx" in src

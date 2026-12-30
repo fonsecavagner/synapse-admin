@@ -189,35 +189,45 @@ if [[ -f "${CERT_PATH}" && -f "${KEY_PATH}" ]]; then
     echo "ERRO: configure SESSION_COOKIE_GATEWAY_ALLOWED_ORIGIN e SESSION_COOKIE_GATEWAY_URL antes de iniciar em HTTPS." >&2
     exit 1
   fi
-  if ! "${PYTHON}" - "${SESSION_COOKIE_GATEWAY_ALLOWED_ORIGIN}" "${SESSION_COOKIE_GATEWAY_URL}" "${PUBLIC_APP_URL:-}" "${PORT}" <<'PREFLIGHT_PY'
-from sys import argv
+  PREFLIGHT_REASON="$( "${PYTHON}" - "${SESSION_COOKIE_GATEWAY_ALLOWED_ORIGIN}" "${SESSION_COOKIE_GATEWAY_URL}" "${PUBLIC_APP_URL:-}" "${PORT}" <<'PREFLIGHT_PY'
+import sys
 from urllib.parse import urlsplit
-app, gateway = map(urlsplit, argv[1:3])
-public = urlsplit(argv[3]) if argv[3] else None
-port = int(argv[4])
+app, gateway = urlsplit(sys.argv[1]), urlsplit(sys.argv[2])
+public = urlsplit(sys.argv[3]) if sys.argv[3] else None
+port = int(sys.argv[4])
 def origin(u):
     default = 443 if u.scheme == "https" else 80
     return f"{u.scheme.lower()}://{u.hostname.lower()}" + (f":{u.port}" if u.port and u.port != default else "")
-if (not app.hostname or not gateway.hostname or app.scheme != "https" or gateway.scheme != "https"
-        or app.hostname.lower() != gateway.hostname.lower() or app.path not in ("", "/")
-        or app.query or app.fragment or app.username or app.password
-        or gateway.path not in ("", "/") or gateway.query or gateway.fragment
-        or gateway.username or gateway.password):
-    raise SystemExit(1)
+def bad(u):
+    return (not u.hostname or u.username or u.password or u.path not in ("", "/")
+            or u.query or u.fragment)
+if bad(app) or app.scheme != "https":
+    print("app_invalida: SESSION_COOKIE_GATEWAY_ALLOWED_ORIGIN deve ser só https://HOST (ou https://HOST:8501 no acesso direto), sem caminho, porta de gateway, usuário ou parâmetros"); sys.exit(1)
+if bad(gateway) or gateway.scheme != "https":
+    print("url_invalida: SESSION_COOKIE_GATEWAY_URL deve ser só https://HOST:PORTA (porta do gateway, sem caminho)"); sys.exit(1)
+if app.hostname.lower() != gateway.hostname.lower():
+    print(f"host_diferente: a origem do cookie ({app.hostname}) e a URL do gateway ({gateway.hostname}) precisam ter o mesmo nome"); sys.exit(1)
 direct = (app.port or 443) == port
 proxy = False
 if public:
-    if (not public.hostname or public.scheme != "https" or public.path not in ("", "/")
-            or public.query or public.fragment or public.username or public.password):
-        raise SystemExit(1)
+    if bad(public) or public.scheme != "https":
+        print("public_url_invalida: PUBLIC_APP_URL deve ser https://HOST, sem barra no fim nem parâmetros"); sys.exit(1)
     proxy = origin(app) == origin(public)
-# PUBLIC_APP_URL may be used for public links while this browser session accesses
-# the direct listener. Direct access still requires the exact app port.
 if not (direct or proxy):
-    raise SystemExit(2)
+    if public:
+        print(f"proxy_nao_confere: PUBLIC_APP_URL ({origin(public)}) difere da origem do cookie ({origin(app)}); com nginx as duas precisam ser idênticas (ex.: https://{app.hostname})")
+    else:
+        print(f"sem_public_app_url: acesso direto exige porta {port} na origem (https://{app.hostname}:{port}); para nginx, defina PUBLIC_APP_URL=https://{app.hostname}")
+    sys.exit(2)
+print("ok")
 PREFLIGHT_PY
-  then
+  )"
+  if [[ "${PREFLIGHT_REASON}" != "ok" ]]; then
     echo "ERRO: origem HTTPS inválida. Acesso direto exige SESSION_COOKIE_GATEWAY_ALLOWED_ORIGIN=https://HOST:${PORT}; para proxy, configure PUBLIC_APP_URL com a origem pública HTTPS exata." >&2
+    echo "  motivo: ${PREFLIGHT_REASON}" >&2
+    echo "  SESSION_COOKIE_GATEWAY_ALLOWED_ORIGIN=${SESSION_COOKIE_GATEWAY_ALLOWED_ORIGIN}" >&2
+    echo "  SESSION_COOKIE_GATEWAY_URL=${SESSION_COOKIE_GATEWAY_URL}" >&2
+    echo "  PUBLIC_APP_URL=${PUBLIC_APP_URL:-<vazio>}" >&2
     exit 1
   fi
 fi

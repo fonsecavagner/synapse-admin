@@ -272,13 +272,20 @@ apply_env() {
       if [[ "$AGENT_PROXY_ACTIVE" == "sim" ]]; then
         set_env SYNAPSE_AGENT_TRUSTED_PROXIES "127.0.0.1"
       fi
-      # Só preenche o que estiver vazio: não sobrescreve configuração do administrador.
+      # Preenche o que estiver vazio e corrige valores incompatíveis com o
+      # nginx (o launcher recusa subir com "origem HTTPS inválida" quando a
+      # origem do cookie difere do PUBLIC_APP_URL ou aponta para a porta 8501).
       local origin="https://${SERVER_NAME}"
-      for key in PUBLIC_APP_URL SESSION_COOKIE_GATEWAY_ALLOWED_ORIGIN SESSION_COOKIE_GATEWAY_URL; do
-        if ! grep -qE "^[[:space:]]*${key}=.+[^[:space:]\"']" "$env_file"; then
-          set_env "$key" "$origin"
-        fi
-      done
+      local cur_app cur_url cur_pub
+      cur_app="$(grep -E "^[[:space:]]*SESSION_COOKIE_GATEWAY_ALLOWED_ORIGIN=" "$env_file" | tail -1 | cut -d= -f2- | tr -d "\"'[:space:]" || true)"
+      cur_url="$(grep -E "^[[:space:]]*SESSION_COOKIE_GATEWAY_URL=" "$env_file" | tail -1 | cut -d= -f2- | tr -d "\"'[:space:]" || true)"
+      cur_pub="$(grep -E "^[[:space:]]*PUBLIC_APP_URL=" "$env_file" | tail -1 | cut -d= -f2- | tr -d "\"'[:space:]" || true)"
+      if [[ "$cur_app" != "${origin}/" && "$cur_app" != "$origin" ]] || [[ "$cur_url" != "${origin}/" && "$cur_url" != "$origin" ]] || [[ "$cur_pub" != "${origin}/" && "$cur_pub" != "$origin" ]]; then
+        warn "  origens do .env incompatíveis com o nginx: corrigindo para ${origin} (antes: APP=${cur_app:-vazio} URL=${cur_url:-vazio} PUBLIC=${cur_pub:-vazio})"
+        set_env PUBLIC_APP_URL "$origin"
+        set_env SESSION_COOKIE_GATEWAY_ALLOWED_ORIGIN "$origin"
+        set_env SESSION_COOKIE_GATEWAY_URL "$origin"
+      fi
     fi
     # SYNAPSE_ALLOWED_HOSTS: run_https.sh mescla automaticamente o host da origem
     # do gateway; não gravamos uma lista fixa aqui (rejeitava o acesso real).
@@ -862,7 +869,7 @@ say "  sudo fail2ban-client status synapse-security"
 say "  sudo tail -n 20 ${SECURITY_LOG}          # eventos de segurança lidos pelo fail2ban"
 if [[ "$MODE" == "proxy" ]]; then
   say ""
-  say "${c_bold}Modo proxy:${c_reset} o .env recebeu (quando vazias) PUBLIC_APP_URL,"
+  say "${c_bold}Modo proxy:${c_reset} o .env recebeu (ou corrigiu para) PUBLIC_APP_URL,"
   say "  SESSION_COOKIE_GATEWAY_ALLOWED_ORIGIN e SESSION_COOKIE_GATEWAY_URL com https://${SERVER_NAME}."
   if [[ "$AGENT_PROXY_ACTIVE" == "sim" ]]; then
     say "  Agentes: --server \"https://${SERVER_NAME}\" (sem porta); SYNAPSE_AGENT_TRUSTED_PROXIES=127.0.0.1."
