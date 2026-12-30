@@ -59,7 +59,7 @@ Depois desta versão, a proteção existe em cinco camadas (aplicação, transpo
 | API de agentes: fila do socket | 512 | `SYNAPSE_AGENT_API_BACKLOG` |
 | API de agentes: corpo | 2 MiB, profundidade 24, até 20 000 valores | — |
 | API de agentes: salto de sequência | 10 000 | `MAX_SEQ_JUMP` (código) |
-| nginx (modo proxy), navegador | `location /`: `limit_req 15r/s burst 60 nodelay` e `limit_conn 30` por IP (gateway: 4r/s) | `deploy/nginx/synapse-admin.conf` |
+| nginx (modo proxy), navegador | `location /`: `limit_req 15r/s burst 60 nodelay` e `limit_conn 30` por IP; `/static/`: `limit_conn 96`, `burst 200`; `/_stcore/health`: `limit_conn 16`; recusas devolvem 429 (gateway: 4r/s) | `deploy/nginx/synapse-admin.conf` |
 | nginx (modo proxy), agentes (`/api/agent/`) | perfil 600: `limit_req 40r/s burst 600 nodelay`, `limit_conn 300` por IP, upstream `max_conns=256` com keepalive | `deploy/nginx/synapse-admin.conf` + `scripts/tune_for_agents.sh` |
 | iptables (opção do instalador) | 60 novas conexões SYN/s por origem, 80 conexões simultâneas por IP, ICMP 10/s | `install_protection.sh` |
 | sysctl | SYN cookies, backlog 4096, `somaxconn` 4096 | `deploy/sysctl/90-synapse-hardening.conf` |

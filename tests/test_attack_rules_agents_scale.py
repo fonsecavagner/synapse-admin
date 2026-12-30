@@ -70,6 +70,11 @@ def test_agents_have_own_limits_and_keepalive():
     # o limite do navegador (30 conexões) não pode valer para os agentes
     server_block = conf[conf.index("listen 443 ssl http2;"): conf.index("# ---- Gateway")]
     assert "limit_conn synapse_conn 30" not in server_block
+    # estáticos (/static/js/...) têm teto próprio, senão o painel quebra no 1o carregamento
+    static = conf[conf.index("location ^~ /static/"):]
+    static = static[: static.index("location / {")]
+    assert "limit_conn synapse_conn 96" in static and "limit_conn_status 429" in static
+    assert "limit_req_status  429" in static
     # Connection agora é definido por location
     assert "proxy_set_header Connection        $connection_upgrade" not in (
         ROOT / "deploy" / "nginx" / "synapse-proxy.conf").read_text(encoding="utf-8")
