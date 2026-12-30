@@ -180,6 +180,78 @@ def test_scope_check_is_migrated_for_received(pg_env):
         conn.rollback()
 
 
+PDF_DOC = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n"
+
+
+def _ticket_id(dsn) -> int:
+    with psycopg.connect(dsn) as conn:
+        return int(conn.execute("SELECT id FROM tickets ORDER BY id LIMIT 1").fetchone()[0])
+
+
+def _operator_upload(dsn, ticket_id, name, content, mime, username, scope):
+    with psycopg.connect(dsn, row_factory=_row_factory) as conn:
+        upload = ta.validate_upload(name, content)
+        result = ta.persist_attachment(conn, ticket_id, upload, username, scope=scope)
+        conn.commit()
+    return result
+
+
+def test_client_returning_internal_pdf_does_not_change_its_scope(pg_env):
+    """PDF Interno do técnico que o cliente devolve por e-mail continua Interno e do técnico."""
+    _ingest(pg_env, _raw_email())
+    ticket_id = _ticket_id(pg_env)
+    assert _operator_upload(pg_env, ticket_id, "laudo.pdf", PDF_DOC, "application/pdf", "tecnico1", "internal")[0] is True
+    reply = EmailMessage()
+    reply["From"] = "Cliente <cliente@acme.example>"
+    reply["Subject"] = "Re: Problema no disco"
+    reply["Message-ID"] = "<devolve@acme.example>"
+    reply.set_content("Segue o laudo de volta, sem alterações.")
+    reply.add_attachment(PDF_DOC, maintype="application", subtype="pdf", filename="laudo.pdf")
+    result = _ingest(pg_env, reply.as_bytes())
+    rows = _attachments(pg_env)
+    assert len(rows) == 1
+    assert rows[0]["scope"] == "internal"
+    assert rows[0]["uploaded_by"] == "tecnico1"
+    assert rows[0]["original_filename"] == "laudo.pdf"
+    with psycopg.connect(pg_env) as conn:
+        comment = conn.execute("SELECT new_value FROM ticket_history WHERE event_type='Comentário recebido por e-mail'").fetchone()[0]
+    assert "Anexos recebidos" not in (comment or "")  # nada novo entrou no chamado
+    assert result["moved"] == 1
+
+
+def test_client_returning_its_own_client_scope_file_keeps_scope(pg_env):
+    """Arquivo marcado 'Vai ao cliente' (ex.: anexado a uma resposta) não vira 'Recebido'."""
+    _ingest(pg_env, _raw_email())
+    ticket_id = _ticket_id(pg_env)
+    _operator_upload(pg_env, ticket_id, "manual.pdf", PDF_DOC, "application/pdf", "tecnico2", "client")
+    reply = EmailMessage()
+    reply["From"] = "Cliente <cliente@acme.example>"
+    reply["Subject"] = "Re: Problema no disco"
+    reply["Message-ID"] = "<manual@acme.example>"
+    reply.set_content("Manual ok, obrigado.")
+    reply.add_attachment(PDF_DOC, maintype="application", subtype="pdf", filename="manual.pdf")
+    _ingest(pg_env, reply.as_bytes())
+    rows = _attachments(pg_env)
+    assert len(rows) == 1 and rows[0]["scope"] == "client" and rows[0]["uploaded_by"] == "tecnico2"
+
+
+def test_new_file_by_email_is_received_and_operator_can_still_change_scope(pg_env):
+    _ingest(pg_env, _raw_email())
+    ticket_id = _ticket_id(pg_env)
+    reply = EmailMessage()
+    reply["From"] = "Cliente <cliente@acme.example>"
+    reply["Subject"] = "Re: Problema no disco"
+    reply["Message-ID"] = "<novo@acme.example>"
+    reply.set_content("Segue a foto do erro.")
+    reply.add_attachment(b"foto fake", maintype="application", subtype="octet-stream", filename="erro.log")
+    _ingest(pg_env, reply.as_bytes())
+    rows = _attachments(pg_env)
+    assert [(r["scope"], r["uploaded_by"]) for r in rows] == [("received", "cliente@acme.example")]
+    # Ação do operador (upload pela tela) continua trocando a marcação.
+    _operator_upload(pg_env, ticket_id, "erro.log", b"foto fake", "application/octet-stream", "tecnico3", "internal")
+    assert [r["scope"] for r in _attachments(pg_env)] == ["internal"]
+
+
 def test_duplicate_email_does_not_import_attachments_twice(pg_env):
     raw = _raw_email(attachments=[("a.txt", b"texto\n", "text", "plain")])
     _ingest(pg_env, raw)

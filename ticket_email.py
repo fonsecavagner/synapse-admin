@@ -688,7 +688,9 @@ def _import_message_attachments(conn, ticket_id: int, message: dict, budget: dic
             continue
         budget["bytes"] += len(content)
         try:
-            linked, attachment_id = ticket_attachments.persist_attachment(conn, int(ticket_id), upload, sender, scope=scope)
+            # keep_existing_scope: arquivo já no chamado (interno do técnico, "vai ao
+            # cliente"…) não muda de marcação só porque o cliente o devolveu por e-mail.
+            linked, attachment_id = ticket_attachments.persist_attachment(conn, int(ticket_id), upload, sender, scope=scope, keep_existing_scope=True)
         except Exception:  # noqa: BLE001 — disco/objeto inválido não impede o chamado
             logger.warning("Falha ao armazenar anexo %r do chamado %s.", upload["filename"], ticket_id, exc_info=True)
             skipped.append(f"{name} (falha ao armazenar)")

@@ -308,11 +308,17 @@ def attachment_scope_label(scope: Any) -> str:
     return ATTACHMENT_SCOPES[normalize_attachment_scope(scope)]
 
 
-def persist_attachment(conn, ticket_id: int, upload: dict, username: str, scope: str = "internal") -> tuple[bool, int | None]:
+def persist_attachment(conn, ticket_id: int, upload: dict, username: str, scope: str = "internal", keep_existing_scope: bool = False) -> tuple[bool, int | None]:
     """Store bytes outside PG and link metadata in the caller's transaction.
 
     scope='client' marks files that may be sent with a reply e-mail; 'internal' files
     stay in the ticket only.
+
+    keep_existing_scope=True (importação de anexos recebidos por e-mail): se o mesmo
+    arquivo já está no chamado, nada muda. Sem isso, um PDF interno do técnico que o
+    cliente devolve por e-mail passaria a "Recebido do cliente" (ou um "Vai ao
+    cliente" viraria "Recebido"), com o nome de quem enviou originalmente. A troca de
+    marcação vale só para ações do operador (upload pela tela).
     """
     scope = normalize_attachment_scope(scope)
     storage_key = store_blob(upload["content"], upload["sha256"])
@@ -324,8 +330,12 @@ def persist_attachment(conn, ticket_id: int, upload: dict, username: str, scope:
     if not obj or obj["storage_key"] != storage_key or int(obj["byte_size"]) != upload["size"]:
         raise RuntimeError("Metadados do objeto não correspondem ao arquivo enviado.")
     if ticket_attachment_scope_supported(conn):
+        if keep_existing_scope:
+            conflict = "DO NOTHING"
+        else:
+            conflict = "DO UPDATE SET scope=EXCLUDED.scope WHERE ticket_attachments.scope<>EXCLUDED.scope"
         row = conn.execute(
-            "INSERT INTO ticket_attachments(ticket_id,object_id,original_filename,uploaded_by,scope) VALUES(%s,%s,%s,%s,%s) ON CONFLICT(ticket_id,object_id) DO UPDATE SET scope=EXCLUDED.scope WHERE ticket_attachments.scope<>EXCLUDED.scope RETURNING id,scope",
+            "INSERT INTO ticket_attachments(ticket_id,object_id,original_filename,uploaded_by,scope) VALUES(%s,%s,%s,%s,%s) ON CONFLICT(ticket_id,object_id) " + conflict + " RETURNING id,scope",
             (int(ticket_id), int(obj["id"]), upload["filename"], str(username)[:200], scope),
         ).fetchone()
     else:
