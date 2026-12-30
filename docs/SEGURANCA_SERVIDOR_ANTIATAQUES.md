@@ -68,6 +68,10 @@ Depois desta versão, a proteção existe em cinco camadas (aplicação, transpo
 
 **Muitos agentes atrás do mesmo IP** (NAT corporativo ou coletor compartilhado): ajuste `SYNAPSE_AGENT_ENROLL_PER_IP_MIN` e `SYNAPSE_AGENT_INGEST_PER_IP_MIN` para um valor acima de `agentes ÷ intervalo em segundos × 60`, mais uma margem.
 
+### 4.1 Atualização das regras de proteção
+
+Ao instalar uma versão nova, a proteção não precisa ser refeita à mão. O `scripts/update_protection.sh` repõe as configurações de `deploy/` que mudaram (nginx, fail2ban, sysctl, logrotate, drop-ins), instala as que faltam e preserva o que é local (domínio, certificado, agentes na 443, perfil do `tune_for_agents.sh`, `ignoreip`, `ufw`). O timer `synapse-protection-update.timer` o executa todo dia; `sudo bash scripts/update_protection.sh` aplica na hora e `--status` mostra se há pendência. Detalhes na seção 6.1 de INSTALACAO_SERVIDOR_E_CONFIGURACAO.md.
+
 ## 5. Tentativas de invasão
 
 - **Login:** bloqueio automático da conta após N tentativas (padrão 4 em 4 h, configurável), limite por IP com hash HMAC e MFA TOTP. Cada falha é gravada em `/var/log/synapse-admin/security.log` (diretório padrão dos logs do Synapse; `SYNAPSE_LOG_DIR` troca).

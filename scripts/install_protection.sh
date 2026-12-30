@@ -877,6 +877,16 @@ if [[ "$RESTART_SERVICE" == "sim" ]]; then
   fi
 fi
 
+# Marca a versão da proteção e garante o timer synapse-protection-update.timer,
+# que reaplica sozinho (em até 24 h) o que vier em versões novas do pacote.
+if [[ $DRY_RUN -eq 0 && -f "${PROJECT_DIR}/scripts/update_protection.sh" ]]; then
+  if bash "${PROJECT_DIR}/scripts/update_protection.sh" --stamp-only >>"$LOG_FILE" 2>&1; then
+    ok "  timer de atualização da proteção: synapse-protection-update.timer"
+  else
+    warn "  não foi possível criar o timer de atualização (veja ${LOG_FILE})"
+  fi
+fi
+
 say ""
 ok "Concluído. Log: ${LOG_FILE}"
 say ""

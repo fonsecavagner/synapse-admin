@@ -538,6 +538,10 @@ Regras de funcionamento:
 
 ## Versão 1.6.43 · Defesa por comportamento e dimensionamento para 600 a 2000+ agentes
 
+**Atualização da proteção nas versões seguintes.** `scripts/update_protection.sh` atualiza nginx/fail2ban/sysctl/systemd a partir de `deploy/` sem perguntas, instala o que faltar e preserva domínio, certificado, modo dos agentes, perfil de tuning, rede confiável e `ufw`. Timer diário `synapse-protection-update.timer` (também criado pelo `install_protection.sh`). O anexo recebido por e-mail não troca mais a marcação de um arquivo já presente no chamado.
+
+
+
 - **Bloqueio de varreduras por comportamento.** O nginx responde 444 (fecha sem responder) a qualquer pedido com cara de outro produto ou de exploit (`@fs`, `_next`, `__vite`, `.git`, `.svn`, `.env`, `wp-*`, `.php`, `actuator`, `/etc/passwd`, travessia de diretório) nas portas 80, 443 e 443 padrão. O worm React2Shell/Lilith e os scanners da porta 80 passaram a ser cortados antes de chegar ao Streamlit.
 - **fail2ban com regras por ação.** `synapse-exploit` (caminho de exploit), `synapse-scan` (TLS na porta 80, `CONNECT`, `MGLNDD_`, `http://` absoluto, métodos que o Synapse não usa) e `synapse-nginx` (volume de erros 400/403/404/405/421/429/444) leem as portas 443 e 80. Não há lista de IPs: quem se comportar assim é banido, venha de onde vier. Uma semana em todas as portas para exploit e scan, 4 h para volume de erro, e `recidive` para quem volta.
 - **Desafio ACME corrigido.** Na porta 80, o redirecionamento para HTTPS estava no nível do server e nunca deixava o certbot validar o domínio com `certbot --webroot`. Agora fica em `location /`.

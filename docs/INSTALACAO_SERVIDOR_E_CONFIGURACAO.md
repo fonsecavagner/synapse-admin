@@ -344,7 +344,36 @@ Após ativar o HTTPS e autenticar como administrador, siga esta ordem para deixa
    - Para perfis comuns, defina tempo máximo de inatividade (5 a 35 minutos), permissões por módulo, permissões especiais (revelar senhas, excluir registros, registrar atividade por chamado, administrar chamados), escopo restrito de clientes (se aplicável) e Chat ID Telegram individual. O Visualizador de painéis acessa somente os dois painéis de monitoração; **Não deslogar por ociosidade** vem marcado por padrão e pode ser desmarcado para aplicar o limite da conta.
 10. Em **Configurações → Backup e restauração**, informe uma senha de criptografia para novos backups automáticos. A senha fica cifrada nas configurações. Uma troca afeta arquivos futuros; para restaurar backups existentes, use a senha da criação correspondente. Deixe os dois campos vazios para manter a senha atual.
 
-## Notas da versão 1.6.43
+## 6.1 Atualizar a proteção ao instalar uma versão nova
+
+A partir da 1.6.43, a proteção do servidor (nginx, fail2ban, sysctl, logrotate, endurecimento do systemd) se atualiza sozinha depois de trocar o código. Na primeira execução (ou no fim do `install_protection.sh`) é criado o timer **`synapse-protection-update.timer`**, que roda todo dia e aplica o que mudou no `deploy/`. Assim, depois de substituir os arquivos por uma versão nova, a proteção é atualizada em até 24 h, sem reiniciar o servidor.
+
+Para aplicar na hora, ou ver o que falta:
+
+```bash
+cd /opt/Synapse
+sudo bash scripts/update_protection.sh --status    # instalada x versão do pacote, timer ativo
+sudo bash scripts/update_protection.sh             # aplica se o pacote mudou (não pergunta nada)
+sudo bash scripts/update_protection.sh --force     # reaplica mesmo sem mudança
+sudo bash scripts/update_protection.sh --dry-run   # mostra o que faria
+```
+
+O script não mexe em firewall, `.env`, banco nem dados. Ele repõe as configurações do pacote e **instala o que faltar** (novos filtros e jails do fail2ban, `synapse_access80.log`, `90-synapse-hardening.conf`, logrotate, drop-ins de endurecimento, serviço do timer). As decisões locais são mantidas:
+
+| Configuração local | Como é preservada |
+|---|---|
+| Domínio e certificado do nginx (próprio ou Let's Encrypt) | Lidos do `synapse-admin.conf` em uso e reaplicados no modelo novo |
+| Agentes na 443 (`/api/agent/`) ou na 8766 | O bloco continua como estava |
+| Perfil de agentes do `tune_for_agents.sh` | Linhas `# synapse-tune:` copiadas do arquivo atual |
+| `ignoreip` (rede confiável), `banaction = ufw`, `logpath` do `security.log` | Copiados do `jail.d/synapse.local` atual |
+
+Antes de cada troca, o arquivo atual vai para `/root/synapse-protection-update-<data>/`; se o `nginx -t` falhar, a configuração anterior volta e o nginx não é recarregado. O nginx é recarregado sem cortar conexões e o fail2ban é recarregado (não reiniciado); o `synapse-admin` só é reiniciado quando o endurecimento da unidade mudou. O log fica em `/var/log/synapse-admin/protection-update.log`. O fail2ban ausente é instalado com `apt-get install -y fail2ban` (use `--no-packages` para não instalar pacotes).
+
+O proxy reverso nginx **não** é criado pelo script de atualização: ele exige decidir modo de acesso, firewall e certificado. Se o servidor estiver em modo direto ou sem nginx, o script avisa e indica `sudo bash scripts/install_protection.sh`. Depois de um `tune_for_agents.sh`, a marca da proteção continua válida: um perfil novo é preservado na próxima atualização.
+
+
+
+**Atualização da proteção sem reinstalar (`scripts/update_protection.sh`).** O `install_protection.sh` é interativo (modo de acesso, firewall, certificado) e não serve para atualizar. O novo `update_protection.sh` não pergunta nada: compara a impressão digital de `deploy/` com `/etc/synapse-admin/protection.stamp` e, se mudou, repõe nginx (`synapse-admin.conf` re-renderizado com o domínio/certificado atuais, `00-synapse-http.conf`, `synapse-proxy.conf`), filtros e jail do fail2ban (mantendo `ignoreip`, `banaction = ufw` e logpath), e instala o que faltar (sysctl, logrotate, drop-ins systemd). Backup em `/root/synapse-protection-update-<data>`, rollback se `nginx -t` falhar, `--status`, `--force`, `--dry-run`, `--no-restart`, `--no-packages`. Timer diário `synapse-protection-update.timer` (criado também pelo `install_protection.sh`) aplica sozinho depois de cada troca de versão. Seção 6.1 da INSTALACAO.## Notas da versão 1.6.43
 
 **Ataques ao servidor recém-público e regras por comportamento.** Os logs de 29–30/12/2026 mostraram só varreduras: TLS enviado à porta 80, `CONNECT` (proxy aberto), `/MGLNDD_...`, `/.git`, `/.svn`, `/actuator`, `/wordpress`, navegadores falsos em nuvem e o worm React2Shell/Lilith. Como os IPs mudam, as regras passam a olhar o **comportamento** da requisição, não endereços fixos. O nginx ganhou um mapa `$synapse_probe` (00-synapse-http.conf) avaliado no server: 444 nas portas 80, 443 e 443 padrão. A porta 80 agora registra em `/var/log/nginx/synapse_access80.log` (formato lido pelo fail2ban). O `return 308` da porta 80 saiu do nível do server para `location /`, porque antes ele impedia o desafio ACME do Let's Encrypt. No fail2ban, as jails `synapse-exploit` e a nova `synapse-scan` (TLS na 80, `CONNECT`, `GET http://`, `MGLNDD_`, métodos que o Synapse não usa) banem por uma semana em todas as portas; `synapse-nginx` passou a contar 421 e 444 e todas leem os dois logs. Não há whitelist de IP do administrador: as regras valem para qualquer origem e não afetam navegação legítima (testado). Ver SEGURANCA_SERVIDOR_ANTIATAQUES §5.1 e §5.2.
 

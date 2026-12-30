@@ -1,6 +1,6 @@
 # Arquivos de defesa do servidor
 
-Arquivos de configuração do sistema operacional usados por `scripts/install_protection.sh`. O instalador copia cada um para o caminho indicado, com backup prévio em `/root/synapse-protection-backup-<data>/`. A explicação completa está em [docs/SEGURANCA_SERVIDOR_ANTIATAQUES.md](../docs/SEGURANCA_SERVIDOR_ANTIATAQUES.md).
+Arquivos de configuração do sistema operacional usados por `scripts/install_protection.sh`. O instalador copia cada um para o caminho indicado, com backup prévio em `/root/synapse-protection-backup-<data>/`. A atualização depois de cada versão nova é feita por `scripts/update_protection.sh` (mantém as decisões locais e o timer diário `synapse-protection-update.timer`). A explicação completa está em [docs/SEGURANCA_SERVIDOR_ANTIATAQUES.md](../docs/SEGURANCA_SERVIDOR_ANTIATAQUES.md).
 
 | Arquivo | Destino no servidor | Função |
 |---|---|---|
