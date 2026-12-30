@@ -363,6 +363,40 @@ info "[3/9] Serviço systemd"
 install_systemd_units
 
 # ---------------------------------------------------------------- autoassinado
+verify_listening() {
+  # Confere se o painel (Streamlit), o gateway de sessão e a API de agentes
+  # subiram de fato. Em modo proxy, Streamlit e gateway escutam só em 127.0.0.1
+  # (o acesso é pela 443 do nginx): "não aparecer na lista" não é erro.
+  [[ $DRY_RUN -eq 1 ]] && return 0
+  local pattern port host want i ok_all=1
+  pattern="ss -H -ltn"
+  command -v ss >/dev/null 2>&1 || pattern="netstat -ltn"
+  local listeners
+  listeners="$($pattern 2>/dev/null || true)"
+  for port in 8501 8767 8766; do
+    host="$(printf '%s\n' "$listeners" | awk -v p="$port" '{print $4}' | grep -E "[:.]${port}\$" | head -1 || true)"
+    if [[ -z "$host" ]]; then
+      err "  porta ${port} não está escutando"
+      ok_all=0
+      [[ "$port" == "8501" ]] && say "     Streamlit não subiu: journalctl -u synapse-admin -n 80 --no-pager | grep -i -A3 'ERRO\\|Traceback'"
+      [[ "$port" == "8767" ]] && say "     gateway não subiu: veja SYNAPSE_LOG_DIR/session_cookie_gateway.log"
+      continue
+    fi
+    case "$host" in
+      *127.0.0.1*|*::1*|*\[::1\]*) ok "  porta ${port}: só loopback (${host})" ;;
+      *) ok "  porta ${port}: ${host}" ;;
+    esac
+  done
+  if [[ "$MODE" == "proxy" ]]; then
+    if systemctl is-active --quiet nginx; then ok "  nginx ativo: acesse https://${SERVER_NAME:-<domínio>}/ (não use :8501)"
+    else err "  nginx não está ativo: systemctl status nginx"; ok_all=0; fi
+  fi
+  if [[ $ok_all -eq 0 ]]; then
+    warn "  O serviço reinicia sozinho a cada 5 s; se as portas continuarem ausentes:"
+    say "     systemctl status synapse-admin --no-pager; journalctl -u synapse-admin -n 80 --no-pager"
+    say "     sudo -u ${SERVICE_OWNER} /bin/bash ${PROJECT_DIR}/run_https.sh   # roda em primeiro plano e mostra o erro"
+  fi
+}
 ensure_self_signed_cert() {
   # Primeiro uso sem certificado: gera um autoassinado de 365 dias para o
   # launcher/nginx subirem. Não mexe em certificado que já existe.
@@ -750,18 +784,29 @@ fi
 info "[8/9] Endurecimento do serviço (systemd)"
 if [[ "$APPLY_SYSTEMD" == "sim" ]]; then
   for unit in synapse-admin.service synapse-backup-worker.service; do
-    if [[ ! -f "${UNIT_DIR}/${unit}" ]]; then
+    if [[ ! -f "${UNIT_DIR}/${unit}" && ! ( -f "${PROJECT_DIR}/systemd/${unit}" && $DRY_RUN -eq 1 ) ]]; then
       say "  ${unit} não instalada (passo 3); drop-in não aplicado."
       continue
     fi
     dir="/etc/systemd/system/${unit}.d"
     backup_path "${dir}/90-hardening.conf"
     if [[ $DRY_RUN -eq 0 ]]; then
-      install -D -m 0644 "${DEPLOY}/systemd/${unit}.d/90-hardening.conf" "${dir}/90-hardening.conf"
+      # Mesma renderização das unidades: caminho da pasta instalada, não só /opt/Synapse.
+      mkdir -p "$dir"
+      sed -e "s#/opt/Synapse#${PROJECT_DIR}#g" "${DEPLOY}/systemd/${unit}.d/90-hardening.conf" > "${dir}/90-hardening.conf"
+      chmod 0644 "${dir}/90-hardening.conf"
     else
       say "   [dry-run] instalaria ${dir}/90-hardening.conf"
     fi
   done
+  # HOME do Streamlit dentro do projeto (ProtectHome=yes bloqueia ~/.streamlit).
+  st_home="${PROJECT_DIR}/.streamlit-home"
+  if [[ $DRY_RUN -eq 0 ]]; then
+    install -d -m 0700 -o "${SERVICE_OWNER}" -g "${SERVICE_GROUP}" "$st_home" "$st_home/.streamlit" "$st_home/.config" \
+      || warn "  não foi possível criar ${st_home} (o launcher tenta de novo ao iniciar)"
+  else
+    say "   [dry-run] criaria ${st_home} (0700, dono ${SERVICE_OWNER})"
+  fi
   if [[ $DRY_RUN -eq 0 ]]; then
     systemctl daemon-reload
     ok "  drop-ins instalados"
@@ -795,8 +840,12 @@ if [[ "$RESTART_SERVICE" == "sim" ]]; then
     info "Iniciando synapse-admin.service"
     run systemctl start synapse-admin.service
   fi
-  sleep 5
-  if [[ $DRY_RUN -eq 1 ]] || systemctl is-active --quiet synapse-admin.service; then ok "  serviço ativo"; else
+  for _ in 1 2 3 4 5 6 7 8; do
+    [[ $DRY_RUN -eq 1 ]] && break
+    systemctl is-active --quiet synapse-admin.service && sleep 2 && break
+    sleep 2
+  done
+  if [[ $DRY_RUN -eq 1 ]] || systemctl is-active --quiet synapse-admin.service; then ok "  serviço ativo"; verify_listening; else
     err "  serviço NÃO subiu. Verifique: journalctl -u synapse-admin -n 80"
     warn "  Backup em ${BACKUP_DIR}"
   fi

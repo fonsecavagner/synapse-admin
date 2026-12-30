@@ -46,3 +46,5 @@ Thumbs.db
 # Site institucional (GitHub Pages: fonsecavagner/fonsecavagner.github.io)
 site/
 /logs/
+.streamlit-home/
+.streamlit/

@@ -150,6 +150,21 @@ SYNAPSE_SECURITY_EVENT_RETENTION_DAYS=90
 Observações sobre o provisionamento inicial:
 - `ADMIN_PASSWORD` precisa ter **no mínimo 12 caracteres** e só é lida quando o banco ainda não possui nenhum usuário cadastrado. Depois de criar o primeiro administrador, você pode remover `ADMIN_PASSWORD` do `.env`.
 
+#### 3.3.1 Instalação protegida: o mínimo para mexer no `.env`
+
+No modo proxy (opção 2 do menu do `install_protection.sh`), o instalador preenche o resto do `.env` por você (binds em `127.0.0.1`, `PUBLIC_APP_URL`, `SESSION_COOKIE_GATEWAY_ALLOWED_ORIGIN`/`_URL`, `SYNAPSE_BEHIND_TRUSTED_PROXY`, API de agentes na 443 com `SYNAPSE_AGENT_TRUSTED_PROXIES`), gera o certificado (autoassinado de 365 dias no primeiro uso ou Let's Encrypt) e libera o firewall. Antes de rodar o instalador, edite **somente** estas variáveis:
+
+| Variável | Valor | Por quê |
+|---|---|---|
+| `PUBLIC_APP_URL` | `https://painel.suaempresa.com.br` | Endereço **exato** que o operador vai digitar no navegador. Define o `server_name` do nginx, o `Origin` aceito pelo gateway de cookie e o `allowedHosts` do Streamlit. Sem barra final e sem porta quando o acesso é pela 443. |
+| `APP_ENCRYPTION_KEY` | chave Fernet | Cifra senhas de SNMP, SMTP, tokens e o backup. Sem ela nada sensível é gravado. |
+| `DATABASE_URL` | `host=/var/run/postgresql dbname=synapse_admin` | PostgreSQL com TimescaleDB local (recomendado desde a instalação, §3.1). |
+| `BOOTSTRAP_ADMIN_USERNAME`, `BOOTSTRAP_ADMIN_NAME`, `ADMIN_PASSWORD` | senha com 12+ caracteres | Criam o primeiro administrador no primeiro boot. Remova `ADMIN_PASSWORD` depois do primeiro login. |
+
+Opcional: `SYNAPSE_ALLOWED_HOSTS` se o painel também for acessado por outro nome (IP fixo, DNS secundário, §3.4). `SESSION_COOKIE_SECURE` e `SYNAPSE_AGENT_API_TLS=1` já são o padrão e só mudam em instalação atrás de TLS externo; não toque em `SYNAPSE_STREAMLIT_BIND`/`SYNAPSE_AGENT_API_BIND` à mão no modo proxy (o instalador os define como `127.0.0.1`).
+
+No modo proxy, **o acesso é sempre por `https://<PUBLIC_APP_URL>/`**. A porta 8501 escuta só em `127.0.0.1` (é o nginx quem recebe o navegador); abrir `https://servidor:8501` direto não funciona de propósito.
+
 ### 3.4 Hosts aceitos pelo painel (`SYNAPSE_ALLOWED_HOSTS`)
 
 Requer Streamlit 1.68 ou mais recente (já fixado em `requirements.txt`; o launcher não inicia com versão anterior). O Streamlit aceita conexões (página e WebSocket da sessão) apenas dos hosts de uma lista interna, como defesa contra DNS rebinding. O launcher `run_https.sh` monta essa lista a cada inicialização:
@@ -229,6 +244,38 @@ sudo systemctl start synapse-admin.service
 
 `ExecStop` envia SIGTERM explicitamente ao processo principal. O launcher encerra os subprocessos e o systemd aguarda até 60 segundos antes de finalizar a parada.
 
+### 4.1 Problemas comuns depois do `systemctl start`
+
+| Sintoma | Causa | Solução |
+|---|---|---|
+| `systemctl status` mostra o serviço reiniciando a cada ~5 s e `ss -ltn` mostra 8766 e 8767, mas **não a 8501** | O Streamlit não subiu e o systemd o reinicia (`Restart=on-failure`). Veja o motivo no journal (abaixo). | Corrija a causa; 8766/8767 sobem antes e continuam ativos porque são processos independentes do launcher. |
+| Journal com `PermissionError: [Errno 13] Permission denied: '/home/<usuario>/.streamlit/secrets.toml'` | O drop-in `90-hardening.conf` tem `ProtectHome=yes` (correto), mas o Streamlit procura o segredo do cookie em `~/.streamlit`. | Pacotes a partir deste (1.6.42) isolam o HOME em `<pasta do projeto>/.streamlit-home` e o drop-in define `Environment=HOME=<pasta do projeto>`. Reinstale o drop-in (abaixo). |
+| Navegador mostra `Connection error — Cannot connect to Streamlit (HTTP status: 403)` | O painel foi aberto por um endereço diferente de `PUBLIC_APP_URL` (IP, `localhost`, outro DNS) e o nginx responde 421 ("Endereço não aceito"); o Streamlit recusa o host pelo `allowedHosts`. | Abra exatamente `https://<PUBLIC_APP_URL>/`. Para usar outro nome, acrescente-o em `SYNAPSE_ALLOWED_HOSTS`, inclua-o no `server_name` do nginx e reinicie. |
+| Navegador mostra `HTTP 503 … ainda está iniciando` | O nginx está de pé, mas a 8501 ainda não responde (reinício em andamento). | Aguarde alguns segundos e recarregue. Se persistir, é o caso da primeira linha. |
+| Rodando `./run_https.sh` à mão com `sudo` dá o mesmo `PermissionError` | `sudo` troca o usuário; o HOME continua apontando para uma pasta inacessível. | Use `sudo -u <dono do .env> ./run_https.sh` (o launcher já isola o HOME). |
+
+Diagnóstico:
+
+```bash
+systemctl status synapse-admin --no-pager
+sudo journalctl -u synapse-admin -n 80 --no-pager        # última causa do crash do Streamlit
+ss -ltn | grep -E ':(8501|8766|8767)'                  # quem escuta e em qual endereço
+systemctl show synapse-admin -p Environment -p ProtectHome
+sudo -u synapse /bin/bash /opt/Synapse/run_https.sh      # primeiro plano: mostra o erro completo
+```
+
+Atualizar só o drop-in num servidor já protegido (o instalador também faz isso, mas o modo direto com perguntas pode ser evitado):
+
+```bash
+sudo mkdir -p /etc/systemd/system/synapse-admin.service.d /etc/systemd/system/synapse-backup-worker.service.d
+sudo sed "s#/opt/Synapse#<pasta do projeto>#g" deploy/systemd/synapse-admin.service.d/90-hardening.conf \
+  | sudo tee /etc/systemd/system/synapse-admin.service.d/90-hardening.conf >/dev/null
+sudo sed "s#/opt/Synapse#<pasta do projeto>#g" deploy/systemd/synapse-backup-worker.service.d/90-hardening.conf \
+  | sudo tee /etc/systemd/system/synapse-backup-worker.service.d/90-hardening.conf >/dev/null
+sudo install -d -m 0700 -o synapse -g synapse /opt/Synapse/.streamlit-home
+sudo systemctl daemon-reload && sudo systemctl restart synapse-admin
+```
+
 ---
 
 ## 5. Instalação no Windows (uso local ou atrás de proxy reverso)
@@ -284,6 +331,8 @@ Após ativar o HTTPS e autenticar como administrador, siga esta ordem para deixa
 10. Em **Configurações → Backup e restauração**, informe uma senha de criptografia para novos backups automáticos. A senha fica cifrada nas configurações. Uma troca afeta arquivos futuros; para restaurar backups existentes, use a senha da criação correspondente. Deixe os dois campos vazios para manter a senha atual.
 
 ## Notas da versão 1.6.42
+
+**systemd: painel não sobe com o endurecimento (8501 ausente, HTTP 403).** Com o drop-in `90-hardening.conf`, o serviço subia com a API de agentes (8766) e o gateway de cookie (8767), mas o Streamlit (8501) morria em loop com `PermissionError: /home/<usuario>/.streamlit/secrets.toml`: o Streamlit 1.68 procura `~/.streamlit/secrets.toml` (segredo do cookie) e `ProtectHome=yes` bloqueia `/home`. O launcher agora isola `HOME`, `XDG_CONFIG_HOME` e `XDG_DATA_HOME` em `<pasta do projeto>/.streamlit-home` (0700, criado pelo dono do serviço; o instalador também o cria) e os drop-ins definem `Environment=HOME=<pasta do projeto>` e são renderizados com a pasta real (antes gravavam `/opt/Synapse` fixo). O `Connection error … HTTP status: 403` do navegador era outro efeito: o painel acessado por um endereço diferente do `PUBLIC_APP_URL` (também no `run_https.sh` manual). O nginx ganhou um `default_server` na 443 que responde 421 com a mensagem "acesse https://<SEU-DOMINIO>", e as falhas 502/503/504 mostram uma página "o painel ainda está iniciando" em vez do erro do navegador. O instalador confere, no final, se 8501, 8766 e 8767 estão escutando e, no modo proxy, se o nginx está ativo. Ver §3.3.1 (mínimo do `.env`), §4.1 (problemas comuns) e SEGURANCA_SERVIDOR_ANTIATAQUES §11.
 
 **Instalador de proteção: serviço, Let's Encrypt e fail2ban.** O instalador agora cria `/etc/systemd/system/synapse-admin.service` e `synapse-backup-worker.service` quando faltam (usuário do `.env`, pasta do projeto, `run_https.sh` executável) antes de aplicar os drop-ins de endurecimento. No Let's Encrypt ele pergunta domínio, e-mail e se deve preparar agora: sobe o nginx só com HTTP, libera a 80 e emite o certificado com o certbot, antes de fechar as outras portas. Se o nginx ou o certificado falhar, o `.env` volta aos binds `0.0.0.0` e o acesso direto continua. Os logs do Synapse passam a ser criados antes do fail2ban, que também recebe todos os arquivos de log das jails já criados (sem eles não iniciaria), e o instalador confere se o serviço subiu.
 

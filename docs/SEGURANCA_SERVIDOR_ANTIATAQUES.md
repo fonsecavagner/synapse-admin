@@ -217,7 +217,7 @@ O instalador faz backup de tudo em `/root/synapse-protection-backup-<data>/` e g
 1. **`.env`:** `SYNAPSE_STREAMLIT_BIND` e `SESSION_COOKIE_GATEWAY_BIND` (e, no proxy, a API do agente e as origens públicas).
 2. **Logs:** cria `/var/log/synapse-admin` com o dono do serviço, copia os logs antigos de `<pasta do projeto>/logs` e instala `/etc/logrotate.d/synapse-admin`. Vem antes do fail2ban justamente para que os arquivos existam.
 3. **Serviço systemd:** cria `/etc/systemd/system/synapse-admin.service` e `synapse-backup-worker.service` a partir de `systemd/` do pacote, com `User`/`Group` do dono do `.env` e caminhos da pasta do projeto (não depende de `/opt/Synapse`), torna `run_https.sh` executável, faz `daemon-reload` e habilita no boot. Se a unidade já existir e diferir do pacote, ela é mantida (cópia no backup) para não sobrescrever personalização.
-4. **nginx** (modo proxy), 5. **firewall**, 6. **fail2ban** (cria antes todos os `logpath` das jails que ainda não existem; sem eles o fail2ban com backend polling recusa iniciar; depois confere se subiu), 7. **sysctl**, 8. **endurecimento systemd** (drop-ins, só para unidades instaladas), 9. **AppArmor** e, por fim, **reinicia** (ou inicia, se estava parado) o `synapse-admin.service`.
+4. **nginx** (modo proxy), 5. **firewall**, 6. **fail2ban** (cria antes todos os `logpath` das jails que ainda não existem; sem eles o fail2ban com backend polling recusa iniciar; depois confere se subiu), 7. **sysctl**, 8. **endurecimento systemd** (drop-ins, só para unidades instaladas; o `/opt/Synapse` deles é trocado pela pasta real e o instalador cria `<pasta do projeto>/.streamlit-home`, dono do serviço, 0700), 9. **AppArmor** e, por fim, **reinicia** (ou inicia, se estava parado) o `synapse-admin.service` e confere se 8501, 8766 e 8767 estão escutando (no modo proxy, 8501 e 8767 só em `127.0.0.1`, o que é normal; nginx ativo).
 
 Na opção iptables, ele usa uma chain própria, `SYNAPSE_PROTECT`, sem alterar as regras existentes. As regras cujo módulo de kernel não existe são ignoradas com aviso. No modo proxy, se `nginx -t` falhar (ou a emissão do Let's Encrypt não der certo), a configuração anterior é restaurada, o `.env` volta para os binds `0.0.0.0` e o modo direto continua funcionando.
 
@@ -271,6 +271,8 @@ Cada item aparece como OK, AVISO ou CRÍTICO.
 - [ ] `sudo ufw status verbose` (ou `sudo iptables -L SYNAPSE_PROTECT -n -v`) mostra apenas as portas escolhidas.
 - [ ] Com iptables: `systemctl is-enabled synapse-firewall` mostra `enabled` e `systemctl is-active synapse-firewall` mostra `active` (depois de um reboot, as regras continuam carregadas).
 - [ ] `systemctl show synapse-admin -p NoNewPrivileges -p ProtectSystem` mostra `yes` e `strict`.
+- [ ] `ss -ltn | grep -E ':(8501|8766|8767)\b'` mostra as três portas (no modo proxy, 8501 e 8767 em `127.0.0.1`); `systemctl show synapse-admin -p Environment` mostra `HOME=<pasta do projeto>`.
+- [ ] No modo proxy, `https://<PUBLIC_APP_URL>/` abre o painel e `curl -skI https://<IP-do-servidor>/` responde 421 (endereço não aceito).
 - [ ] `systemctl is-enabled synapse-admin` mostra `enabled` e `systemctl is-active synapse-admin fail2ban` mostra `active` para os dois.
 - [ ] Let's Encrypt: `sudo certbot certificates` mostra o domínio e `systemctl list-timers | grep certbot` mostra a renovação agendada.
 - [ ] `journalctl -u synapse-admin -n 50` não mostra erros após o reinício.
