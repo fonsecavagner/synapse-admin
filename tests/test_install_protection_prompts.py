@@ -224,3 +224,12 @@ def test_self_signed_cert_respects_existing_paths_and_dry_run(tmp_path):
 def test_own_cert_branch_allows_dry_run_without_cert():
     src = _src()
     assert "certificado simulado em $cert" in src
+
+
+def test_nginx_health_not_blocked():
+    """O navegador consulta /_stcore/health; deny all aqui dava 403 no painel."""
+    conf = (ROOT / "deploy" / "nginx" / "synapse-admin.conf").read_text(encoding="utf-8")
+    block = conf[conf.index("location = /_stcore/health"):]
+    block = block[: block.index("}")]
+    assert "proxy_pass https://synapse_streamlit" in block
+    assert "deny all" not in block
