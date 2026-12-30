@@ -1,6 +1,6 @@
 # Regras de limiar e regras de comportamento
 
-**Synapse Admin 1.6.42 — Guia completo; versão do agente conforme o manifesto publicado.**
+**Synapse Admin 1.6.43 — Guia completo; versão do agente conforme o manifesto publicado.**
 
 Este guia explica as duas camadas de regras da monitoração do Synapse Admin:
 

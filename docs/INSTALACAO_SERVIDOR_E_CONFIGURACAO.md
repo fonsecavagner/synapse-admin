@@ -344,6 +344,41 @@ Após ativar o HTTPS e autenticar como administrador, siga esta ordem para deixa
    - Para perfis comuns, defina tempo máximo de inatividade (5 a 35 minutos), permissões por módulo, permissões especiais (revelar senhas, excluir registros, registrar atividade por chamado, administrar chamados), escopo restrito de clientes (se aplicável) e Chat ID Telegram individual. O Visualizador de painéis acessa somente os dois painéis de monitoração; **Não deslogar por ociosidade** vem marcado por padrão e pode ser desmarcado para aplicar o limite da conta.
 10. Em **Configurações → Backup e restauração**, informe uma senha de criptografia para novos backups automáticos. A senha fica cifrada nas configurações. Uma troca afeta arquivos futuros; para restaurar backups existentes, use a senha da criação correspondente. Deixe os dois campos vazios para manter a senha atual.
 
+## Notas da versão 1.6.43
+
+**Ataques ao servidor recém-público e regras por comportamento.** Os logs de 29–30/12/2026 mostraram só varreduras: TLS enviado à porta 80, `CONNECT` (proxy aberto), `/MGLNDD_...`, `/.git`, `/.svn`, `/actuator`, `/wordpress`, navegadores falsos em nuvem e o worm React2Shell/Lilith. Como os IPs mudam, as regras passam a olhar o **comportamento** da requisição, não endereços fixos. O nginx ganhou um mapa `$synapse_probe` (00-synapse-http.conf) avaliado no server: 444 nas portas 80, 443 e 443 padrão. A porta 80 agora registra em `/var/log/nginx/synapse_access80.log` (formato lido pelo fail2ban). O `return 308` da porta 80 saiu do nível do server para `location /`, porque antes ele impedia o desafio ACME do Let's Encrypt. No fail2ban, as jails `synapse-exploit` e a nova `synapse-scan` (TLS na 80, `CONNECT`, `GET http://`, `MGLNDD_`, métodos que o Synapse não usa) banem por uma semana em todas as portas; `synapse-nginx` passou a contar 421 e 444 e todas leem os dois logs. Não há whitelist de IP do administrador: as regras valem para qualquer origem e não afetam navegação legítima (testado). Ver SEGURANCA_SERVIDOR_ANTIATAQUES §5.1 e §5.2.
+
+**Analisador de logs (`scripts/analyze_access_log.py`).** Classifica cada IP dos logs do nginx como malicioso, suspeito ou normal por comportamento (sonda, TLS na 80, proxy aberto, MGLNDD, método inválido, User-Agent de varredor), lista os erros de sistema de uma conexão válida (`--trust IP`) e sugere ou executa o ban na jail certa (`--ban [--yes]`). No log enviado, o IP do administrador só teve `/_stcore/health` 403 às 21:51:44, que era o defeito do nginx corrigido na 1.6.42 (health não encaminhado); nenhum outro erro de sistema.
+
+**Dimensionamento para 600 agentes (padrão) e mais (`scripts/tune_for_agents.sh`).** A configuração do nginx separa os limites do navegador (`location /`: 30 conexões e 15r/s por IP) dos agentes (`/api/agent/`: upstream `synapse_agent_api` com keepalive, `max_conns=256`, 300 conexões e 40r/s por IP — o suficiente para 600 agentes atrás de um único NAT). O comando `sudo bash scripts/tune_for_agents.sh 800|1000|1200|2000|2000+` ajusta nginx (worker_connections, limites, upstream), systemd (threads, conexões, fila, `LimitNOFILE`, `MemoryMax`), kernel (sysctl) e PostgreSQL/TimescaleDB (`max_connections`, memória, workers), com backup e rollback se o `nginx -t` falhar. A API de agentes ganhou `GET /api/agent/v1/health` (sem banco, sem dados) para `--bench` e monitoramento. Tabela completa em SEGURANCA_SERVIDOR_ANTIATAQUES §9.4.
+
+**Para atualizar o servidor:**
+
+```bash
+# 1. nginx (sempre)
+sudo cp synapse-admin.conf /etc/nginx/sites-available/synapse-admin.conf   # com o seu domínio e certificado
+sudo cp synapse-http.conf /etc/nginx/conf.d/00-synapse-http.conf
+sudo cp synapse-proxy.conf /etc/nginx/snippets/synapse-proxy.conf
+sudo nginx -t && sudo systemctl reload nginx
+
+# 2. fail2ban
+sudo cp fail2ban/filter.d/*.conf /etc/fail2ban/filter.d/
+sudo cp fail2ban/jail.d/synapse.local /etc/fail2ban/jail.d/   # se ainda não tiver o logpath da porta 80
+sudo touch /var/log/nginx/synapse_access80.log
+sudo fail2ban-client -t && sudo systemctl restart fail2ban
+
+# 3. conferir
+sudo python3 scripts/analyze_access_log.py --hours 24
+sudo fail2ban-client status synapse-exploit && sudo fail2ban-client status synapse-scan
+# banir agora os IPs do log de 29–30/12 (regra de comportamento já os pegaria na próxima sonda)
+for ip in 15.204.221.106 45.138.12.88 69.164.216.75 212.102.40.218 172.236.228.197 147.185.132.106 185.242.226.112 45.130.203.151 20.40.233.159 51.8.81.40 138.2.225.106 34.158.51.50; do
+  sudo fail2ban-client set synapse-exploit banip $ip || sudo fail2ban-client set synapse-scan banip $ip
+done
+
+# 4. capacidade (opcional, depois do teste de carga)
+sudo bash scripts/tune_for_agents.sh --show
+```
+
 ## Notas da versão 1.6.42
 
 **Bloqueio de varreduras de exploit.** Um worm (React2Shell/Lilith) procurou `/@fs/proc/self/environ`, `/_next/...`, `wp-login.php` etc. minutos depois do servidor ficar público e recebia 200 (página inicial, sem vazamento). O nginx agora fecha essas rotas com 444 e a nova jail `synapse-exploit` do fail2ban bane o IP por 1 semana após 2 tentativas (ver SEGURANCA_SERVIDOR_ANTIATAQUES §5.1).

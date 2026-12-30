@@ -237,23 +237,33 @@ def test_nginx_health_not_blocked():
 
 def test_nginx_blocks_exploit_probes():
     """Worm React2Shell/Lilith pediu /@fs/proc/self/environ e recebeu 200 (index)."""
-    conf = (ROOT / "deploy" / "nginx" / "synapse-admin.conf").read_text(encoding="utf-8")
-    line = next(l for l in conf.splitlines() if l.strip().startswith("location ~*") and "@fs" in l)
-    assert "return 444" in conf[conf.index(line): conf.index(line) + 400]
+    # 1.6.43: o bloqueio saiu dos "location ~*" e virou um mapa ($synapse_probe)
+    # avaliado no nível do server, nas portas 80, 443 e 443 default (421).
+    http = (ROOT / "deploy" / "nginx" / "synapse-http.conf").read_text(encoding="utf-8")
+    line = next(l for l in http.splitlines() if l.strip().startswith("~*") and "@fs" in l)
+    # "^.*" no começo: "^\.*" (só pontos) nunca alcançaria "/@fs".
+    assert line.split()[0].startswith('~*^.*('), line
     for probe in ("@fs", "@id", "_next", "__vite", "/proc/(self", "/\\.env", "wp-(admin", "\\.php", "actuator", "etc/passwd"):
         assert probe in line, probe
     # nenhuma rota legítima do Streamlit fica no bloqueio
     for legit in ("_stcore", "static", "~/"):
         assert legit not in line
+    conf = (ROOT / "deploy" / "nginx" / "synapse-admin.conf").read_text(encoding="utf-8")
+    assert conf.count("if ($synapse_probe)") >= 3  # 80, 443 e 443 default
+    assert "location ~*" not in conf
 
 
 def test_fail2ban_exploit_jail():
     jail = (ROOT / "deploy" / "fail2ban" / "jail.d" / "synapse.local").read_text(encoding="utf-8")
     assert "[synapse-exploit]" in jail and "bantime   = 1w" in jail.split("[synapse-exploit]")[1]
+    # Lê as portas 443 e 80 (logpath com continuação indentada)
+    exploit = jail.split("[synapse-exploit]")[1]
+    assert "/var/log/nginx/synapse_access.log\n            /var/log/nginx/synapse_access80.log" in exploit
     flt = (ROOT / "deploy" / "fail2ban" / "filter.d" / "synapse-exploit.conf").read_text(encoding="utf-8")
-    assert "^<HOST> - " in flt and "@fs/" in flt
+    assert "<HOST> - " in flt and "@fs/" in flt
     inst = (ROOT / "scripts" / "install_protection.sh").read_text(encoding="utf-8")
     assert "filter.d/synapse-exploit.conf" in inst
+    assert "filter.d/synapse-scan.conf" in inst
 
 
 def test_fail2ban_exploit_filter_matches(tmp_path):

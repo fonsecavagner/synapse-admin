@@ -713,8 +713,26 @@ if [[ "$FIREWALL" == "ufw" ]]; then apply_ufw; else apply_iptables; fi
 ensure_jail_logs() {
   # Cria (sem truncar) todos os logpath das jails. O fail2ban com backend
   # polling recusa iniciar se algum arquivo ainda não existe.
-  local jail=/etc/fail2ban/jail.d/synapse.local f
-  while IFS='=' read -r _ lp; do
+  # logpath pode ter continuação (linhas seguintes indentadas), ex.:
+  #   logpath = /var/log/nginx/synapse_access.log
+  #             /var/log/nginx/synapse_access80.log
+  local jail=/etc/fail2ban/jail.d/synapse.local f lp cur=""
+  local -a entries=()
+  if [[ -r "$jail" ]]; then
+    while IFS= read -r line; do
+      if [[ "$line" =~ ^[[:space:]]*logpath[[:space:]]*= ]]; then
+        [[ -n "$cur" ]] && entries+=("$cur")
+        cur="${line#*=}"
+      elif [[ -n "$cur" && "$line" =~ ^[[:space:]]+[^[:space:]#=\[] ]]; then
+        cur+=" $line"
+      elif [[ -n "$line" && ! "$line" =~ ^[[:space:]] ]]; then
+        [[ -n "$cur" ]] && entries+=("$cur")
+        cur=""
+      fi
+    done < "$jail"
+    [[ -n "$cur" ]] && entries+=("$cur")
+  fi
+  for lp in "${entries[@]}"; do
     lp="${lp%%#*}"
     for f in $lp; do
       [[ "$f" == /* ]] || continue
@@ -726,12 +744,12 @@ ensure_jail_logs() {
       fi
       say "  log da jail garantido: $f"
     done
-  done < <(grep -E '^[[:space:]]*logpath[[:space:]]*=' "$jail" 2>/dev/null || true)
+  done
 }
 
 install_fail2ban() {
   command -v fail2ban-client >/dev/null 2>&1 || run apt-get install -y fail2ban
-  for f in filter.d/synapse-security.conf filter.d/synapse-agent.conf filter.d/synapse-nginx.conf filter.d/synapse-exploit.conf jail.d/synapse.local; do
+  for f in filter.d/synapse-security.conf filter.d/synapse-agent.conf filter.d/synapse-nginx.conf filter.d/synapse-exploit.conf filter.d/synapse-scan.conf jail.d/synapse.local; do
     backup_path "/etc/fail2ban/${f}"
     if [[ $DRY_RUN -eq 0 ]]; then
       install -D -m 0644 "${DEPLOY}/fail2ban/${f}" "/etc/fail2ban/${f}"

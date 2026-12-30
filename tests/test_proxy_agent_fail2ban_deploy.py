@@ -40,7 +40,9 @@ def test_nginx_template_proxies_agent_without_path_rewrite():
     text = (DEPLOY / "nginx" / "synapse-admin.conf").read_text(encoding="utf-8")
     block = text[text.index("# BEGIN synapse-agent-proxy"):text.index("# END synapse-agent-proxy")]
     assert re.search(r"location\s+/api/agent/\s*\{", block)
-    assert re.search(r"proxy_pass\s+https://127\.0\.0\.1:8766;", block)  # sem caminho
+    # 1.6.43: upstream próprio (keepalive com a API), ainda sem caminho
+    assert re.search(r"proxy_pass\s+https://synapse_agent_api;", block)
+    assert re.search(r"server\s+127\.0\.0\.1:8766\s+max_conns=", text)
     assert re.search(r"client_max_body_size\s+4m;", block)
     assert "auth_request" not in block and "session" not in block
     assert ".well-known/acme-challenge/" in text  # desafio Let's Encrypt na porta 80
@@ -55,7 +57,7 @@ def test_rendered_config_is_valid_nginx(tmp_path, with_agent):
         out = subprocess.run(["sed", r"/^[[:space:]]*# BEGIN synapse-agent-proxy$/,/^[[:space:]]*# END "
                               r"synapse-agent-proxy$/d", str(DEPLOY / "nginx" / "synapse-admin.conf")],
                              capture_output=True, text=True, check=True).stdout
-        assert "/api/agent/" not in out and "BEGIN synapse-agent-proxy" not in out
+        assert "proxy_pass https://synapse_agent_api" not in out and "synapse_agent_conn 3" not in out and "BEGIN synapse-agent-proxy" not in out
     if not shutil.which("nginx"):
         pytest.skip("nginx não instalado")
     cert = tmp_path / "server.crt"

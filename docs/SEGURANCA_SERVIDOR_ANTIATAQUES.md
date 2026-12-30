@@ -59,7 +59,8 @@ Depois desta versão, a proteção existe em cinco camadas (aplicação, transpo
 | API de agentes: fila do socket | 512 | `SYNAPSE_AGENT_API_BACKLOG` |
 | API de agentes: corpo | 2 MiB, profundidade 24, até 20 000 valores | — |
 | API de agentes: salto de sequência | 10 000 | `MAX_SEQ_JUMP` (código) |
-| nginx (modo proxy) | `limit_req 30r/s burst 60 nodelay`, `limit_conn 40` por IP, agentes `10r/s burst 20` | `deploy/nginx/synapse-admin.conf` |
+| nginx (modo proxy), navegador | `location /`: `limit_req 15r/s burst 60 nodelay` e `limit_conn 30` por IP (gateway: 4r/s) | `deploy/nginx/synapse-admin.conf` |
+| nginx (modo proxy), agentes (`/api/agent/`) | perfil 600: `limit_req 40r/s burst 600 nodelay`, `limit_conn 300` por IP, upstream `max_conns=256` com keepalive | `deploy/nginx/synapse-admin.conf` + `scripts/tune_for_agents.sh` |
 | iptables (opção do instalador) | 60 novas conexões SYN/s por origem, 80 conexões simultâneas por IP, ICMP 10/s | `install_protection.sh` |
 | sysctl | SYN cookies, backlog 4096, `somaxconn` 4096 | `deploy/sysctl/90-synapse-hardening.conf` |
 
@@ -81,12 +82,45 @@ Pouco depois do servidor ficar público, um IP (15.204.221.106, OVH, fora do Bra
 
 **Efeito no Synapse:** nenhum dado vazou. O Synapse é Streamlit atrás do nginx e não tem Vite nem Next.js; o nginx encaminhou os pedidos ao painel, que devolveu a página inicial (200, ~2,9 KB compactados) em vez do conteúdo de `/proc/self/environ`. Não houve execução de código. Os riscos reais eram (1) cada pedido custava CPU do Python, (2) o scanner mapeava o servidor e podia voltar com outro exploit e (3) a jail `synapse-nginx` só bane 400/403/404/429/444 — como as sondas respondiam 200, o IP não seria banido.
 
-**Bloqueio (pacotes a partir deste):**
-- nginx: `location ~* "(...|@fs|@id|@vite|__vite|_next|__next|/proc/(self|...)|/\.env|/\.git|wp-(admin|...)|.php|actuator|...)" { return 444; }` antes de qualquer outra regra. Fecha a conexão sem resposta; testado com os pedidos do ataque (444) e com rotas legítimas (`/`, `/?page=2`, `/_stcore/host-config`, `/~/+/media/...`, `/static/...`, `/chamados?id=`): 200.
-- fail2ban: jail `synapse-exploit` (filtro `synapse-exploit.conf`, log `synapse_access.log`), 2 ocorrências em 10 min = banimento de 1 semana em todas as portas (e o `recidive` amplia reincidência). O filtro reconhece 25 dos 28 pedidos do ataque e nenhuma rota legítima.
-- O IP do ataque deve ser banido imediatamente: `sudo fail2ban-client set synapse-exploit banip 15.204.221.106`.
+**Bloqueio (1.6.43):**
+- nginx: um mapa `$synapse_probe` (`deploy/nginx/synapse-http.conf`) com os caminhos de outros produtos e exploits (`@fs`, `@id`, `@vite`, `__vite`, `import.meta`, `_next`, `__next`, `/proc/self`, `/\.env`, `/\.git`, `/\.svn`, `/\.hg`, `wp-*`, `xmlrpc.php`, `*.php`, `phpmyadmin`, `actuator`, `cgi-bin`, `server-status`, `hnap1`, `boaform`, `/etc/passwd`, `vendor/phpunit`, `../`, `wordpress`, `mu-plugins`, `configuration.php`, `_lilith`). Ele é avaliado com `if ($synapse_probe) { return 444; }` no nível do server: porta 80, porta 443 do domínio e porta 443 padrão (IP/outro nome, que devolve 421). O nginx fecha sem resposta e a linha `status=444` vai para os logs. Testado com curl: sondas 444; rotas legítimas (`/`, `/?page=2`, `/chamados?id=`, `/_stcore/host-config`, `/_stcore/health`, `/~/+/media/...`, `/static/...`) 200; HTTP 308 para HTTPS; desafio ACME do Let's Encrypt servido na 80.
+- fail2ban: jail `synapse-exploit` (filtro `synapse-exploit.conf`), 2 ocorrências em 10 min = banimento de 1 semana em todas as portas (e o `recidive` amplia a reincidência). O filtro reconhece os 25 pedidos do ataque e nenhuma rota legítima.
+- **Atenção ao formato do log.** No formato `synapse_sec` (443) a data vem como `[29/Dec/2026 21:51:44 +0000]`; no combined (80) vem `[29/Dec/2026:21:51:44 -0300]`. Os filtros aceitam os dois e um prefixo opcional do syslog.
+- **Regras por comportamento, não por IP.** Os IPs de varredura mudam a cada dia; por isso nenhuma regra depende de endereço fixo:
+  - `synapse-exploit` (1 semana): pediu caminho de outro produto ou de exploit (lista acima).
+  - `synapse-scan` (1 semana, todas as portas): TLS ClientHello (`\x16\x03`) enviado à porta 80, `CONNECT host:porta` (proxy aberto), `GET http://outro-site`, `/MGLNDD_...` (bot) ou método que o Synapse nunca usa (PUT, DELETE, TRACE, PROPFIND, PRI...).
+  - `synapse-nginx` (4 h): muitas respostas de erro num intervalo curto (400, 403, 404, 405, 421, 429, 444) — pega a varredura lenta.
+  - `synapse-security` / `synapse-agent-auth`: falhas de senha/MFA e de agente (inalteradas).
+  - `recidive` (1 semana): quem for banido 3 vezes.
+- As jails `synapse-exploit`, `synapse-scan` e `synapse-nginx` leem **os dois logs**: `/var/log/nginx/synapse_access.log` (443) e `/var/log/nginx/synapse_access80.log` (80). O instalador cria os arquivos das jails (inclusive os `logpath` escritos em várias linhas).
 
-**Para o administrador:** confirme que o Streamlit não expõe `enableStaticServing`/`baseUrlPath` com caminhos arbitrários (o padrão do Synapse não usa), mantenha o nginx como única porta pública e confira `/var/log/nginx/synapse_access.log` para `status=444` depois da atualização.
+**Para o administrador:** mantenha o nginx como única porta pública, confira `status=444` e `status=429` em `/var/log/nginx/synapse_access80.log` e `/var/log/nginx/synapse_access.log`, e rode `sudo python3 scripts/analyze_access_log.py --hours 24` para a revisão diária (seção 5.2).
+
+### 5.2 Varredura da porta 80 e análise dos logs (1.6.43)
+
+Depois da abertura pública, a porta 80 recebeu dezenas de varreduras em poucas horas (log de 29–30/12/2026). Nenhuma era usuário: todas pediram coisas que o Synapse não tem, enviaram protocolo errado ou se identificaram como ferramenta de varredura.
+
+| Comportamento | Exemplos do log | Efeito antes de 1.6.43 | Regra que trata |
+|---|---|---|---|
+| TLS na porta 80 | `\x16\x03\x01...` (69.164.216.75, 212.102.40.218, 172.236.228.197, 147.185.132.106, 185.242.226.112) | 400 e 308; nunca chega ao painel | `synapse-scan` |
+| Proxy aberto | `CONNECT ip.ifconfig.dpdns.org:443` (138.2.225.106) | 308; o Synapse não é proxy | `synapse-scan` |
+| Bot de "Minecraft" | `MGLNDD_147.224.247.195_80` (51.8.81.40) | 400 | `synapse-scan` |
+| Repositório exposto | `/.git/config`, `/.git/HEAD`, `/.svn/*`, `/.hg/*` (45.138.12.88, 45.130.203.151) | 308/400 | mapa `$synapse_probe` + `synapse-exploit` |
+| Outros produtos | `/actuator/health` (zgrab, 20.40.233.159), `/wordpress/`, `/wp-login.php`, `/version` | 308/400 | idem |
+| Navegador falso em nuvem | `GET /` com User-Agent `zgrab`, Palo Alto, "Chrome/153" inexistente (OVH, DigitalOcean, Oracle, Azure, GCP, Tencent) | 308/400 | `synapse-nginx` (volume) e analisador |
+
+**Analisador de logs (`scripts/analyze_access_log.py`).** Lê os logs do nginx (443, 80, `access.log` e `error.log` quando existirem) e classifica cada IP por comportamento: **malicioso** (sonda, TLS na 80, proxy aberto, MGLNDD, método inválido), **suspeito** (User-Agent de varredor ou só erros sem página legítima) ou **normal**. Buscadores legítimos (Googlebot, Bingbot, DuckDuckBot, Yandex...) não são sinalizados. O IP de conexão válida do administrador pode ser indicado com `--trust IP`: ele aparece como **válido** e o analisador lista os erros de sistema dele (5xx, 403, 421).
+
+```bash
+sudo python3 scripts/analyze_access_log.py                    # visão geral
+sudo python3 scripts/analyze_access_log.py --hours 24         # últimas 24 h
+sudo python3 scripts/analyze_access_log.py --trust 203.0.113.10   # conexão válida: erros de sistema
+sudo python3 scripts/analyze_access_log.py --json > relatorio.json
+sudo python3 scripts/analyze_access_log.py --ban              # mostra os comandos de ban
+sudo python3 scripts/analyze_access_log.py --ban --yes        # bane os maliciosos na jail certa
+```
+
+**Conexão válida do administrador.** No log enviado, o único IP do administrador (201.18.143.103) teve dois pedidos às 21:51:44: `GET /_stcore/health` com **403** e `GET /_stcore/host-config` com 200. Não era ataque nem erro do navegador: o nginx da versão anterior não encaminhava `/_stcore/health`, e o Streamlit mostrava "Cannot connect to Streamlit (HTTP status: 403)". Foi corrigido na 1.6.42 (`location = /_stcore/health` encaminhado ao Streamlit e testado); depois de atualizar o nginx, o pedido volta 200. Nenhum outro erro de sistema apareceu para esse IP.
 
 ## 6. Roubo de dados
 
@@ -189,6 +223,34 @@ Regras práticas:
 - Os itens monitorados por host (serviços, discos e plugins) aumentam o tamanho da telemetria, mas não a frequência de envio.
 - Retenção maior aumenta o disco na mesma proporção: cerca de 1 KB por amostra. Com 800 agentes, são 1 440 amostras por dia por agente, ou cerca de 1,15 GB por dia.
 - Deixe 50% de folga de CPU para o pico de reconexão.
+
+### 9.4 Dimensionamento para 600 a 2000+ agentes (`scripts/tune_for_agents.sh`)
+
+A instalação já sai dimensionada para **600 agentes**. Para outro volume, rode no servidor (como root) o perfil desejado; o script faz backup de cada arquivo em `/root/synapse-tune-backup-<data>/`, valida com `nginx -t` (e desfaz se falhar), aplica e recarrega os serviços.
+
+```bash
+sudo bash scripts/tune_for_agents.sh 800        # ou 1000, 1200, 2000, 2000+
+sudo bash scripts/tune_for_agents.sh 1200 --dry-run   # só mostra
+sudo bash scripts/tune_for_agents.sh --show           # perfil em uso
+sudo bash scripts/tune_for_agents.sh --bench 1200     # 1200 conexões simultâneas na API (saúde)
+curl -sk https://127.0.0.1:8766/api/agent/v1/health   # {"status":"ok",...}
+```
+
+| Agentes | nginx `limit_req` por IP (r/s, burst) | `limit_conn` por IP | upstream `max_conns`/keepalive | threads / conexões / fila da API | `worker_connections` | `max_connections` (PG) | RAM sugerida | `MemoryMax` do serviço |
+|---|---|---|---|---|---|---|---|---|
+| **600 (padrão)** | 40 / 600 | 300 | 256 / 64 | 64 / 512 / 1024 | 8192 | 100 | 8 GB | 6G |
+| 800 | 50 / 800 | 400 | 512 / 64 | 96 / 768 / 2048 | 12288 | 120 | 12 GB | 8G |
+| 1000 | 60 / 1000 | 500 | 512 / 128 | 128 / 1024 / 2048 | 16384 | 150 | 16 GB | 10G |
+| 1200 | 70 / 1200 | 600 | 768 / 128 | 160 / 1280 / 4096 | 20480 | 175 | 16–20 GB | 12G |
+| 2000 | 120 / 2000 | 1000 | 1024 / 256 | 256 / 2048 / 4096 | 30720 | 250 | 24–32 GB | 20G |
+| 2000+ (2500) | 150 / 2500 | 1500 | 1536 / 256 | 384 / 4096 / 8192 | 40960 | 400 | 48 GB+ ou banco à parte | 32G |
+
+- **Por que os limites são por IP e altos:** num escritório atrás de um NAT, todos os agentes chegam pelo mesmo IP público a cada 60 s (600 agentes = 10 pedidos/s no pior caso, mais os pareamentos em lote). Os limites do navegador (`limit_conn 30`, `15r/s`) continuam iguais e agora valem só para `location /` e `/_stcore/health`.
+- **Keepalive com a API:** `/api/agent/` usa o upstream `synapse_agent_api` (TLS local, `Connection ""`), evitando um handshake TLS por telemetria.
+- **Kernel:** `91-synapse-agents.conf` ajusta `somaxconn`, `tcp_max_syn_backlog`, `netdev_max_backlog`, `fs.file-max`, `nf_conntrack_max` (agentes banidos ficam meses) e `vm.swappiness`.
+- **systemd:** drop-in `80-agents.conf` com `SYNAPSE_AGENT_API_WORKERS`, `_MAX_CONNECTIONS`, `_BACKLOG`, `LimitNOFILE` e `MemoryMax`.
+- **PostgreSQL/TimescaleDB:** `conf.d/zz-synapse-agents.conf` calcula `shared_buffers` (25% da RAM), `effective_cache_size` (60%), `work_mem`, `maintenance_work_mem`, workers paralelos e `timescaledb.max_background_workers` (16–32) para compressão e retenção. `max_connections` só vale depois de `systemctl restart postgresql` (use `--yes-db` para reiniciar já).
+- **Acima de 2000:** mantenha o banco em outro host (ver INSTALACAO §PostgreSQL) e rode o perfil `2000+` no servidor web; a RAM do serviço e o pool do banco escalam juntos.
 
 ## 10. Onde ficam os logs do Synapse
 

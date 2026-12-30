@@ -6,10 +6,19 @@
 #   - senha/MFA do Synapse (/var/log/synapse-admin/security.log; jail synapse-security)
 #   - API de agentes (/var/log/synapse-admin/security.log, eventos agent_*; jail synapse-agent-auth)
 # O install_protection.sh troca o logpath se o .env usar SYNAPSE_LOG_DIR/SYNAPSE_SECURITY_LOG.
-#   - acesso web (nginx: 400/403/404/405/429/444; jail synapse-nginx)
-#   - varredura de exploits (jail synapse-exploit: 2 tentativas em 10 min = 1 semana)
+#   - acesso web (nginx: 400/403/404/405/421/429/444; jail synapse-nginx)
+#   - varredura de exploits (jail synapse-exploit: 2 em 10 min = 1 semana)
+#   - protocolo errado/método não usado (jail synapse-scan: TLS na porta 80,
+#     CONNECT, MGLNDD, proxy absoluto, TRACE/PUT/DELETE...; 2 em 1 h = 1 semana)
 #   - SSH
 # e bane reincidentes por uma semana.
+#
+# Todas as regras são por COMPORTAMENTO (padrão da requisição, taxa de erro),
+# não por lista de IPs: os IPs de varredura mudam o tempo todo.
+#
+# Leem os DOIS logs do nginx: synapse_access.log (443, formato synapse_sec) e
+# synapse_access80.log (80, combined). O install_protection.sh ajusta os
+# caminhos; mantenha cada logpath alinhado (indentação = continuação).
 
 [DEFAULT]
 bantime   = 1h
@@ -44,6 +53,7 @@ enabled   = true
 port      = http,https
 filter    = synapse-nginx
 logpath   = /var/log/nginx/synapse_access.log
+            /var/log/nginx/synapse_access80.log
 maxretry  = 40
 findtime  = 5m
 bantime   = 4h
@@ -53,9 +63,24 @@ enabled   = true
 port      = http,https
 filter    = synapse-exploit
 logpath   = /var/log/nginx/synapse_access.log
+            /var/log/nginx/synapse_access80.log
 maxretry  = 2
 findtime  = 10m
 bantime   = 1w
+# Quem pede @fs/.git/.php não é usuário legítimo: banir todas as portas
+# (inclusive a 8766 da API de agentes, que não passa pelo nginx).
+banaction = iptables-allports
+
+[synapse-scan]
+enabled   = true
+port      = http,https
+filter    = synapse-scan
+logpath   = /var/log/nginx/synapse_access80.log
+            /var/log/nginx/synapse_access.log
+maxretry  = 2
+findtime  = 1h
+bantime   = 1w
+banaction = iptables-allports
 
 [sshd]
 enabled   = true

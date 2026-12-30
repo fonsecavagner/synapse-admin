@@ -785,6 +785,16 @@ class AgentHandler(BaseHTTPRequestHandler):
         if parsed.query or parsed.fragment:
             self._respond(404, {"error": "not_found"})
             return
+        if parsed.path == "/api/agent/v1/health":
+            # Saúde da API para nginx/systemd e scripts/tune_for_agents.sh --bench.
+            # Não toca no banco e não expõe dados (só "ok" e a contagem de threads
+            # livres). Chega até aqui só quem completou o TLS.
+            self._respond(200, {
+                "status": "ok",
+                "service": "agent_api",
+                "free_slots": getattr(self.server._request_slots, "_value", 0),
+            })
+            return
         parts = parsed.path.strip("/").split("/")
         if len(parts) != 7 or parts[:4] != ["api", "agent", "v1", "releases"]:
             self._respond(404, {"error": "not_found"})
