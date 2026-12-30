@@ -346,13 +346,21 @@ fi
 
 echo "Nenhum par de certificado/chave foi encontrado; iniciando sem TLS apenas para configuração local inicial."
 echo "O serviço ficará limitado a 127.0.0.1. Configure o certificado como administrador e reinicie antes de permitir acesso pela rede."
-export SESSION_COOKIE_GATEWAY_ALLOWED_ORIGIN="${SESSION_COOKIE_GATEWAY_ALLOWED_ORIGIN:-http://127.0.0.1:${PORT}}"
-export SESSION_COOKIE_GATEWAY_URL="${SESSION_COOKIE_GATEWAY_URL:-http://127.0.0.1:${SESSION_COOKIE_GATEWAY_PORT}}"
+# Modo local sem TLS: o .env protegido tem origens https://<domínio> (públicas).
+# O gateway recusa iniciar com Secure=false e origem https, e o acesso aqui é
+# só por http://127.0.0.1:8501, então as origens são forçadas para o loopback.
+export SESSION_COOKIE_GATEWAY_ALLOWED_ORIGIN="http://127.0.0.1:${PORT}"
+export SESSION_COOKIE_GATEWAY_URL="http://127.0.0.1:${SESSION_COOKIE_GATEWAY_PORT}"
 export SESSION_COOKIE_GATEWAY_BIND="127.0.0.1" SESSION_COOKIE_GATEWAY_PORT SESSION_COOKIE_SECURE=false
+rotate_private_log "${SESSION_COOKIE_GATEWAY_LOG}"
 "${PYTHON}" "${PROJECT_DIR}/session_cookie_gateway.py" >>"${SESSION_COOKIE_GATEWAY_LOG}" 2>&1 &
 SESSION_COOKIE_GATEWAY_PID=$!
 if ! wait_for_session_gateway; then
   echo "ERRO: gateway de sessão local não ficou pronto; Streamlit não será iniciado." >&2
+  echo "Últimas linhas de ${SESSION_COOKIE_GATEWAY_LOG}:" >&2
+  tail -n 8 "${SESSION_COOKIE_GATEWAY_LOG}" 2>/dev/null >&2 || true
+  echo "Crie o certificado TLS (sudo bash scripts/install_protection.sh, aceite o autoassinado de 365 dias ou use Let's Encrypt) e reinicie." >&2
+  kill -TERM "${SESSION_COOKIE_GATEWAY_PID}" 2>/dev/null || true
   exit 1
 fi
 export SYNAPSE_STREAMLIT_BIND="127.0.0.1" SYNAPSE_HSTS_ENABLED=0

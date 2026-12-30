@@ -370,6 +370,7 @@ def main(argv=None):
         with FileLock(str(lock_path)):
             if args.once:
                 run_once(db_path, app_key, logger, dedicated_key=dedicated_key); return 0
+            last_error = None   # evita repetir o mesmo erro a cada 30 s
             while True:
                 try:
                     config = load_config(db_path, app_key)
@@ -377,10 +378,21 @@ def main(argv=None):
                     try: last_run = dt.datetime.fromisoformat(saved["last_run"])
                     except (KeyError, ValueError, TypeError): last_run = None
                     if due_now(config, last_run=last_run): run_once(db_path, app_key, logger, dedicated_key=dedicated_key)
+                    last_error = None
                 except WorkerError as exc:
                     if str(exc) != "automatic backup config missing":
-                        logger.emit("backup_error", type=type(exc).__name__)
-                except Exception as exc: logger.emit("backup_error", type=type(exc).__name__)
+                        if last_error != type(exc).__name__:
+                            logger.emit("backup_error", type=type(exc).__name__)
+                        last_error = type(exc).__name__
+                except Exception as exc:
+                    # No primeiro boot o banco ainda não tem as tabelas (o
+                    # painel as cria ao iniciar): espera sem poluir o journal.
+                    name = type(exc).__name__
+                    transient = "UndefinedTable" in name or "does not exist" in str(exc)
+                    if last_error != name:
+                        if transient: logger.emit("backup_waiting_schema", type=name)
+                        else: logger.emit("backup_error", type=name)
+                    last_error = name
                 time.sleep(30)
     except Exception as exc:
         logger.emit("backup_error", type=type(exc).__name__); return 1

@@ -436,10 +436,11 @@ ensure_self_signed_cert() {
   warn "  falha ao gerar o certificado; veja ${LOG_FILE}"
   return 1
 }
-if [[ "$MODE" == "direct" || "$NGINX_CERT_KIND" == "own" ]]; then
-  info "Certificado TLS (primeiro uso)"
-  ensure_self_signed_cert || true
-fi
+# Sempre: o launcher (Streamlit 8501 e gateway 8767) precisa de um par TLS,
+# inclusive no modo Let's Encrypt (o nginx fala HTTPS com 127.0.0.1 e não
+# verifica esse certificado). Antes, com Let's Encrypt, a 8501 não subia.
+info "Certificado TLS interno do launcher (primeiro uso)"
+ensure_self_signed_cert || true
 
 # ---------------------------------------------------------------- Let's Encrypt
 open_port_now() {
