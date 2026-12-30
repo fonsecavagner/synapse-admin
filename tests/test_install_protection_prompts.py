@@ -233,3 +233,43 @@ def test_nginx_health_not_blocked():
     block = block[: block.index("}")]
     assert "proxy_pass https://synapse_streamlit" in block
     assert "deny all" not in block
+
+
+def test_nginx_blocks_exploit_probes():
+    """Worm React2Shell/Lilith pediu /@fs/proc/self/environ e recebeu 200 (index)."""
+    conf = (ROOT / "deploy" / "nginx" / "synapse-admin.conf").read_text(encoding="utf-8")
+    line = next(l for l in conf.splitlines() if l.strip().startswith("location ~*") and "@fs" in l)
+    assert "return 444" in conf[conf.index(line): conf.index(line) + 400]
+    for probe in ("@fs", "@id", "_next", "__vite", "/proc/(self", "/\\.env", "wp-(admin", "\\.php", "actuator", "etc/passwd"):
+        assert probe in line, probe
+    # nenhuma rota legítima do Streamlit fica no bloqueio
+    for legit in ("_stcore", "static", "~/"):
+        assert legit not in line
+
+
+def test_fail2ban_exploit_jail():
+    jail = (ROOT / "deploy" / "fail2ban" / "jail.d" / "synapse.local").read_text(encoding="utf-8")
+    assert "[synapse-exploit]" in jail and "bantime   = 1w" in jail.split("[synapse-exploit]")[1]
+    flt = (ROOT / "deploy" / "fail2ban" / "filter.d" / "synapse-exploit.conf").read_text(encoding="utf-8")
+    assert "^<HOST> - " in flt and "@fs/" in flt
+    inst = (ROOT / "scripts" / "install_protection.sh").read_text(encoding="utf-8")
+    assert "filter.d/synapse-exploit.conf" in inst
+
+
+def test_fail2ban_exploit_filter_matches(tmp_path):
+    import shutil
+    import tempfile
+    rx = shutil.which("fail2ban-regex")
+    if not rx:
+        import pytest
+        pytest.skip("fail2ban-regex não instalado")
+    log = tmp_path / "a.log"
+    log.write_text(
+        '15.204.221.106 - [29/Dec/2026:21:51:44 -0300] "GET /@fs/proc/self/environ HTTP/1.1" status=200 body_bytes=2943 req_time=0.042 "-"\n'
+        '15.204.221.106 - [29/Dec/2026:21:51:45 -0300] "GET /console/@fs/proc/self/environ HTTP/1.1" status=200 body_bytes=2943 req_time=0.042 "-"\n'
+        '10.0.0.2 - [29/Dec/2026:21:51:45 -0300] "GET /chamados?id=3 HTTP/2.0" status=200 body_bytes=100 req_time=0.01 "-"\n'
+        '10.0.0.2 - [29/Dec/2026:21:51:45 -0300] "GET /_stcore/host-config HTTP/2.0" status=200 body_bytes=100 req_time=0.01 "-"\n'
+    )
+    r = subprocess.run([rx, str(log), str(ROOT / "deploy" / "fail2ban" / "filter.d" / "synapse-exploit.conf")],
+                       capture_output=True, text=True)
+    assert "2 matched, 2 missed" in r.stdout, r.stdout[-800:]

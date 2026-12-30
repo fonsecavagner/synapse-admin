@@ -75,6 +75,19 @@ Depois desta versão, a proteção existe em cinco camadas (aplicação, transpo
 - **systemd:** o serviço roda como usuário `synapse`, sem root, com `NoNewPrivileges=yes`, `ProtectSystem=strict` (sistema de arquivos somente leitura, exceto `/opt/Synapse`), `ProtectHome=yes`, `PrivateTmp=yes`, `CapabilityBoundingSet=` vazio, `RestrictAddressFamilies` limitado, `SystemCallFilter=@system-service` sem as syscalls privilegiadas, `MemoryDenyWriteExecute=yes`, `MemoryMax=6G`, `TasksMax` e `CPUQuota=600%`.
 - **AppArmor (opcional):** perfil `opt.Synapse.app.py` em modo complain, para observar e depois impor regras de arquivos.
 
+### 5.1 Varredura do worm "React2Shell"/Lilith (log de 29/12/2026)
+
+Pouco depois do servidor ficar público, um IP (15.204.221.106, OVH, fora do Brasil) fez 26 pedidos em poucos segundos: `/@fs/proc/self/environ`, `/console/@fs/...`, `/app/@fs/...`, `/admin/@fs/...`, `/vite/@id/__vite-browser-external:...` e uma URL gigante com código JavaScript (payload `_lilith_v3`, assinatura `Root=1-v39-...` e cabeçalho `x-amzn-trace-id`). São as assinaturas do worm que explora o React2Shell (CVE-2025-55182, React Server Components) e o `@fs` do servidor de desenvolvimento Vite; ele espalha backdoors (Lilith / GHOSTRAT) em servidores Node.js/Next.js/Vite.
+
+**Efeito no Synapse:** nenhum dado vazou. O Synapse é Streamlit atrás do nginx e não tem Vite nem Next.js; o nginx encaminhou os pedidos ao painel, que devolveu a página inicial (200, ~2,9 KB compactados) em vez do conteúdo de `/proc/self/environ`. Não houve execução de código. Os riscos reais eram (1) cada pedido custava CPU do Python, (2) o scanner mapeava o servidor e podia voltar com outro exploit e (3) a jail `synapse-nginx` só bane 400/403/404/429/444 — como as sondas respondiam 200, o IP não seria banido.
+
+**Bloqueio (pacotes a partir deste):**
+- nginx: `location ~* "(...|@fs|@id|@vite|__vite|_next|__next|/proc/(self|...)|/\.env|/\.git|wp-(admin|...)|.php|actuator|...)" { return 444; }` antes de qualquer outra regra. Fecha a conexão sem resposta; testado com os pedidos do ataque (444) e com rotas legítimas (`/`, `/?page=2`, `/_stcore/host-config`, `/~/+/media/...`, `/static/...`, `/chamados?id=`): 200.
+- fail2ban: jail `synapse-exploit` (filtro `synapse-exploit.conf`, log `synapse_access.log`), 2 ocorrências em 10 min = banimento de 1 semana em todas as portas (e o `recidive` amplia reincidência). O filtro reconhece 25 dos 28 pedidos do ataque e nenhuma rota legítima.
+- O IP do ataque deve ser banido imediatamente: `sudo fail2ban-client set synapse-exploit banip 15.204.221.106`.
+
+**Para o administrador:** confirme que o Streamlit não expõe `enableStaticServing`/`baseUrlPath` com caminhos arbitrários (o padrão do Synapse não usa), mantenha o nginx como única porta pública e confira `/var/log/nginx/synapse_access.log` para `status=444` depois da atualização.
+
 ## 6. Roubo de dados
 
 - **Em trânsito:** TLS 1.2+ (ou 1.3 no nginx) em todas as portas, HSTS, ciphers modernos (ECDHE com AES-GCM ou ChaCha20), sem compressão TLS (anti-CRIME). A telemetria dos agentes é cifrada ponta a ponta (X25519 + AES-GCM) e assinada (Ed25519), com chave própria por agente.

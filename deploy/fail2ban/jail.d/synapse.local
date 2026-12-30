@@ -6,7 +6,8 @@
 #   - senha/MFA do Synapse (/var/log/synapse-admin/security.log; jail synapse-security)
 #   - API de agentes (/var/log/synapse-admin/security.log, eventos agent_*; jail synapse-agent-auth)
 # O install_protection.sh troca o logpath se o .env usar SYNAPSE_LOG_DIR/SYNAPSE_SECURITY_LOG.
-#   - acesso web (nginx: 400/403/404/405/429/444)
+#   - acesso web (nginx: 400/403/404/405/429/444; jail synapse-nginx)
+#   - varredura de exploits (jail synapse-exploit: 2 tentativas em 10 min = 1 semana)
 #   - SSH
 # e bane reincidentes por uma semana.
 
@@ -46,6 +47,15 @@ logpath   = /var/log/nginx/synapse_access.log
 maxretry  = 40
 findtime  = 5m
 bantime   = 4h
+
+[synapse-exploit]
+enabled   = true
+port      = http,https
+filter    = synapse-exploit
+logpath   = /var/log/nginx/synapse_access.log
+maxretry  = 2
+findtime  = 10m
+bantime   = 1w
 
 [sshd]
 enabled   = true

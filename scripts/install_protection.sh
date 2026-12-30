@@ -731,7 +731,7 @@ ensure_jail_logs() {
 
 install_fail2ban() {
   command -v fail2ban-client >/dev/null 2>&1 || run apt-get install -y fail2ban
-  for f in filter.d/synapse-security.conf filter.d/synapse-agent.conf filter.d/synapse-nginx.conf jail.d/synapse.local; do
+  for f in filter.d/synapse-security.conf filter.d/synapse-agent.conf filter.d/synapse-nginx.conf filter.d/synapse-exploit.conf jail.d/synapse.local; do
     backup_path "/etc/fail2ban/${f}"
     if [[ $DRY_RUN -eq 0 ]]; then
       install -D -m 0644 "${DEPLOY}/fail2ban/${f}" "/etc/fail2ban/${f}"
