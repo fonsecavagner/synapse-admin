@@ -110,8 +110,68 @@ sshd_effective() { # arquivo key profundidade base
 
 json_no() { :; }
 
+web_config_check() { # usa listas SVC, DIR, KEY já validadas no agente
+  # Este kind verifica apenas diretivas simples em arquivos *.conf sob raízes
+  # conhecidas. Não executa apachectl/nginx, não consulta rede e não altera estado.
+  present=0; files=""; roots=""
+  left=$svcs
+  while [ -n "$left" ]; do
+    rec=${left%%$US*}; [ "$rec" = "$left" ] && left="" || left=${left#*$US}
+    case "$rec" in apache2|httpd|nginx) ;; *) continue;; esac
+    if [ -z "${SCA_ROOT:-}" ] && command -v "$rec" >/dev/null 2>&1; then present=1; fi
+    case "$rec" in
+      apache2|httpd) for b in /usr/sbin/apache2 /usr/sbin/httpd /usr/bin/apache2 /usr/bin/httpd /usr/local/apache2/bin/httpd; do [ -x "$(rootpath "$b")" ] && present=1; done;;
+      nginx) for b in /usr/sbin/nginx /usr/bin/nginx /usr/local/nginx/sbin/nginx; do [ -x "$(rootpath "$b")" ] && present=1; done;;
+    esac
+  done
+  left=$dirs
+  while [ -n "$left" ]; do
+    rec=${left%%$US*}; [ "$rec" = "$left" ] && left="" || left=${left#*$US}
+    case "$rec" in /etc/apache2|/etc/httpd|/etc/nginx) ;; *) continue;; esac
+    rp=$(rootpath "$rec")
+    [ -d "$rp" ] || continue
+    roots="$roots $rp"
+    # Diretórios/configs residuais não comprovam que o software está instalado.
+    found=$(find -L "$rp" -type f \( -name '*.conf' -o -name 'httpd.conf' \) 2>/dev/null | awk 'NR<=256')
+    files="$files $found"
+  done
+  if [ "$present" -eq 0 ]; then
+    result "$rid" UNKNOWN "Fora de escopo: Apache/Nginx não detectado neste host"
+    return
+  fi
+  [ -n "$(printf '%s' "$files" | tr -d '[:space:]')" ] || { result "$rid" UNKNOWN "Serviço detectado, mas arquivos .conf não estão acessíveis nas raízes suportadas"; return; }
+  fails=""; unknown=""; checked=0; left=$keys
+  while [ -n "$left" ]; do
+    rec=${left%%$US*}; [ "$rec" = "$left" ] && left="" || left=${left#*$US}
+    k=${rec%%$RS*}; exp=${rec#*$RS};
+    case "$k" in TraceEnable|ServerTokens|ServerSignature|server_tokens) ;; *) unknown="$unknown $k(critério não suportado)"; continue;; esac
+    seen=0; mismatch=""
+    for f in $files; do
+      [ -r "$f" ] || continue
+      vals_found=$(awk -v k="$(printf '%s' "$k" | tr 'A-Z' 'a-z')" '
+        /^[[:space:]]*#/ {next}
+        { line=$0; sub(/[[:space:]]*#.*/, "", line); gsub(/^[[:space:]]+|[[:space:]]+$/, "", line); n=split(line,a,/[[:space:]]+/); if (tolower(a[1])==k && n>=2) { v=tolower(a[2]); sub(/[;].*/, "", v); print v } }
+      ' "$f" 2>/dev/null)
+      for cur in $vals_found; do
+        seen=1; ok=0; old_ifs=$IFS; IFS='|'
+        for e in $exp; do [ "$cur" = "$(printf '%s' "$e" | tr 'A-Z' 'a-z')" ] && ok=1; done
+        IFS=$old_ifs
+        [ "$ok" -eq 1 ] || mismatch="$mismatch $f:$k=$cur"
+      done
+    done
+    if [ "$seen" -eq 0 ]; then unknown="$unknown $k(sem diretiva legível)"; continue; fi
+    checked=$((checked+1)); [ -n "$mismatch" ] && fails="$fails$mismatch"
+  done
+  if [ -n "$fails" ]; then result "$rid" FAIL "Diretivas fora do esperado:$fails"
+  elif [ -n "$unknown" ] || [ "$checked" -eq 0 ]; then result "$rid" UNKNOWN "Critério não totalmente observável:$unknown"
+  else result "$rid" PASS "Diretivas observadas correspondem aos valores esperados"; fi
+}
+
 run_rule() {
   case "$kind" in
+    web_config)
+      web_config_check
+      ;;
     sshd_value)
       cfg=$(rootpath "${file:-/etc/ssh/sshd_config}")
       if [ ! -r "$cfg" ]; then result "$rid" UNKNOWN "sshd_config indisponível ($cfg)"; return; fi

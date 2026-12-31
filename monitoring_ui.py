@@ -5047,6 +5047,29 @@ def render_monitoring_page(
                     else:
                         st.info("As métricas aparecerão quando a máquina enviar telemetria.")
 
+                _apps_exp = st.expander("Inventário de aplicativos instalados (Windows/macOS)", expanded=False)
+                if _apps_exp.open:
+                    with _apps_exp:
+                        try:
+                            _agent_payload = json.loads(str(latest.get("payload_json") or "{}")) if latest else {}
+                        except (TypeError, ValueError):
+                            _agent_payload = {}
+                        _apps = _agent_payload.get("applications") if isinstance(_agent_payload, dict) else None
+                        _app_rows = []
+                        if isinstance(_apps, list):
+                            for _app in _apps[:500]:
+                                if not isinstance(_app, dict):
+                                    continue
+                                _name = str(_app.get("name") or "").strip()[:256]
+                                if not _name:
+                                    continue
+                                _app_rows.append({"Aplicativo": _name, "Versão reportada": str(_app.get("version") or "")[:128]})
+                        if _app_rows:
+                            st.caption(f"{len(_app_rows)} aplicativos no último snapshot recebido ({_format_local_datetime(latest.get('collected_at'))}). Inventário informacional; não confirma instalação ativa, não verifica vulnerabilidades e não é enviado a SIEM/EDR.")
+                            st.dataframe(_app_rows, width="stretch", hide_index=True)
+                        else:
+                            st.info("Nenhum aplicativo foi reportado neste snapshot. O inventário é coletado pelo agente em Windows/macOS; versões antigas ou sistemas não suportados podem não enviar esta lista.")
+
                 with st.expander("Health check por máquina — funções principais", expanded=True):
                     health_rows = build_machine_health_checks(item)
                     hc1, hc2, hc3, hc4 = st.columns(4)

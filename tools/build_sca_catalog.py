@@ -7,6 +7,7 @@ Somente os mapeamentos explícitos abaixo são suportados; demais critérios sã
 """
 from __future__ import annotations
 import argparse, csv, json, re, subprocess, hashlib
+import sys
 from collections import Counter
 from pathlib import Path
 from datetime import date
@@ -14,13 +15,29 @@ import copy
 import yaml
 
 ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT.parent))
 SSG_URL='https://github.com/ComplianceAsCode/content'
 HK_URL='https://github.com/scipag/HardeningKitty'
 PRIORITY={'high':0,'medium':1,'low':2}
 PRODUCTS=[('ubuntu2204','U22'),('ubuntu2404','U24'),('rhel9','R9'),('debian12','D12')]
+MAX_UPSTREAM_BYTES=512*1024*1024
+MAX_UPSTREAM_FILES=250_000
+MAX_UPSTREAM_FILE_BYTES=32*1024*1024
 
 def run(*cmd,cwd=None):
     subprocess.run(cmd,cwd=cwd,check=True)
+
+def guard_upstream(path):
+    total=0; count=0
+    for base,dirs,files in __import__('os').walk(path):
+        # Git metadata also counts against the budget; do not follow symlinks.
+        dirs[:]=[d for d in dirs if not (Path(base)/d).is_symlink()]
+        for name in files:
+            item=Path(base)/name
+            if item.is_symlink(): continue
+            size=item.stat().st_size; count+=1; total+=size
+            if count>MAX_UPSTREAM_FILES or size>MAX_UPSTREAM_FILE_BYTES or total>MAX_UPSTREAM_BYTES:
+                raise ValueError('dados upstream excederam limite de tamanho/arquivos')
 
 def acquire(reuse=False):
     (ROOT/'upstream').mkdir(exist_ok=True)
@@ -34,6 +51,7 @@ def acquire(reuse=False):
             try: run('git','fetch','--depth','1',url,desired,cwd=p)
             except subprocess.CalledProcessError: run('git','fetch','origin',desired,cwd=p)
             run('git','checkout','--detach',desired,cwd=p)
+        guard_upstream(p)
 
 def load_yaml(text):
     # Jinja de regras pode afetar apenas documentação; os blocos de template/var não a usam.
@@ -461,8 +479,7 @@ def build_report(cv,validation):
     (ROOT/'REPORT.md').write_text('\n'.join(lines)+'\n')
 
 def validate(cv):
-    import importlib.util
-    spec=importlib.util.spec_from_file_location('sca_catalog','/tmp/synapse-activity-order-update/sca_catalog.py'); mod=importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+    import sca_catalog as mod
     result={}
     for p in cv.profiles:
         seen=set(); validated=[]

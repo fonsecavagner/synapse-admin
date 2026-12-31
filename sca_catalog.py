@@ -46,7 +46,7 @@ UNIX_KINDS = {
     "sshd_value", "file_perm", "login_defs", "keyfile", "sysctl", "passwd_uid0",
     "passwd_dup_uid", "passwd_empty_password", "passwd_system_shell", "suid_allowlist",
     "sgid_allowlist", "listen_ports", "services_disabled", "mac_enabled", "auditd_enabled",
-    "ntp_sync", "world_writable", "home_dir_perms", "log_persistent",
+    "ntp_sync", "world_writable", "home_dir_perms", "log_persistent", "web_config",
 }
 WINDOWS_KINDS = {
     "win_defender", "win_firewall", "win_smb1", "win_rdp", "win_guest", "win_password_policy",
@@ -124,6 +124,27 @@ def _validate_rule(raw: Any, os_key: str, seen: set[str]) -> dict[str, Any]:
     args = raw.get("args") or {}
     if not isinstance(args, dict):
         raise ValueError(f"regra {rid}: args deve ser objeto")
+    if kind == "web_config":
+        product = str(args.get("product") or "").lower()
+        if product not in {"apache", "nginx"}:
+            raise ValueError(f"regra {rid}: produto web_config inválido")
+        allowed = {
+            "apache": {"TraceEnable": {"off"}, "ServerTokens": {"prod", "productonly"}},
+            "nginx": {"server_tokens": {"off"}},
+        }[product]
+        keys = args.get("keys")
+        dirs = args.get("dirs")
+        services = args.get("services")
+        if os_key != "linux" or not isinstance(keys, dict) or not keys or any(k not in allowed for k in keys):
+            raise ValueError(f"regra {rid}: diretivas web_config não permitidas")
+        if any(not isinstance(v, list) or not v or any(str(x).lower() not in allowed[k] for x in v) for k, v in keys.items()):
+            raise ValueError(f"regra {rid}: valor esperado web_config não permitido")
+        product_dirs = {"apache": {"/etc/apache2", "/etc/httpd"}, "nginx": {"/etc/nginx"}}[product]
+        product_services = {"apache": {"apache2", "httpd"}, "nginx": {"nginx"}}[product]
+        if not isinstance(dirs, list) or not dirs or any(d not in product_dirs for d in dirs):
+            raise ValueError(f"regra {rid}: diretórios web_config não permitidos")
+        if not isinstance(services, list) or not services or any(s not in product_services for s in services):
+            raise ValueError(f"regra {rid}: serviços web_config não permitidos")
     return {
         "id": rid,
         "cis": str(raw.get("cis") or "")[:24],

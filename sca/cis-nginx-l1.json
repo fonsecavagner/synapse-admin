@@ -1,0 +1,41 @@
+{
+  "profile": "cis-nginx-l1",
+  "os": "linux",
+  "categories": ["server"],
+  "family": "cis",
+  "version": 1,
+  "benchmark": "CIS NGINX v3.0.0 · L1 Loadbalancer · subconjunto automatizado",
+  "upstream_version": "CIS NGINX v3.0.0 L1 Loadbalancer · public audit list",
+  "source": {
+    "url": "https://www.cisecurity.org/benchmark/nginx",
+    "commit": "",
+    "retrieved_at": "2026-12-31"
+  },
+  "description": "Subconjunto de regra L1 com evidência pública para configuração NGINX. O CIS lista versão 3.1.0 como atual; este perfil é derivado da lista pública de auditoria v3.0.0 e requer revisão contra o PDF v3.1.0 antes de ser considerado atual ou usado para alegar conformidade.",
+  "limitations": [
+    "Perfil selecionável pelo administrador; não é aplicado automaticamente a todos os hosts Linux.",
+    "A única regra incluída é CIS NGINX 2.5.1 de v3.0.0: server_tokens off. Não é cobertura completa de L1 nem de v3.1.0.",
+    "O coletor verifica diretivas explícitas em arquivos .conf legíveis sob /etc/nginx. Include fora dessa raiz, configuração gerada/argumentos de inicialização, contextos e caminhos alternativos podem não ser avaliados.",
+    "Serviço ausente, diretiva ausente ou configuração ilegível resulta em UNKNOWN, nunca em reprovação por ausência do produto."
+  ],
+  "rules": [
+    {
+      "id": "NGX-CIS-3.0-2.5.1-SERVER-TOKENS",
+      "cis": "2.5.1",
+      "title": "NGINX: desabilitar divulgação de versão",
+      "description": "server_tokens deve estar explicitamente definido como off.",
+      "severity": "medium",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "web_config",
+      "args": {
+        "product": "nginx",
+        "services": ["nginx"],
+        "dirs": ["/etc/nginx"],
+        "keys": {"server_tokens": ["off"]}
+      },
+      "remediation": "Revise a versão aplicável do CIS Benchmark e a configuração NGINX antes de alterar o serviço.",
+      "controls": []
+    }
+  ]
+}

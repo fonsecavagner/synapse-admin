@@ -23,6 +23,7 @@ import urllib.request
 from datetime import datetime, timedelta, UTC
 from typing import Any
 from collections.abc import Callable
+import sca_kev
 
 LOGGER = logging.getLogger("synapse_sca_vuln")
 
@@ -283,6 +284,21 @@ def _fresh(stamp: str, hours: int) -> bool:
     return datetime.now(UTC) - timedelta(hours=hours) < parsed
 
 
+def _within_window(stamp: str, reference: str, hours: int) -> bool:
+    """Compara timestamps de evento entre si (útil em replays e testes históricos)."""
+    try:
+        old = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+        current = datetime.fromisoformat(str(reference).replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if old.tzinfo is None:
+        old = old.replace(tzinfo=UTC)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=UTC)
+    age = (current - old).total_seconds()
+    return 0 <= age < max(1, int(hours)) * 3600
+
+
 def _sanitize_inventory(raw: Any) -> dict[str, Any] | None:
     if not isinstance(raw, dict):
         return None
@@ -365,6 +381,15 @@ def _vuln_details(
         try:
             info = summarize_vuln(getter(vuln_id))
         except (urllib.error.URLError, TimeoutError, OSError, ValueError):
+            if row:
+                # Stale-while-error: não rebaixa nem apaga um achado por indisponibilidade externa.
+                details[vuln_id] = {
+                    "severity": str(row["severity"] or "unknown"),
+                    "cvss": float(row["cvss"] or 0),
+                    "summary": str(row["summary"] or ""),
+                    "fixed": str(row["fixed_version"] or ""),
+                    "aliases": json.loads(row["aliases_json"] or "[]"),
+                }
             continue
         details[vuln_id] = info
         conn.execute(
@@ -443,18 +468,30 @@ def process_vuln_inventory(
     querier = querier or osv_query_batch
     getter = getter or osv_get_vuln
     collected_at = str(inventory["collected_at"] or "")
-    if collected_at and tconn.execute(
-        "SELECT 1 FROM vuln_runs WHERE machine_id=%s AND collected_at=%s LIMIT 1",
+    duplicate_run = tconn.execute(
+        "SELECT received_at FROM vuln_runs WHERE machine_id=%s AND collected_at=%s ORDER BY received_at DESC,id DESC LIMIT 1",
         (int(machine_id), collected_at),
-    ).fetchone():
-        # O agente reenvia o último inventário em toda telemetria. Já consultado no OSV:
-        # repetir geraria eventos falsos e consultas externas a cada ciclo.
+    ).fetchone() if collected_at else None
+    if duplicate_run and _within_window(str(duplicate_run["received_at"] or ""), received_at, 12):
+        # Reavalia a cada 12h para incorporar novos dados OSV/KEV sem consultar por heartbeat.
         states = vuln_previous_states(tconn, machine_id, now=received_at)
         result["states"] = states
         result["overall"] = states.get(SUMMARY_ITEM, "OK")
         return result
     found, query_error = _lookup_findings(conn, ecosystem, inventory["packages"], received_at, querier)
     result["error"] = query_error
+    if query_error:
+        # Feed indisponível nunca equivale a inventário limpo: preserve itens e estado anteriores.
+        states = vuln_previous_states(tconn, machine_id, now=received_at)
+        result["states"] = states
+        result["overall"] = states.get(SUMMARY_ITEM, "OK")
+        if current_is_newer:
+            tconn.execute(
+                "INSERT INTO vuln_runs(machine_id,client_id,collected_at,received_at,distro,ecosystem,query_error) "
+                "VALUES(%s,%s,%s,%s,%s,%s,%s)",
+                (int(machine_id), int(client_id), collected_at, received_at, inventory["distro"], ecosystem, query_error),
+            )
+        return result
     hits: list[dict[str, Any]] = []
     for pkg in inventory["packages"]:
         for vuln_id in found.get((pkg["name"], pkg["version"]), []):
@@ -463,6 +500,10 @@ def process_vuln_inventory(
     for hit in hits:
         info = details.get(hit["id"]) or {"severity": "unknown", "cvss": 0, "summary": "", "fixed": "", "aliases": []}
         hit.update(info)
+    kev_ids = [hit["id"] for hit in hits] + [alias for hit in hits for alias in hit.get("aliases", [])]
+    kev_matches = sca_kev.kev_matches(conn, kev_ids)
+    for hit in hits:
+        hit["kev"] = next((kev_matches[key] for key in [hit["id"], *hit.get("aliases", [])] if key in kev_matches), {})
     hits.sort(key=lambda hit: (-SEVERITY_RANK.get(hit["severity"], 2), -float(hit.get("cvss") or 0), hit["package"], hit["id"]))
     max_items = int(settings.get("vuln_max_items") or MAX_ITEMS)
     selected = hits[:min(MAX_ITEMS, max_items)]
@@ -474,10 +515,10 @@ def process_vuln_inventory(
     states: dict[str, str] = {}
     counts = {"critical": 0, "high": 0, "medium": 0, "low": 0}
     for hit in hits:
-        sev = hit["severity"] if hit["severity"] in counts else "medium"
+        sev = "critical" if hit.get("kev") else (hit["severity"] if hit["severity"] in counts else "medium")
         counts[sev] += 1
     for hit in selected:
-        status = STATUS_FOR.get(str(hit["severity"]), "WARN")
+        status = "CRIT" if hit.get("kev") else STATUS_FOR.get(str(hit["severity"]), "WARN")
         alias = next((a for a in hit.get("aliases") or [] if str(a).startswith("CVE-")), "")
         label = alias or hit["id"]
         item_name = f"{NAME_PREFIX} [{label}] {hit['package']}"[:200]
@@ -485,6 +526,7 @@ def process_vuln_inventory(
         summary = (
             f"{hit['package']} {hit['version']} afetado por {label} ({hit['severity']}, CVSS {cvss:.1f}); "
             f"{('corrigido em ' + hit['fixed']) if hit.get('fixed') else 'sem versão corrigida informada'}"
+            f"{'; CISA KEV: exploração conhecida' if hit.get('kev') else ''}"
         )[:300]
         states[item_name] = status
         prev = previous.get(hit["id"])
@@ -526,7 +568,9 @@ def process_vuln_inventory(
                 "category": "Vulnerabilidade (pacotes/CVE)",
                 "item": f"{hit['package']} {hit.get('version') or ''} · {label}".strip(),
                 "detail": str(summary or "")[:400],
-                "suggestion": (f"Atualizar o pacote {hit['package']} para {hit['fixed']} ou versão posterior." if hit.get("fixed")
+                "suggestion": (f"CISA KEV: priorizar avaliação e atualizar {hit['package']} para {hit['fixed']} ou versão posterior." if hit.get("kev") and hit.get("fixed")
+                               else f"CISA KEV: priorizar avaliação de mitigação para {label} e atualização de {hit['package']}." if hit.get("kev")
+                               else f"Atualizar o pacote {hit['package']} para {hit['fixed']} ou versão posterior." if hit.get("fixed")
                                else f"Avaliar a correção/mitigação disponível para {label} e atualizar o pacote {hit['package']}."),
             })
         result["messages"][item_name] = summary

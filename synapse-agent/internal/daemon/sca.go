@@ -15,9 +15,8 @@ import (
 )
 
 const (
-	scaMinIntervalSeconds = 21600 // 4x/dia
+	scaMinIntervalSeconds = 14400 // 6x/dia
 	scaMaxIntervalSeconds = 86400 // 1x/dia (padrão)
-	scaJitterMaxSeconds   = 900   // espalha execuções de agentes no mesmo horário
 )
 
 // scaWindow devolve a janela horária local ativa (início, fim, true). Sem janela,
@@ -51,6 +50,15 @@ func nextWindowOpen(t time.Time, start int) time.Time {
 	return open
 }
 
+// scaInitialWindowDelay só posterga uma primeira coleta ainda não executada.
+func scaInitialWindowDelay(now time.Time, p *config.SCAPolicy) (time.Time, bool) {
+	start, end, ok := scaWindow(p)
+	if !ok || inSCAWindow(now, start, end) {
+		return now, false
+	}
+	return nextWindowOpen(now, start), true
+}
+
 // windowSpread espalha a coleta dentro da janela: até 1 hora ou até o tamanho da janela.
 func windowSpread(start, end int) time.Duration {
 	hours := end - start
@@ -61,21 +69,18 @@ func windowSpread(start, end int) time.Duration {
 	if limit > time.Hour {
 		limit = time.Hour
 	}
-	return time.Duration(rand.Int64N(int64(limit/time.Minute)+1)) * time.Minute
+	maxMinutes := int64(limit / time.Minute)
+	if maxMinutes <= 0 {
+		return 0
+	}
+	// O fim da janela é exclusivo; não sorteie o próprio limite.
+	return time.Duration(rand.Int64N(maxMinutes)) * time.Minute
 }
 
-// scaNextRun calcula o horário da próxima coleta. Com janela, a coleta cai sempre
-// dentro dela (a janela só atrasa, nunca antecipa, o intervalo configurado).
+// scaNextRun mantém a cadência uniforme de 24 h/N. A janela é usada apenas
+// para posicionar a primeira execução; não altera as recorrências.
 func scaNextRun(now time.Time, iv time.Duration, p *config.SCAPolicy) time.Time {
-	start, end, ok := scaWindow(p)
-	if !ok {
-		return now.Add(iv).Add(time.Duration(rand.Int64N(int64(scaJitterMaxSeconds))) * time.Second)
-	}
-	candidate := now.Add(iv)
-	if inSCAWindow(candidate, start, end) {
-		return candidate
-	}
-	return nextWindowOpen(candidate, start).Add(windowSpread(start, end))
+	return now.Add(iv)
 }
 
 func scaInterval(p *config.SCAPolicy) time.Duration {
@@ -98,11 +103,22 @@ func applySCAPolicy(cfg *config.Config, p *config.SCAPolicy) bool {
 	if p.Unchanged {
 		// Servidor confirmou as mesmas regras: mantém a política selada local.
 		if cfg.SCA != nil && cfg.SCA.RulesHash == p.RulesHash {
+			intervalChanged := cfg.SCA.IntervalSeconds != p.IntervalSeconds
+			vulnIntervalChanged := cfg.SCA.Vuln != nil && p.Vuln != nil &&
+				cfg.SCA.Vuln.IntervalSeconds != p.Vuln.IntervalSeconds
+			if intervalChanged {
+				cfg.SCANextRunAt = 0
+			}
+			if vulnIntervalChanged {
+				cfg.VulnNextRunAt = 0
+			}
 			cfg.SCA.IntervalSeconds = p.IntervalSeconds
 			cfg.SCA.Learning = p.Learning
 			cfg.SCA.Profile, cfg.SCA.Profiles, cfg.SCA.Benchmark, cfg.SCA.Category = p.Profile, p.Profiles, p.Benchmark, p.Category
+			cfg.SCA.Vuln = p.Vuln
 			cfg.SCA.WindowStart, cfg.SCA.WindowEnd = p.WindowStart, p.WindowEnd
-			return applySCAVulnPolicy(cfg, p)
+			vulnChanged := applySCAVulnPolicy(cfg, p)
+			return intervalChanged || vulnIntervalChanged || vulnChanged
 		}
 		if cfg.SCA == nil {
 			return false
@@ -162,12 +178,14 @@ func maybeRunVuln(ctx context.Context, cfg *config.Config, logger *log.Logger) {
 			cfg.VulnNextRunAt = t.Add(vulnInterval(p)).Unix()
 		}
 	}
-	if cfg.VulnLastRun != nil && now.Unix() < cfg.VulnNextRunAt {
+	if cfg.VulnNextRunAt != 0 && now.Unix() < cfg.VulnNextRunAt {
 		return
 	}
-	if start, end, ok := scaWindow(p); ok && !inSCAWindow(now, start, end) {
-		cfg.VulnNextRunAt = nextWindowOpen(now, start).Unix()
-		return
+	if cfg.VulnLastRun == nil {
+		if next, delayed := scaInitialWindowDelay(now, p); delayed {
+			cfg.VulnNextRunAt = next.Unix()
+			return
+		}
 	}
 	inv := collector.CollectVulnInventory(ctx)
 	cfg.VulnLastRun = &inv
@@ -195,18 +213,27 @@ func maybeRunSCA(ctx context.Context, cfg *config.Config, logger *log.Logger) {
 			cfg.SCANextRunAt = t.Add(iv).Unix()
 		}
 	}
-	due := cfg.SCALastRun == nil || cfg.SCALastRun.PolicyHash != p.RulesHash || now.Unix() >= cfg.SCANextRunAt
+	due := false
+	if cfg.SCALastRun == nil {
+		due = cfg.SCANextRunAt == 0 || now.Unix() >= cfg.SCANextRunAt
+	} else {
+		due = cfg.SCALastRun.PolicyHash != p.RulesHash || now.Unix() >= cfg.SCANextRunAt
+	}
 	if !due {
 		return
 	}
-	if start, end, ok := scaWindow(p); ok && !inSCAWindow(now, start, end) {
-		// Fora da janela: espera a próxima abertura sem perder a execução.
-		cfg.SCANextRunAt = nextWindowOpen(now, start).Unix()
-		if logger != nil {
-			logger.Printf("SCA %02d:00-%02d:00: coleta adiada para a janela horária (%s)", start, end,
-				nextWindowOpen(now, start).Format(time.RFC3339))
+	if cfg.SCALastRun == nil {
+		if next, delayed := scaInitialWindowDelay(now, p); delayed {
+			// Só a primeira execução aguarda a janela preferida.
+			start, end, _ := scaWindow(p)
+			next = next.Add(windowSpread(start, end))
+			cfg.SCANextRunAt = next.Unix()
+			if logger != nil {
+				logger.Printf("SCA %02d:00-%02d:00: primeira coleta adiada para a janela preferida (%s)", start, end,
+					next.Format(time.RFC3339))
+			}
+			return
 		}
-		return
 	}
 	run := collector.RunSCA(ctx, *p)
 	cfg.SCALastRun = &run

@@ -8,3 +8,4 @@ streamlit-cookies-controller>=0.0.4,<0.1
 qrcode[pil]>=7.4,<9
 plotly>=7,<8
 psycopg[binary]>=3.2,<4
+PyYAML>=6.0.2,<7

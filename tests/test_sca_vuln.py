@@ -6,6 +6,7 @@
 import pytest
 
 import sca_vuln
+import sca_kev
 from test_sca_catalog_store import pg  # noqa: F401 - fixture PostgreSQL temporário
 
 
@@ -143,3 +144,36 @@ def test_process_vuln_inventory_unsupported_distro_records_error(pg):
     result = sca_vuln.process_vuln_inventory(tconn, conn, 7, 1, raw, "2026-12-24T01:00:01Z", settings={"vuln_enabled": True})
     assert result["enabled"] is True and result["vulns"] == 0
     assert "sem base OSV" in result["error"]
+
+
+def test_kev_elevates_low_severity_to_critical_without_endpoint_action(pg):
+    sca_kev.ensure_kev_schema(pg)
+    pg.execute("""INSERT INTO app.vuln_kev_catalog(cve_id,required_action) VALUES('CVE-2024-1111','Apply vendor patch')""")
+    def low_detail(_vuln_id):
+        return {"id": "USV-2024-0001", "database_specific": {"severity": "low", "cvss_score": 2.0},
+                "aliases": ["CVE-2024-1111"], "affected": []}
+    raw = {"distro": "ubuntu", "release": "24.04", "collected_at": "2026-12-24T01:00:00Z",
+           "packages": [{"n": "openssl", "v": "3.0.2", "src": "openssl", "sv": "3.0.2-1"}]}
+    result = sca_vuln.process_vuln_inventory(pg, pg, 51, 1, raw, "2026-12-24T01:00:01Z",
+        settings={"vuln_enabled": True}, querier=_fake_osv, getter=low_detail)
+    assert result["overall"] == "CRIT"
+    row = pg.execute("SELECT status,severity,summary FROM vuln_results WHERE machine_id=51").fetchone()
+    assert row["status"] == "CRIT" and row["severity"] == "low"
+    assert "CISA KEV" in row["summary"]
+
+
+def test_osv_outage_retains_previous_findings(pg):
+    raw = {"distro": "ubuntu", "release": "24.04", "collected_at": "2026-12-24T01:00:00Z",
+           "packages": [{"n": "openssl", "v": "3.0.2", "src": "openssl", "sv": "3.0.2-1"}]}
+    settings = {"vuln_enabled": True}
+    sca_vuln.process_vuln_inventory(pg, pg, 52, 1, raw, "2026-12-24T01:00:01Z", settings=settings,
+        querier=_fake_osv, getter=_fake_detail)
+    pg.execute("UPDATE vuln_runs SET received_at='2026-12-01T00:00:00Z' WHERE machine_id=52")
+    pg.execute("UPDATE app.vuln_osv_cache SET checked_at='2026-12-01T00:00:00Z'")
+    def offline(_queries):
+        raise OSError("offline")
+    result = sca_vuln.process_vuln_inventory(pg, pg, 52, 1, raw, "2026-12-24T13:01:00Z", settings=settings,
+        querier=offline, getter=_fake_detail)
+    assert result["error"]
+    assert result["overall"] == "CRIT"
+    assert pg.execute("SELECT COUNT(*) AS n FROM vuln_results WHERE machine_id=52").fetchone()["n"] == 1

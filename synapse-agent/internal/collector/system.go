@@ -80,6 +80,7 @@ func (c *Collector) Collect(
 	p.TCPConnections = collectTCP(ctx)
 	p.Services = CollectServices(ctx, cfg.MonitoredServices)
 	p.Processes = collectProcesses(ctx, cfg.MonitoredProcesses, p.Memory.TotalBytes)
+	p.Applications = collectApplicationInventory(ctx)
 
 	c.mu.Lock()
 	needHW := forceHardware || c.cachedHardware == nil || time.Since(c.lastHardwareAt) >= 6*time.Hour

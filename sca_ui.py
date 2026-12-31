@@ -17,18 +17,21 @@ FREQUENCY_LABELS = {
     2: "2 vezes por dia (a cada 12 h)",
     3: "3 vezes por dia (a cada 8 h)",
     4: "4 vezes por dia (a cada 6 h)",
+    6: "6 vezes por dia (a cada 4 h)",
 }
 FREQUENCY_COST = {
     1: ("~1 a 2 s de CPU/dia", "~30 s de CPU/mês"),
     2: ("~2 a 4 s de CPU/dia", "~1 min de CPU/mês"),
     3: ("~3 a 6 s de CPU/dia", "~1,5 min de CPU/mês"),
     4: ("~4 a 8 s de CPU/dia", "~2 min de CPU/mês"),
+    6: ("~6 a 12 s de CPU/dia", "~3 min de CPU/mês"),
 }
 FREQUENCY_NOTES = {
     1: "Recomendado: suficiente para CIS Nível 1 e auditoria; quase imperceptível.",
     2: "Bom para máquinas expostas à internet (servidores de borda).",
     3: "Para ambientes com mudanças frequentes de configuração.",
-    4: "Máxima frequência: use só em servidores críticos (BD/domínio/web).",
+    4: "Intervalos de 6 horas; indicado para servidores críticos (BD/domínio/web).",
+    6: "Intervalos de 4 horas; reserve para hosts críticos que precisem de atualização mais frequente.",
 }
 
 
@@ -208,11 +211,12 @@ def _render_general_tab(st, *, db_ctx, db_path, get_fernet, settings, audit_even
         # sem esperar o clique em "Salvar configuração SCA".
         w1, w2, w3 = st.columns([1.6, 1, 1])
         window_enabled = w1.toggle(
-            "Executar só dentro de uma janela horária",
+            "Definir janela preferida para a primeira execução",
             value=bool(settings.get("window_enabled")),
             key="sca_cfg_window_enabled",
-            help="Horário local de cada máquina (fuso do próprio host). Ex.: 01:00 às 05:00 evita a coleta no "
-                 "horário de pico. O agente espalha a coleta aleatoriamente dentro da janela. Fim menor que o "
+            help="Horário local de cada máquina (fuso do próprio host). Ex.: 01:00 às 05:00 define o horário "
+                 "preferido da primeira execução. As execuções seguintes seguem intervalos iguais ao longo de 24 h, "
+                 "mesmo que caiam fora da janela. Fim menor que o "
                  "início atravessa a meia-noite (ex.: 22:00 às 06:00). Vale para o SCA e para o inventário de CVE.",
         )
         hour_options = list(range(24))
@@ -232,8 +236,9 @@ def _render_general_tab(st, *, db_ctx, db_path, get_fernet, settings, audit_even
             st.warning("Início e fim iguais desligam a janela: a coleta vale para qualquer horário.")
         elif window_enabled:
             st.caption(f"Janela ativa: **{sca.window_label({'window_enabled': True, 'window_start': window_start, 'window_end': window_end})}** "
-                       "no horário local de cada máquina. Agentes fora desse intervalo fazem a coleta "
-                       "na próxima abertura da janela, sem perder a execução do dia. "
+                       "no horário local de cada máquina. Se ainda não houver coleta, a primeira aguarda a próxima "
+                       "abertura da janela. Depois, as execuções seguem "
+                       "intervalos iguais e podem ocorrer fora dela. "
                        "Clique em **Salvar configuração SCA** para enviar aos agentes.")
         else:
             st.caption("Janela desligada: cada agente coleta no horário em que completou o intervalo desde a última execução.")
@@ -242,8 +247,8 @@ def _render_general_tab(st, *, db_ctx, db_path, get_fernet, settings, audit_even
             c1, c2 = st.columns([1.2, 2])
             enabled = c1.toggle("Ativar a avaliação SCA nos agentes", value=bool(settings["enabled"]), key="sca_cfg_enabled")
             runs = c2.selectbox(
-                "Execuções por dia", [1, 2, 3, 4],
-                index=max(0, min(3, int(settings["runs_per_day"]) - 1)),
+                "Execuções por dia", [1, 2, 3, 4, 6],
+                index=[1, 2, 3, 4, 6].index(int(settings["runs_per_day"])),
                 format_func=lambda n: FREQUENCY_LABELS[int(n)], key="sca_cfg_runs", persist_state="page",
             )
             cpu_day, cpu_month = FREQUENCY_COST[int(runs)]

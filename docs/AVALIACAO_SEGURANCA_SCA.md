@@ -12,8 +12,8 @@ A partir da versão 1.4.1 o módulo cobre quatro frentes:
 |---|---|
 | **Benchmarks CIS** | CIS Benchmark Nível 1 por sistema operacional (catálogo próprio do Synapse: 52 regras Linux e 16 regras Windows). |
 | **Catálogos públicos SSG/STIG/HardeningKitty** | Conversões reproduzíveis do SCAP Security Guide (ComplianceAsCode), dos DISA STIG e do HardeningKitty (Microsoft Security Baselines e STIG Windows), já no formato do agente, prontos para ativar. |
-| **Catálogo versionado e assinado** | Cada perfil tem versões, changelog, aprovação do administrador, rollback, exportação/importação em bundle assinado (HMAC-SHA256) e atualizações mensais. |
-| **Vulnerabilidades conhecidas (CVE)** | O agente envia o inventário de pacotes e o servidor consulta a base pública **OSV** (api.osv.dev), criando itens `VULN [CVE] pacote` com notificação e chamados. |
+| **Catálogo versionado e assinado** | Cada perfil tem versões, changelog, histórico, rollback e importação/exportação de bundles assinados. Regras CIS suportadas atualizam-se automaticamente a partir de fontes upstream permitidas. |
+| **Vulnerabilidades conhecidas (CVE)** | O agente envia inventário de pacotes; o servidor consulta OSV e enriquece CVEs com o feed CISA KEV de vulnerabilidades exploradas conhecidas. |
 
 O SCA **não corrige** nada. Ele identifica o desvio em relação ao benchmark, mostra a remediação recomendada e avisa o responsável. Correções continuam sendo uma decisão e uma ação do administrador.
 
@@ -48,7 +48,15 @@ Cada **perfil** é um catálogo de regras com sistema operacional, família (CIS
 | Debian 12 | `ssg-debian12-cis-l1` / `-cis-l2` | SSG CIS | 42 / 46 | Servidores Debian 12. |
 | Windows 10/11/Server | `hardeningkitty-disa-stig` / `hardeningkitty-ms-baseline` | DISA STIG / Microsoft Baseline | 13 / 11 | Estações e servidores com políticas corporativas. |
 
-O pacote contém 15 perfis e 509 regras; o total varia quando perfis são importados pelo administrador.
+Também há os perfis opcionais `cis-apache-httpd24-l1` (Apache HTTP Server 2.4 v2.4.1, regras CIS 5.8 e 8.1) e `cis-nginx-l1` (uma regra, CIS NGINX 3.0.0 L1 Loadbalancer, 2.5.1). Eles só se aplicam a Linux da categoria Servidor quando selecionados pelo administrador. O CIS lista Apache 2.4 v2.4.1 e NGINX v3.1.0 como versões recentes; o perfil NGINX disponível é explicitamente da versão anterior v3.0.0, pois a atualização 3.1.0 requer revisão das mudanças no procedimento de auditoria. **Não considerar esse subconjunto evidência de conformidade integral nem atualidade do Benchmark NGINX 3.1.0.** Fontes: [CIS Apache HTTP Server](https://www.cisecurity.org/benchmark/apache_http_server), [auditoria pública Apache 2.4 v2.4.1 L1](https://www.tenable.com/audits/CIS_Apache_HTTP_Server_2.4_v2.4.1_L1), [CIS NGINX](https://www.cisecurity.org/benchmark/nginx), [auditoria pública NGINX v3.0.0 L1](https://www.tenable.com/audits/CIS_NGINX_v3.0.0_L1_Loadbalancer) e [nota CIS sobre atualização de NGINX v3.1.0](https://www.cisecurity.org/insights/blog/cis-benchmarks-november-2026-update).
+
+O administrador também solicitou cobertura para **BIND, Docker, Kubernetes, MariaDB, PostgreSQL, Oracle MySQL e Oracle Database**. O catálogo oficial CIS consultado lista, entre outras versões por produto/edição: BIND 9.11 (1.0.0) e 9.9 (3.0.1); Docker 1.9.1; Kubernetes 2.1.0; MariaDB Enterprise Server 11.8 (1.0.0), 10.11 (1.0.1) e 10.6 (1.1.1); PostgreSQL 18 (1.0.1); Oracle MySQL Community e Enterprise 9.7 (1.0.0); Oracle Database 26ai (1.0.0), além de versões anteriores. **Essas entradas confirmam que existem benchmarks, não que as regras estejam implementadas no Synapse.** As recomendações detalhadas e procedimentos de auditoria não estavam disponíveis nas páginas CIS públicas consultadas sem preencher formulário/login; portanto, esses sete produtos ainda não têm perfis CIS no pacote. A implementação deve aguardar acesso legítimo às edições exatas, revisão de critérios e testes read-only por versão. Fontes oficiais: [BIND](https://www.cisecurity.org/benchmark/bind), [Docker](https://www.cisecurity.org/benchmark/docker), [Kubernetes](https://www.cisecurity.org/benchmark/kubernetes), [MariaDB](https://www.cisecurity.org/benchmark/mariadb), [PostgreSQL](https://www.cisecurity.org/benchmark/postgresql), [Oracle MySQL](https://www.cisecurity.org/benchmark/oracle_mysql) e [Oracle Database](https://www.cisecurity.org/benchmark/oracle_database).
+
+O kind `web_config` apenas lê arquivos `.conf` sob `/etc/apache2`, `/etc/httpd` ou `/etc/nginx`; não chama `apachectl`, `nginx -T`, não acessa rede e não altera serviço. A coleta só é considerada aplicável quando encontra executável do software em caminhos conhecidos ou no PATH; um diretório/arquivo de configuração residual sem executável é tratado como fora de escopo (`UNKNOWN`), não como falha. Software detectado sem configuração ou diretiva observável também resulta em `UNKNOWN`. Como o coletor não resolve completamente o grafo de `Include`, precedência de todos os blocos/VirtualHosts, caminhos compilados alternativos, containers ou configuração fornecida por argumentos, o resultado é um subconjunto informativo. Reveja os critérios e a configuração efetiva com o benchmark aplicável antes de remediar.
+
+O detalhe da máquina também apresenta **Inventário de aplicativos instalados (Windows/macOS)** em seção recolhida. Windows: consulta somente leitura às chaves de desinstalação do Registro (escopos de 32 e 64 bits); macOS: metadados de aplicativos `.app`. A lista é limitada e deduplicada no agente, e corresponde ao snapshot mais recente recebido (não a histórico de instalações). Nome/versão podem faltar ou ser fornecidos incorretamente pelo fabricante; aplicativos portáteis, pacotes sem metadados registrados e formatos fora dessas fontes podem não aparecer. O inventário é informacional: não prova que o software esteja em execução, não é atualmente correlacionado com CVEs e não envia dados a SIEM/EDR externos.
+
+O pacote contém 17 perfis embarcados (mais os perfis importados pelo administrador); o total de regras agora inclui 3 regras de serviço web e pode variar conforme os catálogos upstream.
 
 Os catálogos SSG/STIG/HK foram gerados pelo conversor reproduzível `tools/build_sca_catalog.py` a partir dos repositórios oficiais (SCAP Security Guide `d03edcc` e HardeningKitty `da09760`, registrados em `source`). Para regenerar: `pip install pyyaml` e `python tools/build_sca_catalog.py` (o primeiro uso baixa os repositórios para `tools/upstream/`; `--reuse-upstream` reaproveita). O conversor inclui apenas critérios integralmente representáveis pelos tipos de verificação somente leitura do agente (`sshd_value`, `sysctl`, `file_perm`, `keyfile` e verificadores de Registro Windows); critérios com `oscap`/`bash` arbitrário, PAM complexo ou GPO não são convertidos. No Ubuntu 22.04 de teste, a execução completa dos perfis L1/L2/STIG levou entre 50 e 141 ms cada. SSH: `Include` é expandido em ordem; blocos `Match` não definem o valor global e vale a primeira diretiva encontrada fora desses blocos. Cobertura: sysctl, permissões exatas de arquivos críticos e pwquality; em alguns controles o modo exato é mais restritivo que o upstream (use as exceções). Como os benchmarks são genéricos, cada perfil do Linux vale para todas as distribuições que usam as mesmas ferramentas; a categoria escolhida evita que regras de servidor gerem ruído em desktops e vice-versa.
 
@@ -62,7 +70,7 @@ Sem nenhum perfil selecionado, o comportamento é o histórico: o perfil CIS Ní
 
 O servidor calcula, para cada máquina, a lista de perfis aplicáveis (SO do agente + categoria da máquina), aplica os ajustes e exceções e envia **somente os perfis selecionados**. A política tem um hash; se o hash não mudou e o agente 1.4.1 confirma suporte a delta, o servidor responde `unchanged` e não reenvia as regras, economizando banda e CPU.
 
-## Catálogo versionado, aprovação e changelog
+## Catálogo versionado, atualização automática e changelog
 
 Cada perfil tem versões numeradas em `app.sca_catalog_profiles`:
 
@@ -70,17 +78,20 @@ Cada perfil tem versões numeradas em `app.sca_catalog_profiles`:
 |---|---|
 | Perfil sem versão ativa | A primeira versão entra como **ativa**. |
 | Nova versão idêntica à ativa (mesmo SHA-256 das regras) | Nada é criado (`unchanged`). |
-| Nova versão diferente | Fica **pendente** com changelog; a versão ativa continua nos agentes até a aprovação. |
+| Atualização CIS validada do upstream permitido | É ativada automaticamente, registrada com changelog e versão anterior preservada para rollback. |
+| Bundle externo/importado | Segue a configuração de aprovação do bundle; por padrão permanece pendente. |
+| Catálogo novo embarcado em pacote | Segue a opção existente de aprovação automática de catálogo do pacote. |
 | Aprovar | A versão pendente vira ativa e a anterior fica `superseded`. |
 | Rejeitar | A versão fica `rejected`; não é possível rejeitar a única versão ativa. |
 | Restaurar | Qualquer versão do histórico volta a ser ativa (rollback). |
 
 O **changelog** mostra a versão-base e a lista de regras novas, removidas e alteradas (com os campos que mudaram). Todos os eventos (ativação, pendência, aprovação, rejeição, rollback, importação, feed, consulta upstream) ficam em `app.sca_catalog_events` e na auditoria do sistema.
 
-As opções de ativação automática (`Catálogos e atualizações › Atualizações automáticas`):
+As opções (`Catálogos e atualizações › Atualizações automáticas`):
 
 * **Ativar novas versões dos catálogos do pacote sem aprovação**: desligado por padrão; ligado, um novo pacote do Synapse atualiza os perfis diretamente.
 * **Ativar automaticamente bundles assinados**: só bundles com a assinatura desta instalação (exportados por ela) entram direto; bundles de outras instalações ficam pendentes.
+* **Atualizar e aplicar regras CIS oficiais automaticamente**: ligado por padrão; fontes fixas/allowlist (ComplianceAsCode/content e HardeningKitty), consulta mensal padrão. Um conversor local aceita somente critérios representáveis por verificações declarativas; não executa scripts nem conteúdo de código do upstream.
 
 ## Bundles assinados (exportar e importar)
 
@@ -100,15 +111,16 @@ O **bundle** é um arquivo JSON com todos os perfis ativos (ou os escolhidos), g
 
 A chave HMAC é gerada por instalação e guardada cifrada em `integration_settings.sca_catalog_signing_key` (Fernet). A importação confere o formato, o SHA-256, a assinatura e **cada regra** (`sca_catalog.validate_profile_doc`): ID, tipo conhecido para o sistema, severidade, estado em falha, argumentos e subcontroles. Nenhum código é importado; o bundle só contém dados declarativos.
 
-## Atualizações mensais
+## Atualizações automáticas dos dados de segurança
 
 O servidor consulta atualizações **uma vez por mês** (padrão), no ciclo de manutenção do processo de API de agentes (a cada 30 minutos ele verifica se já venceu o prazo):
 
-1. **Catálogos do pacote**: a cada reinício/atualização do Synapse, os arquivos `sca/*.json` são comparados com o banco; versões novas entram conforme a regra de aprovação.
-2. **Feed HTTPS** (opcional): URLs de bundles (até 5, somente `https://`, destino público — IPs privados, localhost e 169.254 são bloqueados contra SSRF; máximo 4 MB) são baixadas e importadas conforme a regra de assinatura.
-3. **Fontes oficiais (GitHub)**: para cada perfil ativo com `source.url` do GitHub (ComplianceAsCode/content e HardeningKitty), o servidor consulta a última *release* e informa se existe versão mais nova que a do pacote. Nada muda nos agentes: para incorporar, instale um novo pacote do Synapse (os perfis novos ficam pendentes de aprovação) ou importe um bundle.
+1. **Regras CIS upstream**: mensalmente (configurável de diária a mensal), o servidor consulta commits dos repositórios allowlist, obtém os dados de benchmark e executa apenas o conversor local. A saída deve passar por validação estrita do catálogo Synapse; cada perfil novo é ativado automaticamente e versionado. Regras que não podem ser representadas com segurança são descartadas. A versão anterior continua disponível para rollback.
+2. **Feed HTTPS de bundles** (opcional): até 5 URLs HTTPS públicas, limite de 4 MB e validação de bundle/assinatura. Continuam sujeitos às regras de aprovação configuradas.
+3. **OSV**: busca CVEs para pacote/versão com cache de 12 horas. Um inventário repetido é reavaliado após esse prazo para capturar dados recém-publicados; cada heartbeat não dispara consultas externas.
+4. **CISA KEV**: o snapshot oficial é atualizado diariamente. O feed é baixado e validado (JSON, tamanho, quantidade e IDs); atualização é atômica. Se houver falha, o último snapshot válido é mantido e o erro/data aparecem na aba de vulnerabilidades.
 
-A frequência pode ser mudada em `Mensal (recomendado)`, `Quinzenal`, `Semanal` ou `Diária`. O botão **Verificar agora** executa as duas verificações imediatamente (feed + fontes oficiais). A tela mostra a data/hora da última consulta (hora do servidor) e quais fontes oficiais têm versão nova.
+O botão **Verificar agora** tenta atualizar os feeds configurados, regras CIS e KEV imediatamente. O servidor registra versões e eventos; a tela exibe estado/horário da fonte. As novas regras chegam aos agentes na próxima atualização normal de política/telemetria. Não existe resposta automática no endpoint.
 
 ## Como uma verificação é executada
 
@@ -132,7 +144,7 @@ A pontuação da máquina é `100 × OK / (OK + falhas)`. Itens UNKNOWN não ent
 
 ## Frequência e custo de processamento
 
-O padrão é **1 execução por dia**. O administrador pode escolher 2, 3 ou 4 execuções por dia na aba **Geral**. O agente espalha as execuções com uma variação aleatória de até 15 minutos para que várias máquinas não rodem ao mesmo tempo.
+O padrão é **1 execução por dia**. O administrador pode escolher **1, 2, 3, 4 ou 6 execuções por dia** na aba **Geral**. As execuções são espaçadas igualmente ao longo de 24 horas: respectivamente, a cada 24, 12, 8, 6 ou 4 horas. Não há variação aleatória entre as execuções recorrentes.
 
 Custo medido no catálogo Linux do CIS Nível 1 (52 regras, usuário sem privilégio de root, servidor de teste): **1,03 a 1,33 segundos por execução**, média de **1,10 s**. No Windows o custo depende da inicialização do PowerShell (normalmente entre 1 e 3 segundos para 16 regras). Os catálogos SSG/STIG/HK têm mais regras; a aba **Perfis de verificação** estima o custo combinado (~21 ms por regra Linux, ~60 ms por regra Windows) antes de salvar.
 
@@ -142,31 +154,33 @@ Custo medido no catálogo Linux do CIS Nível 1 (52 regras, usuário sem privil�
 | 2 | 12 h | ~2 a 4 s | ~1 min | Servidores expostos à internet. |
 | 3 | 8 h | ~3 a 6 s | ~1,5 min | Ambientes com mudanças frequentes. |
 | 4 | 6 h | ~4 a 8 s | ~2 min | Servidores críticos (domínio, banco, web). |
+| 6 | 4 h | ~6 a 12 s | ~3 min | Hosts críticos que precisam de verificações mais frequentes. |
 
 ### Janela horária
 
-Na aba **Geral** o administrador pode restringir a coleta a um intervalo de horas, por exemplo **01:00 às 05:00**, para que o SCA (e o inventário de CVE) não rode no horário de pico. A janela usa o **horário local de cada máquina** (fuso do próprio host), de hora em hora (00:00 a 23:00). O fim é exclusivo: 01:00 às 05:00 cobre de 01:00 a 04:59. Um fim menor que o início atravessa a meia-noite (ex.: 22:00 às 06:00); início igual ao fim desliga a janela.
+Na aba **Geral** o administrador pode definir o horário preferido da **primeira execução**, por exemplo **01:00 às 05:00**, para iniciar o ciclo fora do pico. A janela usa o **horário local de cada máquina** (fuso do próprio host), de hora em hora (00:00 a 23:00). O fim é exclusivo: 01:00 às 05:00 cobre de 01:00 a 04:59. Um fim menor que o início atravessa a meia-noite (ex.: 22:00 às 06:00); início igual ao fim desliga a janela. Depois da primeira execução, as seguintes seguem o intervalo regular de 24/N horas mesmo quando ficam fora dessa janela.
 
 | Situação do agente (1.4.1+) | Comportamento |
 |---|---|
 | Intervalo vencido dentro da janela | Executa na hora. |
-| Intervalo vencido fora da janela (ex.: política nova às 14:00) | Aguarda a próxima abertura da janela; nada se perde. |
-| Próxima execução cairia fora da janela | É movida para a abertura da janela, com atraso aleatório de até 60 min (ou o tamanho da janela, se menor) para espalhar as máquinas. |
+| Primeira execução fora da janela (ex.: política nova às 14:00) | Aguarda a próxima abertura da janela; nada se perde. |
+| Execução recorrente fora da janela | Executa no horário previsto pelo intervalo uniforme; a janela não a atrasa. |
 
-A janela só atrasa, nunca antecipa. Com 4 execuções por dia e uma janela de 4 h, a coleta efetiva passa a ser cerca de 1 por dia dentro da janela; uma janela de 6 h com 4 execuções mantém as 4. Alterar a janela não exige reenviar as regras: a política com hash `unchanged` já leva a janela. Agentes anteriores à 1.4.1 ignoram o campo e continuam no horário livre. O log do agente registra `coleta adiada para a janela horária` quando isso acontece.
+A janela pode atrasar somente a primeira coleta do ciclo; não altera o espaçamento posterior. Por exemplo, com **3 execuções por dia**, janela preferida de **01:00–06:00** e primeira coleta às **02:00**, as próximas ocorrem às **10:00** e **18:00**, ainda que estejam fora da janela. Alterar a janela não exige reenviar as regras: a política com hash `unchanged` já leva a janela. Agentes anteriores à 1.4.1 ignoram o campo e continuam sem essa preferência inicial. O log do agente registra `primeira coleta adiada para a janela preferida` quando isso acontece.
 
 O limite de regras enviadas por máquina é 600 (cerca de 12 s no pior caso Linux). No servidor, cada execução processa um resultado por máquina em poucos milissegundos e guarda as 30 execuções mais recentes.
 
 ## Vulnerabilidades conhecidas (CVE)
 
-A aba **Vulnerabilidades (CVE)** ativa um inventário complementar, executado pelo agente no mesmo ciclo do SCA (frequência de 1 a 4 vezes por dia):
+A aba **Vulnerabilidades (CVE)** ativa um inventário complementar, com frequência configurável de **1, 2, 3, 4 ou 6 vezes por dia** e intervalos iguais (24/N horas); a janela preferida vale apenas para a primeira execução do inventário:
 
 1. O agente lista os pacotes instalados, **somente leitura**: `dpkg-query` (Debian/Ubuntu), `rpm` (RHEL/Rocky/AlmaLinux/CentOS) ou `apk` (Alpine), incluindo o pacote de origem e a versão de origem (o que a distribuição realmente corrige). Máximo de 2.500 pacotes, saída limitada a 1 MiB.
-2. O servidor valida cada nome/versão (regex), detecta a distribuição (`/etc/os-release`) e consulta a **OSV** em lotes de 500 (`querybatch`). As respostas ficam em cache (`app.vuln_osv_cache`, 12 h) e os detalhes (CVSS v3.1 calculado segundo a especificação FIRST, severidade Ubuntu/Debian/Red Hat, versão corrigida) em `app.vuln_osv_details` (24 h). No máximo 25 detalhes novos por execução.
-3. Cada CVE vira o item `VULN [CVE-…] pacote` com estado `CRIT` (crítico/alto), `WARN` (médio/baixo) ou removido quando corrigido, mais o resumo `VULN: Vulnerabilidades conhecidas (CVE)`. Os itens seguem as mesmas regras de notificação, Telegram, e-mail e chamados do SCA, com eventos em **Segurança**.
+2. O servidor valida cada nome/versão (regex), detecta a distribuição (`/etc/os-release`) e consulta a **OSV** em lotes de 500 (`querybatch`). Respostas ficam em cache (12 h); detalhes (CVSS, severidade e versão corrigida) por 24 h.
+3. O servidor cruza IDs e aliases CVE com o catálogo CISA KEV. Uma CVE presente no KEV é marcada como **exploração conhecida**, recebe prioridade `CRIT` independentemente da severidade-base e aparece indicada na tabela. Isso altera apenas o estado e a triagem de checks; não executa correção nem ação remota.
+4. Cada CVE vira o item `VULN [CVE-…] pacote` e participa de notificações/chamados como os demais checks. Se OSV falhar, achados anteriores são preservados; ausência de resposta externa nunca é tratada como inventário limpo.
 4. O painel da máquina (`Detalhes da Máquina`) mostra um submenu **Vulnerabilidades conhecidas (CVE) desta máquina** com contagens por severidade e a tabela (CVE, pacote, versão, CVSS, corrigido em, detalhe e **Recomendação da solução**: "Atualizar o pacote X para a versão corrigida ou superior" ou, sem correção publicada, aplicar a mitigação do fornecedor e restringir exposição).
 
-Limites: Linux (Ubuntu, Debian, RHEL, Rocky, AlmaLinux, CentOS 9, Alpine, Wolfi); Windows não é avaliado nesta versão. É um inventário **baseado em versão**: a OSV informa quais versões foram corrigidas em cada distribuição, então pacotes corrigidos com *backport* sem mudar a versão não são marcados. Nada é instalado ou atualizado na máquina. O número de CVEs monitoradas por máquina (padrão 40, até 200) evita poluir a monitoração em máquinas desatualizadas.
+Limites: Linux (Ubuntu, Debian, RHEL, Rocky, AlmaLinux, CentOS 9, Alpine, Wolfi); Windows não é avaliado nesta versão. É um inventário **baseado em versão**: pacotes corrigidos com *backport* sem mudar a versão podem não ser identificados. Nada é instalado ou atualizado na máquina. A lista por host é limitada pela configuração (padrão 40, até 200).
 
 
 ### Recomendação da solução junto aos problemas
@@ -218,7 +232,7 @@ Para máquinas com muitos desvios, crie uma regra por item monitorado (ex.: esco
 
 | Tela | Conteúdo |
 |---|---|
-| Monitoração → Administração → Agentes, chaves e SNMP → Segurança (SCA) → **Geral** | Ativar/desativar, frequência (1 a 4 por dia, com custo estimado), **janela horária** (ex.: 01:00 às 05:00), aprendizado, execuções consecutivas, retenção da observação, sistemas avaliados, elevação do estado da máquina, notificação, validade do resultado e pontuação por máquina. |
+| Monitoração → Administração → Agentes, chaves e SNMP → Segurança (SCA) → **Geral** | Ativar/desativar, frequência (1, 2, 3, 4 ou 6 por dia, com custo estimado), **janela horária preferida para a primeira coleta** (ex.: 01:00 às 05:00), aprendizado, execuções consecutivas, retenção da observação, sistemas avaliados, elevação do estado da máquina, notificação, validade do resultado e pontuação por máquina. |
 | › **Perfis de verificação** | Perfis ativos por SO, categorias de máquina por perfil, custo estimado, voltar ao padrão. |
 | › **Catálogos e atualizações** | Pendentes (com changelog, Aprovar/Rejeitar), tabela de perfis e versões, histórico com rollback, importar/exportar bundle, feed e fontes oficiais mensais, eventos. |
 | › **Conformidade (CIS Controls v8)** | Relatório por subcontrole, detalhe por máquina, CSV. |
@@ -296,6 +310,6 @@ Cada regra traz uma remediação curta, exibida no alerta e no detalhe. Ela não
 | "Fonte oficial com versão nova" | Nova *release* do SSG/HK | Instalar novo pacote do Synapse e aprovar as versões pendentes. |
 | Feed falhou | URL inválida (não HTTPS, IP privado) ou offline | Verificar URL; o servidor tenta de novo no próximo ciclo mensal. |
 | Nenhum item `VULN …` | Inventário desativado, distribuição sem base OSV ou agente antigo | Ativar em **Vulnerabilidades (CVE)**, atualizar o agente. |
-| Coleta nunca acontece na hora esperada | Janela horária ativa e o intervalo vence fora dela | Esperado: a coleta ocorre na abertura da janela (`coleta adiada para a janela horária` no log). |
+| Primeira coleta ainda não aconteceu | Janela horária ativa e o agente está fora dela | Esperado: a primeira coleta aguarda a janela preferida (`primeira coleta adiada para a janela preferida` no log); depois, os intervalos ficam uniformes e independentes da janela. |
 | Alerta "Sem resultado SCA há mais de 36 h" | Agente sem SCA (antigo, recém-ativado ou falha no verificador) | Atualizar o agente; rodar `synapse-agent sca run` na máquina. |
 | Política não aplicada | O agente ainda não recebeu a nova telemetria | Aguardar o próximo ciclo (`synapse-agent status`). |

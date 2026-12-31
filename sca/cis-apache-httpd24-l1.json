@@ -1,0 +1,59 @@
+{
+  "profile": "cis-apache-httpd24-l1",
+  "os": "linux",
+  "categories": ["server"],
+  "family": "cis",
+  "version": 1,
+  "benchmark": "CIS Apache HTTP Server 2.4 v2.4.1 · subconjunto L1 automatizado",
+  "upstream_version": "Apache HTTP Server 2.4 v2.4.1 · audit list 2026-12-21",
+  "source": {
+    "url": "https://www.cisecurity.org/benchmark/apache_http_server",
+    "commit": "",
+    "retrieved_at": "2026-12-31"
+  },
+  "description": "Subconjunto de regras CIS verificáveis por leitura local de diretivas. Aplicável somente a servidores Linux com Apache detectado. O perfil não comprova conformidade integral do Benchmark.",
+  "limitations": [
+    "Perfil selecionável pelo administrador; não é aplicado automaticamente a todos os hosts Linux.",
+    "O coletor verifica apenas diretivas explícitas em arquivos .conf legíveis sob /etc/apache2 ou /etc/httpd; Include fora dessas raízes, contexto por VirtualHost e configuração em outros caminhos podem não ser avaliados.",
+    "Serviço ausente, diretiva ausente ou configuração ilegível resulta em UNKNOWN, nunca em reprovação por ausência do produto.",
+    "Itens CIS 5.8 e 8.1 identificados na listagem pública do audit CIS Apache HTTP Server 2.4 v2.4.1 L1; somente estes critérios entram neste subconjunto."
+  ],
+  "rules": [
+    {
+      "id": "AP24-CIS-5.8-TRACE-OFF",
+      "cis": "5.8",
+      "title": "Apache: desabilitar o método HTTP TRACE",
+      "description": "TraceEnable deve estar explicitamente definido como Off.",
+      "severity": "medium",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "web_config",
+      "args": {
+        "product": "apache",
+        "services": ["apache2", "httpd"],
+        "dirs": ["/etc/apache2", "/etc/httpd"],
+        "keys": {"TraceEnable": ["off"]}
+      },
+      "remediation": "Revise o CIS Benchmark e a configuração Apache antes de alterar o serviço.",
+      "controls": []
+    },
+    {
+      "id": "AP24-CIS-8.1-SERVER-TOKENS",
+      "cis": "8.1",
+      "title": "Apache: limitar ServerTokens a Prod/ProductOnly",
+      "description": "ServerTokens deve usar Prod ou ProductOnly para reduzir a divulgação da versão.",
+      "severity": "low",
+      "on_fail": "WARN",
+      "learnable": false,
+      "kind": "web_config",
+      "args": {
+        "product": "apache",
+        "services": ["apache2", "httpd"],
+        "dirs": ["/etc/apache2", "/etc/httpd"],
+        "keys": {"ServerTokens": ["prod", "productonly"]}
+      },
+      "remediation": "Revise o CIS Benchmark e a configuração Apache antes de alterar o serviço.",
+      "controls": []
+    }
+  ]
+}

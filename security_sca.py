@@ -69,7 +69,7 @@ def worst_status(*statuses: str) -> str:
 
 SCA_SETTINGS_DEFAULTS: dict[str, Any] = {
     "enabled": False,              # ativado pelo administrador
-    "runs_per_day": 1,             # 1 (padrão) .. 4
+    "runs_per_day": 1,             # uma vez, padrão; opções 1/2/3/4/6
     "learning_enabled": True,      # aprendizado de comportamento
     "learning_min_runs": 3,        # execuções consecutivas para virar exceção aprendida
     "learning_max_days": 14,       # idade máxima da observação para ainda ser aprendida
@@ -80,15 +80,16 @@ SCA_SETTINGS_DEFAULTS: dict[str, Any] = {
     # Vazio = comportamento legado (perfil CIS Nível 1 do SO). Preenchido = seleção por perfil/categoria.
     "profiles": {},                # {perfil: {"enabled": bool, "categories": [...]}}
     "auto_approve_builtin": False, # novas versões de perfis embutidos (novo pacote) ativam sem aprovação
+    "auto_update_upstream": True, # CIS suportado: atualizar do upstream allowlist e aplicar automaticamente
     "auto_approve_feed": False,    # bundles de feed assinados com a chave da instalação ativam direto
     "feed_urls": [],               # URLs HTTPS de bundles assinados
     "feed_check_hours": 720,       # intervalo de verificação do feed e das fontes upstream (24..2160 h; padrão mensal)
     "last_feed_check": "",         # carimbo da última verificação do feed
     "last_upstream_check": "",     # carimbo da última consulta às fontes oficiais (GitHub)
     "vuln_enabled": False,         # inventário de pacotes + CVEs conhecidas (OSV)
-    "vuln_runs_per_day": 1,        # 1..4
+    "vuln_runs_per_day": 1,        # 1/2/3/4/6
     "vuln_max_items": 40,          # CVEs exibidos/monitorados por máquina
-    # Janela horária (horário local de cada máquina): coleta SCA e CVE só dentro dela.
+    # Janela horária local preferida para a primeira coleta SCA/CVE; recorrências mantêm o intervalo.
     "window_enabled": False,
     "window_start": 1,             # hora de início (0..23)
     "window_end": 5,               # hora de fim, exclusiva (0..23); fim < início = atravessa a meia-noite
@@ -103,6 +104,19 @@ def _bounded_int(value: Any, low: int, high: int, default: int) -> int:
     except (TypeError, ValueError):
         return default
     return max(low, min(high, number))
+
+
+def _runs_per_day(value: Any, default: int = 1) -> int:
+    allowed = (1, 2, 3, 4, 6)
+    if isinstance(value, bool):
+        return default
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return default
+    if number in allowed:
+        return number
+    return 6 if number > 6 else default
 
 
 def _normalize_profiles(raw: Any) -> dict[str, dict[str, Any]]:
@@ -136,7 +150,7 @@ def normalize_sca_settings(raw: Any) -> dict[str, Any]:
     defaults = SCA_SETTINGS_DEFAULTS
     return {
         "enabled": bool(source.get("enabled", defaults["enabled"])),
-        "runs_per_day": _bounded_int(source.get("runs_per_day"), 1, 4, defaults["runs_per_day"]),
+        "runs_per_day": _runs_per_day(source.get("runs_per_day"), defaults["runs_per_day"]),
         "learning_enabled": bool(source.get("learning_enabled", defaults["learning_enabled"])),
         "learning_min_runs": _bounded_int(source.get("learning_min_runs"), 2, 10, defaults["learning_min_runs"]),
         "learning_max_days": _bounded_int(source.get("learning_max_days"), 1, 60, defaults["learning_max_days"]),
@@ -149,13 +163,14 @@ def normalize_sca_settings(raw: Any) -> dict[str, Any]:
         "notify": bool(source.get("notify", defaults["notify"])),
         "profiles": _normalize_profiles(source.get("profiles")),
         "auto_approve_builtin": bool(source.get("auto_approve_builtin", False)),
+        "auto_update_upstream": bool(source.get("auto_update_upstream", defaults["auto_update_upstream"])),
         "auto_approve_feed": bool(source.get("auto_approve_feed", False)),
         "feed_urls": _normalize_feed_urls(source.get("feed_urls")),
         "feed_check_hours": _bounded_int(source.get("feed_check_hours"), 24, 2160, defaults["feed_check_hours"]),
         "last_feed_check": str(source.get("last_feed_check") or "")[:40],
         "last_upstream_check": str(source.get("last_upstream_check") or "")[:40],
         "vuln_enabled": bool(source.get("vuln_enabled", False)),
-        "vuln_runs_per_day": _bounded_int(source.get("vuln_runs_per_day"), 1, 4, 1),
+        "vuln_runs_per_day": _runs_per_day(source.get("vuln_runs_per_day"), 1),
         "vuln_max_items": _bounded_int(source.get("vuln_max_items"), 5, 200, defaults["vuln_max_items"]),
         "window_enabled": bool(source.get("window_enabled", defaults["window_enabled"])),
         "window_start": _bounded_int(source.get("window_start"), 0, 23, defaults["window_start"]),
@@ -181,7 +196,7 @@ def window_label(cfg: dict[str, Any]) -> str:
 
 
 def sca_interval_seconds(runs_per_day: int) -> int:
-    runs = _bounded_int(runs_per_day, 1, 4, 1)
+    runs = _runs_per_day(runs_per_day, 1)
     return int(86400 // runs)
 
 

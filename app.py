@@ -8053,6 +8053,9 @@ def _render_main_page_content():
         all_clients_for_scope = get_clients(respect_scope=False)
         scope_client_map = client_selector_options(all_clients_for_scope)
         scope_label_by_id = {cid: lbl for lbl, cid in scope_client_map.items()}
+        if st.session_state.pop("_reset_new_user_role", False):
+            st.session_state["new_user_role"] = "operator"
+        new_user_form_nonce = int(st.session_state.get("new_user_form_nonce", 0) or 0)
         with st.expander("Criar usuário", expanded=True):
             new_role_key = "new_user_role"
             if role_code(st.session_state.get(new_role_key)) != st.session_state.get(new_role_key):
@@ -8060,7 +8063,7 @@ def _render_main_page_content():
             role_new_code = st.selectbox("Perfil da nova conta", list(ROLE_OPTIONS), key=new_role_key, format_func=label_func(ROLE_LABELS))
             role_new_value = ROLE_VIEWER if role_new_code == ROLE_DASHBOARD_VIEWER else role_new_code
             dashboard_viewer_new = role_new_code == ROLE_DASHBOARD_VIEWER
-            with st.form("create_user_form"):
+            with st.form(f"create_user_form_{new_user_form_nonce}"):
                 c1, c2 = st.columns(2)
                 username_new = c1.text_input("Nome de usuário")
                 fullname_new = c2.text_input("Nome completo")
@@ -8083,7 +8086,7 @@ def _render_main_page_content():
                         module_cols = st.columns(3)
                         viewer_modules_new = {}
                         for index, (module_key, module_name) in enumerate(APP_MODULES.items()):
-                            viewer_modules_new[module_key] = module_cols[index % 3].checkbox(module_name, value=False, key=f"new_view_module_{module_key}")
+                            viewer_modules_new[module_key] = module_cols[index % 3].checkbox(module_name, value=False, key=f"new_view_module_{new_user_form_nonce}_{module_key}")
                             module_levels_new[module_key] = "Visualizar" if viewer_modules_new[module_key] else "Sem acesso"
                 elif role_new_value == "admin":
                     st.caption("Administradores têm acesso completo a todos os módulos.")
@@ -8092,7 +8095,7 @@ def _render_main_page_content():
                     module_cols = st.columns(3)
                     for index, (module_key, module_name) in enumerate(APP_MODULES.items()):
                         module_levels_new[module_key] = module_cols[index % 3].selectbox(
-                            module_name, list(module_level_labels), index=0, key=f"new_module_{module_key}",
+                            module_name, list(module_level_labels), index=0, key=f"new_module_{new_user_form_nonce}_{module_key}",
                         )
                 if role_new_value == "operator":
                     st.markdown("**Permissões especiais**")
@@ -8102,20 +8105,20 @@ def _render_main_page_content():
                     c5, c6 = st.columns(2)
                     allow_passwords_new = c5.checkbox("Autorizar revelação de senhas de acesso", value=False)
                     allow_delete_tickets_new = c6.checkbox("Autorizar arquivar/restaurar e excluir chamados", value=False)
-                    allow_ticket_activity_new = st.checkbox("Autorizar registro de atividade de máquina a partir de chamado", value=False, key="user_ticket_activity_new")
+                    allow_ticket_activity_new = st.checkbox("Autorizar registro de atividade de máquina a partir de chamado", value=False, key=f"user_ticket_activity_new_{new_user_form_nonce}")
                 else:
                     allow_delete_clients_new = allow_delete_machines_new = allow_passwords_new = allow_delete_tickets_new = allow_ticket_activity_new = False
-                allow_payment_alerts_new = False if dashboard_viewer_new else st.checkbox("Ser avisado sobre Pagamentos dos Clientes", value=False, key="user_payment_alerts_new")
+                allow_payment_alerts_new = False if dashboard_viewer_new else st.checkbox("Ser avisado sobre Pagamentos dos Clientes", value=False, key=f"user_payment_alerts_new_{new_user_form_nonce}")
                 if role_new_value != "admin":
                     st.markdown("**Escopo de clientes autorizados**")
-                    restrict_clients_new = st.checkbox("Restringir acesso somente aos clientes selecionados abaixo", value=False, key="new_user_restrict_clients")
-                    selected_scope_labels_new = st.multiselect("Clientes autorizados para esta conta", list(scope_client_map.keys()), key="new_user_client_scopes")
+                    restrict_clients_new = st.checkbox("Restringir acesso somente aos clientes selecionados abaixo", value=False, key=f"new_user_restrict_clients_{new_user_form_nonce}")
+                    selected_scope_labels_new = st.multiselect("Clientes autorizados para esta conta", list(scope_client_map.keys()), key=f"new_user_client_scopes_{new_user_form_nonce}")
                 else:
                     restrict_clients_new = False
                     selected_scope_labels_new = []
                 if dashboard_viewer_new:
                     dashboard_viewer_no_idle_expiration_new = st.checkbox(
-                        "Não deslogar por ociosidade", value=True, key="new_viewer_no_idle_expiration",
+                        "Não deslogar por ociosidade", value=True, key=f"new_viewer_no_idle_expiration_{new_user_form_nonce}",
                         help="Quando desmarcado, o limite de inatividade definido para a conta será aplicado.",
                     )
                     idle_timeout_new = 15
@@ -8123,6 +8126,11 @@ def _render_main_page_content():
                     dashboard_viewer_no_idle_expiration_new = False
                     idle_timeout_new = st.selectbox("Tempo máximo ocioso antes de sair (minutos)", SESSION_TIMEOUT_OPTIONS, index=2)
                 create_user = st.form_submit_button("Criar conta", type="primary")
+                cancel_create_user = st.form_submit_button("Cancelar")
+                if cancel_create_user:
+                    st.session_state["new_user_form_nonce"] = new_user_form_nonce + 1
+                    st.session_state["_reset_new_user_role"] = True
+                    st.rerun(scope="fragment")
                 if create_user:
                     if not username_new.strip() or not fullname_new.strip():
                         st.error("Informe usuário e nome completo.")
@@ -8163,6 +8171,8 @@ def _render_main_page_content():
                                 )
                             audit_event("CREATE_USER", "user", new_user_id, {"username": username_new.strip(), "role": role_value, "dashboard_viewer": dashboard_viewer_new, "dashboard_viewer_no_idle_expiration": bool(dashboard_viewer_new and dashboard_viewer_no_idle_expiration_new), "idle_timeout_minutes": idle_timeout_new, "module_permissions": module_permissions_value, "restrict_clients": eff_restrict_new, "scoped_clients_count": len(eff_scope_ids_new), "telegram_chat_id_configured": bool(telegram_chat_id_new.strip()), "can_delete_clients": bool(delete_clients_value), "can_delete_machines": bool(delete_machines_value), "can_view_access_passwords": bool(passwords_value), "can_delete_tickets": bool(delete_tickets_value), "can_log_ticket_activity": bool(ticket_activity_value), "can_receive_payment_alerts": bool(alerts_value), "finance_access_level": finance_level_value})
                             st.success("Conta criada.")
+                            st.session_state["new_user_form_nonce"] = new_user_form_nonce + 1
+                            st.session_state["_reset_new_user_role"] = True
                             st.rerun(scope="fragment")
                         except IntegrityError:
                             st.error("Esse nome de usuário já existe.")
@@ -8806,7 +8816,8 @@ def _render_main_page_content():
         with db() as conn:
             provider = conn.execute("SELECT * FROM provider_company WHERE id=1").fetchone()
         p = dict(provider) if provider else {}
-        with st.form("provider_company_form"):
+        provider_form_nonce = int(st.session_state.get("provider_form_nonce", 0) or 0)
+        with st.form(f"provider_company_form_{provider_form_nonce}"):
             st.markdown("**Identificação da empresa**")
             c1, c2 = st.columns(2)
             trade_name = c1.text_input("Nome fantasia *", p.get("trade_name", ""))
@@ -8842,6 +8853,10 @@ def _render_main_page_content():
             country = c8.text_input("País", p.get("country", "Brasil"))
             notes = st.text_area("Observações", p.get("notes", ""), max_chars=MAX_NOTES, height=120, help="Até 5.000 caracteres.")
             save_provider = st.form_submit_button("Salvar dados da empresa", type="primary")
+            cancel_provider = st.form_submit_button("Cancelar")
+            if cancel_provider:
+                st.session_state["provider_form_nonce"] = provider_form_nonce + 1
+                st.rerun(scope="fragment")
             if save_provider:
                 if not trade_name.strip():
                     st.error("Informe o nome fantasia ou nome de identificação da empresa.")
@@ -8858,6 +8873,7 @@ def _render_main_page_content():
                                 ON CONFLICT(id) DO UPDATE SET trade_name=excluded.trade_name,legal_name=excluded.legal_name,cnpj=excluded.cnpj,state_registration=excluded.state_registration,municipal_registration=excluded.municipal_registration,tax_regime=excluded.tax_regime,service_description=excluded.service_description,contact_name=excluded.contact_name,email=excluded.email,phone=excluded.phone,whatsapp=excluded.whatsapp,website=excluded.website,zip_code=excluded.zip_code,street=excluded.street,address_number=excluded.address_number,address_complement=excluded.address_complement,neighborhood=excluded.neighborhood,city=excluded.city,state=excluded.state,country=excluded.country,notes=excluded.notes,updated_at=excluded.updated_at""", values)
                         audit_event("UPDATE", "provider_company", 1, {"trade_name": trade_name.strip()})
                         st.success("Dados da empresa prestadora salvos.")
+                        st.session_state["provider_form_nonce"] = provider_form_nonce + 1
                         st.rerun(scope="fragment")
 
     elif page == NAV_OVERVIEW:
@@ -9354,9 +9370,10 @@ def _render_main_page_content():
             st.caption("Novo cadastro de cliente")
         if active_edit == new_target:
             new_client_lock_owned = ui_record_lock_owned("client", "__new__")
+            new_client_form_nonce = int(st.session_state.get("new_client_form_nonce", 0) or 0)
             if not new_client_lock_owned:
                 st.error("O bloqueio global do cadastro expirou ou foi perdido. Cancele e abra o formulário novamente.")
-            with st.form("new_client", clear_on_submit=True):
+            with st.form(f"new_client_{new_client_form_nonce}"):
                 c1, c2 = st.columns(2)
                 name = c1.text_input("Nome do contato *")
                 company = c2.text_input("Empresa")
@@ -9368,10 +9385,10 @@ def _render_main_page_content():
                 doc_number = c6.text_input("Número do CPF/CNPJ", placeholder="CPF: 000.000.000-00 · CNPJ: 00.000.000/0000-00", help="O sistema valida os dígitos verificadores e salva apenas os caracteres do documento.")
                 st.markdown("**E-mails adicionais**")
                 st.caption("Adicione vários endereços e identifique cada um, por exemplo: Financeiro, Técnico, Gerência.")
-                extra_emails = st.data_editor(pd.DataFrame([{"Descrição": "", "E-mail": ""}]), num_rows="dynamic", width="stretch", hide_index=True, key="new_client_emails", column_config={"Descrição": st.column_config.TextColumn("Descrição", help="Ex.: Financeiro, Técnico, Gerência"), "E-mail": st.column_config.TextColumn("E-mail")})
+                extra_emails = st.data_editor(pd.DataFrame([{"Descrição": "", "E-mail": ""}]), num_rows="dynamic", width="stretch", hide_index=True, key=f"new_client_emails_{new_client_form_nonce}", column_config={"Descrição": st.column_config.TextColumn("Descrição", help="Ex.: Financeiro, Técnico, Gerência"), "E-mail": st.column_config.TextColumn("E-mail")})
                 client_domains_input = st.text_area("Domínios do cliente para triagem automática de chamados", height=75, placeholder="exemplo.com.br\nsubsidiaria.exemplo.com.br", help="Separe por linha, vírgula ou ponto e vírgula. Um remetente só será associado quando corresponder a um único cliente.")
                 st.markdown("**Preferências de aviso ao cliente sobre chamados**")
-                client_ticket_channels = st.multiselect("Canais preferidos para avisos opcionais", ["E-mail", "Telegram"], default=[], key="new_client_ticket_channels")
+                client_ticket_channels = st.multiselect("Canais preferidos para avisos opcionais", ["E-mail", "Telegram"], default=[], key=f"new_client_ticket_channels_{new_client_form_nonce}")
                 client_ticket_telegram_id = st.text_input("ID numérico do chat Telegram do cliente", help="Pode ser um chat individual ou grupo autorizado do cliente.")
 
                 st.markdown("**Contrato, SLA e cobrança**")
@@ -9381,8 +9398,8 @@ def _render_main_page_content():
                 monthly_fee = c3.number_input("Valor mensal (R$)", min_value=0.0, value=0.0, step=50.0, format="%.2f")
                 c4, c5, c6 = st.columns(3)
                 sla = c4.text_input("SLA", placeholder="Ex.: atendimento em até 4 horas úteis")
-                service_type = c5.selectbox("Tipo de atendimento", CLIENT_SERVICE_TYPE_OPTIONS, index=1, key="new_client_service_type", help="Classificação do atendimento: VIP, NORMAL ou AVULSO.")
-                is_contract_client = c6.checkbox("Cliente de contrato", value=False, key="new_client_is_contract_client", help="Marque se este cliente possui contrato de atendimento.")
+                service_type = c5.selectbox("Tipo de atendimento", CLIENT_SERVICE_TYPE_OPTIONS, index=1, key=f"new_client_service_type_{new_client_form_nonce}", help="Classificação do atendimento: VIP, NORMAL ou AVULSO.")
+                is_contract_client = c6.checkbox("Cliente de contrato", value=False, key=f"new_client_is_contract_client_{new_client_form_nonce}", help="Marque se este cliente possui contrato de atendimento.")
                 due_day_options = [None, *range(1, 32)]
                 payment_col, due_day_col = st.columns(2)
                 payment_type = payment_col.selectbox("Tipo de pagamento", ["", *get_financial_payment_methods()], format_func=lambda x: x or "Selecione")
@@ -9402,6 +9419,7 @@ def _render_main_page_content():
                 submitted = add_col.form_submit_button("Adicionar cliente", type="primary", width="stretch", disabled=not new_client_lock_owned)
                 cancel_new = cancel_col.form_submit_button("Cancelar", width="stretch")
                 if cancel_new:
+                    st.session_state["new_client_form_nonce"] = new_client_form_nonce + 1
                     release_ui_record_lock("client", "__new__")
                     st.session_state.pop("active_record_edit", None)
                     st.session_state["client_return_to_tiles"] = True
@@ -9433,6 +9451,7 @@ def _render_main_page_content():
                             st.session_state.pop("active_record_edit", None)
                             st.session_state["client_return_to_tiles"] = True
                             st.success("Cliente cadastrado.")
+                            st.session_state["new_client_form_nonce"] = new_client_form_nonce + 1
                             release_ui_record_lock("client", "__new__")
                             st.rerun(scope="fragment")
                 elif submitted:
@@ -9698,27 +9717,28 @@ def _render_main_page_content():
             st.info("Cadastre um cliente antes de adicionar máquinas.")
         elif active_edit == new_target:
                 new_machine_lock_owned = ui_record_lock_owned("machine", "__new__")
+                new_machine_form_nonce = int(st.session_state.get("new_machine_form_nonce", 0) or 0)
                 if not new_machine_lock_owned:
                     st.error("O bloqueio global do cadastro expirou ou foi perdido. Cancele e abra o formulário novamente.")
-                owner_label = st.selectbox("Empresa / cliente *", list(client_map), key="new_machine_owner")
+                owner_label = st.selectbox("Empresa / cliente *", list(client_map), key=f"new_machine_owner_{new_machine_form_nonce}")
                 new_client_id = client_map[owner_label]
                 category_options = ["Servidor", "Desktop", "Notebook", "Firewall", "Roteador", "NAS/Storage", "Máquina virtual", "Outro"]
-                category = st.selectbox("Tipo", category_options, key="new_machine_category")
-                virtualization_role_choice = st.selectbox("Classificação de virtualização", list(MACHINE_VIRT_OPTIONS), format_func=ui_label_func(MACHINE_VIRT_LABELS, "Nenhuma"), disabled=category != "Servidor", help="Disponível quando o tipo da máquina é Servidor.", key="new_machine_virtualization_role")
+                category = st.selectbox("Tipo", category_options, key=f"new_machine_category_{new_machine_form_nonce}")
+                virtualization_role_choice = st.selectbox("Classificação de virtualização", list(MACHINE_VIRT_OPTIONS), format_func=ui_label_func(MACHINE_VIRT_LABELS, "Nenhuma"), disabled=category != "Servidor", help="Disponível quando o tipo da máquina é Servidor.", key=f"new_machine_virtualization_role_{new_machine_form_nonce}")
                 virtualization_role = VIRTUALIZATION_ROLE_STORED[virtualization_role_choice] if category == "Servidor" else ""
                 virtualization_platform = ""
                 virtualization_host_id = None
                 selected_vm_ids = []
                 if virtualization_role == "Virtualizador":
-                    virtualization_platform = st.selectbox("Software de virtualização *", ["Hyper-V", "ProxMoX", "VMWare", "Xen", "VirtuaBox", "KVM", "Nutanix"], key="new_machine_virtualization_platform")
+                    virtualization_platform = st.selectbox("Software de virtualização *", ["Hyper-V", "ProxMoX", "VMWare", "Xen", "VirtuaBox", "KVM", "Nutanix"], key=f"new_machine_virtualization_platform_{new_machine_form_nonce}")
                     vm_candidates = get_virtualization_candidates(new_client_id, "VM")
                     vm_labels = {f"{machine_number_label(vm['client_machine_number'])} · {vm['name']}": vm["id"] for vm in vm_candidates}
-                    selected_vm_labels = st.multiselect("VMs deste cliente hospedadas neste virtualizador", list(vm_labels), help="Selecione máquinas do mesmo cliente já classificadas como VM.", key=f"new_machine_hosted_vms_{new_client_id}")
+                    selected_vm_labels = st.multiselect("VMs deste cliente hospedadas neste virtualizador", list(vm_labels), help="Selecione máquinas do mesmo cliente já classificadas como VM.", key=f"new_machine_hosted_vms_{new_machine_form_nonce}_{new_client_id}")
                     selected_vm_ids = [vm_labels[label] for label in selected_vm_labels]
                 elif virtualization_role == "VM":
                     host_candidates = get_virtualization_candidates(new_client_id, "Virtualizador")
                     host_labels = {f"{machine_number_label(host['client_machine_number'])} · {host['name']}": host["id"] for host in host_candidates}
-                    selected_host_label = st.selectbox("Servidor de virtualização *", ["Selecione um virtualizador", *host_labels], key=f"new_machine_vm_host_{new_client_id}")
+                    selected_host_label = st.selectbox("Servidor de virtualização *", ["Selecione um virtualizador", *host_labels], key=f"new_machine_vm_host_{new_machine_form_nonce}_{new_client_id}")
                     virtualization_host_id = host_labels.get(selected_host_label)
                     if not host_candidates:
                         st.info("Cadastre primeiro um servidor do mesmo cliente como Virtualizador para poder associar esta VM.")
@@ -9726,7 +9746,7 @@ def _render_main_page_content():
                     "Monitoramento da máquina",
                     list(MONITORING_MODES),
                     format_func=lambda m: MONITORING_MODE_LABELS[m],
-                    key=f"new_machine_mon_mode_{new_client_id}",
+                    key=f"new_machine_mon_mode_{new_machine_form_nonce}_{new_client_id}",
                 )
                 if new_mon_mode == "snmp":
                     st.caption("Esta máquina será um alvo SNMP e não precisa de token nem agente instalado; somente o agente coletor selecionado precisa estar pareado.")
@@ -9742,12 +9762,12 @@ def _render_main_page_content():
                         list(AGENT_INTERVAL_OPTIONS),
                         index=list(AGENT_INTERVAL_OPTIONS).index(DEFAULT_INTERVAL_SECONDS),
                         format_func=lambda s: AGENT_INTERVAL_LABELS[s],
-                        key=f"new_machine_mon_int_{new_client_id}",
+                        key=f"new_machine_mon_int_{new_machine_form_nonce}_{new_client_id}",
                     )
                     new_mon_is_collector = mc2.checkbox(
                         "Este agente também atua como coletor SNMP (pode coletar várias máquinas)",
                         value=False,
-                        key=f"new_machine_mon_coll_{new_client_id}",
+                        key=f"new_machine_mon_coll_{new_machine_form_nonce}_{new_client_id}",
                     )
                 elif new_mon_mode == "snmp":
                     with db() as conn:
@@ -9761,13 +9781,13 @@ def _render_main_page_content():
                             for c in collectors_new
                         }
                         sc1, sc2 = st.columns([2.2, 1.2])
-                        new_mon_collector_id = coll_map_new[sc1.selectbox("Agente coletor SNMP responsável *", list(coll_map_new), key=f"new_machine_snmp_coll_{new_client_id}")]
-                        new_mon_snmp_ver = sc2.selectbox("Versão SNMP", list(SNMP_VERSIONS), index=1, key=f"new_machine_snmp_ver_{new_client_id}")
+                        new_mon_collector_id = coll_map_new[sc1.selectbox("Agente coletor SNMP responsável *", list(coll_map_new), key=f"new_machine_snmp_coll_{new_machine_form_nonce}_{new_client_id}")]
+                        new_mon_snmp_ver = sc2.selectbox("Versão SNMP", list(SNMP_VERSIONS), index=1, key=f"new_machine_snmp_ver_{new_machine_form_nonce}_{new_client_id}")
                         if mib_list_new:
                             mib_map_new = {f"{p['name']} ({p['vendor'] or 'Genérico'})": int(p["id"]) for p in mib_list_new}
-                            sel_mibs_new = st.multiselect("Perfis de MIB específicos (opcionais)", list(mib_map_new), key=f"new_machine_snmp_mibs_{new_client_id}")
+                            sel_mibs_new = st.multiselect("Perfis de MIB específicos (opcionais)", list(mib_map_new), key=f"new_machine_snmp_mibs_{new_machine_form_nonce}_{new_client_id}")
                             new_mon_mib_ids = [mib_map_new[l] for l in sel_mibs_new]
-                with st.form("new_machine", clear_on_submit=True):
+                with st.form(f"new_machine_{new_machine_form_nonce}"):
                     c1, c2 = st.columns(2)
                     name = c1.text_input("Nome/apelido da máquina *")
                     hostname = c2.text_input("Hostname")
@@ -9808,6 +9828,7 @@ def _render_main_page_content():
                     submitted = add_col.form_submit_button("Adicionar máquina", type="primary", width="stretch", disabled=not new_machine_lock_owned)
                     cancel_new = cancel_col.form_submit_button("Cancelar", width="stretch")
                     if cancel_new:
+                        st.session_state["new_machine_form_nonce"] = new_machine_form_nonce + 1
                         release_ui_record_lock("machine", "__new__")
                         st.session_state.pop("active_record_edit", None)
                         st.rerun(scope="fragment")
@@ -9867,6 +9888,7 @@ def _render_main_page_content():
                                     create_permission_alert("machines", f"machine-created:{machine_id}", "Nova máquina cadastrada", f"Uma nova máquina ID{machine_number:04d} foi adicionada ao cadastro.", "Visualizar máquinas")
                                     st.session_state.pop("active_record_edit", None)
                                     st.success(f"Máquina cadastrada com ID ID{machine_number:04d}.")
+                                    st.session_state["new_machine_form_nonce"] = new_machine_form_nonce + 1
                                     release_ui_record_lock("machine", "__new__")
                                     st.rerun(scope="fragment")
                                 except ValueError as exc:
@@ -10400,24 +10422,25 @@ def _render_main_page_content():
             st.info("Cadastre ao menos uma máquina antes de adicionar acessos.")
         elif active_edit == new_target:
             new_access_lock_owned = ui_record_lock_owned("access", "__new__")
+            new_access_form_nonce = int(st.session_state.get("new_access_form_nonce", 0) or 0)
             if not new_access_lock_owned:
                 st.error("O bloqueio global do cadastro expirou ou foi perdido. Cancele e abra o formulário novamente.")
             clients_with_machines = {m["client_id"] for m in machines}
             access_client_options = {label: client_id for label, client_id in client_map.items() if client_id in clients_with_machines}
             client_labels_with_prompt = ["Selecione um cliente", *access_client_options]
-            selected_access_client_label = st.selectbox("Cliente *", client_labels_with_prompt, key="new_access_client")
+            selected_access_client_label = st.selectbox("Cliente *", client_labels_with_prompt, key=f"new_access_client_{new_access_form_nonce}")
             selected_access_client_id = access_client_options.get(selected_access_client_label)
             if selected_access_client_id:
                 client_machines = [m for m in machines if m["client_id"] == selected_access_client_id]
                 machine_labels = {f"{m['name']} ({machine_number_label(m['client_machine_number'])})": m["id"] for m in client_machines}
                 machine_labels_with_prompt = ["Selecione uma máquina", *machine_labels]
-                selected_access_machine_label = st.selectbox("Máquina *", machine_labels_with_prompt, key=f"new_access_machine_{selected_access_client_id}")
+                selected_access_machine_label = st.selectbox("Máquina *", machine_labels_with_prompt, key=f"new_access_machine_{new_access_form_nonce}_{selected_access_client_id}")
                 selected_access_machine_id = machine_labels.get(selected_access_machine_label)
             else:
                 selected_access_machine_id = None
                 st.caption("Selecione um cliente para carregar as máquinas vinculadas a ele.")
             if selected_access_machine_id:
-                with st.form("new_access", clear_on_submit=True):
+                with st.form(f"new_access_{new_access_form_nonce}"):
                     service = st.text_input("Sistema / serviço *", placeholder="Ex.: Windows, painel do servidor, VPN, banco de dados")
                     c1, c2 = st.columns(2)
                     username = c1.text_input("Usuário / login")
@@ -10428,6 +10451,7 @@ def _render_main_page_content():
                     submitted = add_col.form_submit_button("Salvar acesso criptografado", type="primary", width="stretch", disabled=not new_access_lock_owned)
                     cancel_new = cancel_col.form_submit_button("Cancelar", width="stretch")
                     if cancel_new:
+                        st.session_state["new_access_form_nonce"] = new_access_form_nonce + 1
                         release_ui_record_lock("access", "__new__")
                         st.session_state.pop("active_record_edit", None)
                         st.rerun(scope="fragment")
@@ -10447,6 +10471,7 @@ def _render_main_page_content():
                             audit_event("CREATE", "access", selected_access_machine_id, {"client_id": selected_access_client_id, "service": service.strip(), "username": username.strip()})
                             st.session_state.pop("active_record_edit", None)
                             st.success("Acesso salvo com senha criptografada.")
+                            st.session_state["new_access_form_nonce"] = new_access_form_nonce + 1
                             release_ui_record_lock("access", "__new__")
                             st.rerun(scope="fragment")
                     elif submitted:

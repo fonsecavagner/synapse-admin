@@ -196,8 +196,8 @@ def render_catalog_tab(st, *, db_ctx, get_fernet, settings, user, audit_event, i
         st.error(f"Não foi possível ler o catálogo versionado: {exc}")
         return
     st.caption(
-        "Cada perfil tem versões. O servidor compara os catálogos do pacote e os feeds configurados; "
-        "versões novas ficam **pendentes** até o administrador aprovar (com changelog), salvo ativação automática."
+        "Cada perfil tem versões e changelog. As regras CIS dos repositórios oficiais permitidos são atualizadas "
+        "automaticamente e aplicadas às verificações; bundles externos continuam sujeitos à política de aprovação."
     )
     if is_admin and pending:
         st.markdown(f"**Atualizações pendentes de aprovação ({len(pending)})**")
@@ -301,14 +301,14 @@ def render_catalog_tab(st, *, db_ctx, get_fernet, settings, user, audit_event, i
     with st.expander("Atualizações automáticas (feed HTTPS e fontes oficiais · consulta mensal)", expanded=False):
         st.caption(
             "**Consulta mensal (padrão):** o servidor verifica, uma vez por mês, cada URL de feed (somente HTTPS, "
-            "destino público, máx. 4 MB) e as fontes oficiais (GitHub) dos catálogos SSG/STIG/HardeningKitty do pacote, "
-            "informando quando há versão nova. Bundles assinados com a chave desta instalação (exportados aqui) podem "
-            "ser ativados automaticamente; os demais, assim como as versões novas vindas em um pacote novo do Synapse, "
-            "ficam pendentes de aprovação do administrador. Nada muda nos agentes sem aprovação."
+            "destino público, máx. 4 MB), as fontes CIS declarativas permitidas e o feed CISA KEV (diário). "
+            "Novas regras CIS passam por conversão local, validação, versionamento e aplicação automática; o agente "
+            "recebe somente a política declarativa para checagem. Feeds/bundles importados mantêm a aprovação existente. "
+            "OSV continua enriquecendo CVEs. Nenhuma atualização instala software, remedia ou executa comandos no cliente."
         )
         urls_text = st.text_area("URLs dos bundles (uma por linha, até 5)", value="\n".join(settings.get("feed_urls") or []),
                                  height=110, key="sca_feed_urls", persist_state="page")
-        c1, c2, c3 = st.columns(3)
+        c1, c2, c3, c4 = st.columns(4)
         intervals = {"Mensal (recomendado)": 720, "Quinzenal": 360, "Semanal": 168, "Diária": 24}
         options = list(intervals)
         current = min(intervals, key=lambda name: abs(intervals[name] - int(settings["feed_check_hours"])))
@@ -316,7 +316,8 @@ def render_catalog_tab(st, *, db_ctx, get_fernet, settings, user, audit_event, i
                                   help="Padrão mensal. Vale para o feed de bundles e para a consulta às fontes oficiais (GitHub).", persist_state="page")
         hours = intervals[freq_label]
         auto_feed = c2.checkbox("Ativar automaticamente bundles assinados", value=bool(settings["auto_approve_feed"]), key="sca_feed_auto", persist_state="page")
-        auto_builtin = c3.checkbox("Ativar novas versões dos catálogos do pacote sem aprovação", value=bool(settings["auto_approve_builtin"]), key="sca_feed_builtin", persist_state="page")
+        auto_builtin = c3.checkbox("Ativar novas versões embutidas no pacote sem aprovação", value=bool(settings["auto_approve_builtin"]), key="sca_feed_builtin", persist_state="page")
+        auto_upstream = c4.checkbox("Atualizar e aplicar regras CIS oficiais automaticamente", value=bool(settings.get("auto_update_upstream", True)), key="sca_feed_upstream_auto", persist_state="page")
         c4, c5, _gap = st.columns([1.2, 1.4, 3], vertical_alignment="bottom")
         save_feed = c4.button("Salvar feed", type="primary", key="sca_feed_save", width="content")
         check_now = c5.button("Verificar agora", key="sca_feed_now", width="content")
@@ -327,7 +328,7 @@ def render_catalog_tab(st, *, db_ctx, get_fernet, settings, user, audit_event, i
                 st.error("URLs inválidas (use https:// para destinos públicos): " + ", ".join(invalid[:3]))
                 return
             changes = {"feed_urls": raw_urls, "feed_check_hours": int(hours), "auto_approve_feed": auto_feed,
-                       "auto_approve_builtin": auto_builtin}
+                       "auto_approve_builtin": auto_builtin, "auto_update_upstream": auto_upstream}
             with db_ctx() as conn:
                 saved = sca.store_sca_settings(conn, get_fernet(), {**settings, **changes}, actor=actor)
             _safe_audit(audit_event, "UPDATE_SCA_CATALOG_FEED", "integration_settings", sca.SCA_SETTING_KEY,
@@ -343,14 +344,27 @@ def render_catalog_tab(st, *, db_ctx, get_fernet, settings, user, audit_event, i
                     with db_ctx() as conn:
                         upstream = store.check_upstream_updates(conn, actor=actor)
                     saved["last_upstream_check"] = upstream["checked_at"]
+                    cis_update = None
+                    kev_result = None
+                    if auto_upstream:
+                        import sca_upstream
+                        with db_ctx() as conn:
+                            cis_update = sca_upstream.refresh_profiles(conn, actor=actor)
+                    import sca_kev
+                    with db_ctx() as conn:
+                        kev_result = sca_kev.refresh_kev_catalog(conn)
                     with db_ctx() as conn:
                         sca.store_sca_settings(conn, get_fernet(), saved, actor=actor)
                     ok_sources = sum(1 for entry in report["sources"] if entry.get("ok"))
                     extra = ""
                     if upstream.get("sources"):
                         extra = f" · {len(upstream.get('update_available') or [])} fonte(s) oficial(is) com versão nova"
+                    cis_count = sum(1 for item in (cis_update or {}).get("profiles", []) if item.get("status") == "active")
+                    kev_count = (kev_result or {}).get("entry_count", 0)
                     st.success(f"Verificação concluída: {ok_sources}/{len(report['sources'])} feed(s) ok · "
-                               f"{report['pending']} perfil(is) pendente(s){extra}.")
+                               f"{report['pending']} pendente(s) · {cis_count} versão(ões) CIS aplicadas · CISA KEV: {kev_count} CVEs{extra}.")
+                    if kev_result and not kev_result.get("ok"):
+                        st.warning("CISA KEV não atualizou; o último snapshot válido foi mantido. " + str(kev_result.get("error") or "")[:200])
                 except Exception as exc:
                     st.error(f"Falha ao verificar atualizações: {exc}")
             else:
@@ -371,8 +385,8 @@ def render_catalog_tab(st, *, db_ctx, get_fernet, settings, user, audit_event, i
         if upstream_report and upstream_report.get("update_available"):
             st.info("Fontes oficiais com versão mais nova que a do pacote: " + ", ".join(
                 f"{entry.get('repo')} (atual {entry.get('latest')})" for entry in upstream_report["update_available"]))
-            st.caption("Para incorporar as novidades, gere um novo pacote do Synapse (os catálogos são sincronizados "
-                       "automaticamente e ficam pendentes de aprovação) ou importe um bundle exportado de outra instalação.")
+            st.caption("As regras suportadas são convertidas e aplicadas automaticamente pelo ciclo de manutenção. "
+                       "Versões e changelog ficam no histórico, com opção de rollback.")
         elif upstream_report:
             st.caption("Fontes oficiais consultadas na última verificação: os catálogos do pacote estão atualizados.")
     if events:
@@ -452,6 +466,7 @@ def render_compliance_tab(st, *, db_ctx, db_path, allowed_client_ids=None, is_ad
 def render_vuln_tab(st, *, db_ctx, db_path, get_fernet, settings, user, audit_event, is_admin: bool,
                     allowed_client_ids=None) -> None:
     from telemetry import open_telemetry_db
+    import sca_kev
 
     st.caption(
         "O agente lista, somente leitura, os pacotes instalados (dpkg, rpm ou apk). O servidor compara o inventário "
@@ -459,16 +474,31 @@ def render_vuln_tab(st, *, db_ctx, db_path, get_fernet, settings, user, audit_ev
         "abertura/fechamento de chamados como os demais itens. Nada é instalado nas máquinas. Linux: Ubuntu, Debian, "
         "RHEL/Rocky/AlmaLinux e Alpine. Windows: não avaliado nesta versão."
     )
+    try:
+        with db_ctx() as conn:
+            kev_status = sca_kev.kev_state(conn)
+        if kev_status.get("last_success"):
+            st.caption(f"Feed CISA KEV: {int(kev_status.get('entry_count') or 0):,} CVEs · última atualização {_fmt(kev_status['last_success'])}"
+                       + (f" · erro recente: {kev_status['last_error']}" if kev_status.get("last_error") else ""))
+        else:
+            st.caption("Feed CISA KEV ainda não foi sincronizado; a atualização ocorre automaticamente a cada 24 horas.")
+    except Exception:
+        pass
     if is_admin:
         with st.form("sca_vuln_form"):
             c1, c2, c3 = st.columns(3)
             enabled = c1.toggle("Ativar inventário de vulnerabilidades", value=bool(settings["vuln_enabled"]), key="sca_vuln_on")
-            runs = c2.selectbox("Execuções por dia", [1, 2, 3, 4], index=int(settings["vuln_runs_per_day"]) - 1,
+            vuln_frequency_options = [1, 2, 3, 4, 6]
+            runs = c2.selectbox("Execuções por dia", vuln_frequency_options,
+                                index=vuln_frequency_options.index(int(settings["vuln_runs_per_day"])),
+                                format_func=lambda n: f"{n} vez(es) por dia · a cada {24 // int(n)} h",
                                 key="sca_vuln_runs", persist_state="page")
             max_items = c3.number_input("CVEs monitoradas por máquina", min_value=5, max_value=200,
                                         value=int(settings["vuln_max_items"]), step=5, key="sca_vuln_max", persist_state="page")
             st.caption("Custo estimado: consulta em lote (~1 por pacote a cada 12 h no cache do servidor) e ~0,1 a 0,5 s de CPU "
                        "na máquina por coleta (listagem de pacotes).")
+            st.caption("A janela horária define o horário preferido da primeira execução; as seguintes são espaçadas igualmente "
+                       "e podem ocorrer fora dela.")
             saved = st.form_submit_button("Salvar configuração de vulnerabilidades", type="primary", width="content")
         if saved:
             _save_settings(st, db_ctx, get_fernet, {
@@ -526,6 +556,7 @@ def render_vuln_machine_body(st, overview: dict[str, Any]) -> None:
     st.dataframe([{
         "Estado": row.get("status"), "Aviso": row.get("vuln_id"), "Pacote": row.get("package"),
         "Versão": row.get("package_version"), "Severidade": row.get("severity"),
+        "Exploração conhecida (CISA KEV)": "Sim" if "CISA KEV" in str(row.get("summary") or "") else "Não",
         "CVSS": float(row.get("cvss") or 0), "Corrigido em": row.get("fixed_version") or "—",
         "Detalhe": row.get("summary"),
         "Recomendação da solução": (

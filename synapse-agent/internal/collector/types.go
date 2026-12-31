@@ -22,6 +22,7 @@ type Payload struct {
 	Hardware         *HardwareInfo         `json:"hardware,omitempty"`
 	SNMPResults      []SNMPResult          `json:"snmp_results,omitempty"`
 	LocalPlugins     []PluginResult        `json:"local_plugins,omitempty"`
+	Applications     []ApplicationInfo     `json:"applications,omitempty"`
 	Vuln             *config.VulnInventory `json:"vuln,omitempty"`
 	CollectorMetrics *CollectorMetrics     `json:"collector_metrics,omitempty"`
 	// SCA: última execução do Security Configuration Assessment (campo próprio,

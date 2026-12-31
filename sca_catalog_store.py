@@ -339,6 +339,10 @@ def register_profile(conn: Any, doc: dict[str, Any], *, origin: str, origin_ref:
     if active and active["checksum"] == checksum:
         return {"profile": doc["profile"], "status": "unchanged", "version": active["version"]}
     if latest and latest["status"] == "pending" and latest["checksum"] == checksum:
+        if auto_approve:
+            approved = approve_profile(conn, doc["profile"], int(latest["version"]), actor=actor)
+            return {"profile": doc["profile"], "status": "active" if approved else "pending",
+                    "version": int(latest["version"])}
         return {"profile": doc["profile"], "status": "pending", "version": latest["version"]}
     changelog = diff_profiles(active or latest, doc)
     stamp = now_stamp()
@@ -716,12 +720,14 @@ def bundle_to_base64(bundle_text: str) -> str:
 
 
 def maintenance_tick(conn: Any, fernet: Any, *, actor: str = "synapse-catalog-sync") -> dict[str, Any]:
-    """Sincroniza perfis embutidos (novo pacote), verifica o feed e as fontes upstream quando vencidos (padrão mensal)."""
+    """Sincroniza perfis, CIS upstream allowlist e feeds CVE/CISA em intervalos limitados."""
     import security_sca
+    import sca_kev
+    import sca_upstream
 
     ensure_catalog_schema(conn)
     settings = security_sca.load_sca_settings(conn, fernet)
-    report: dict[str, Any] = {"builtin": [], "feed": None, "upstream": None}
+    report: dict[str, Any] = {"builtin": [], "feed": None, "upstream": None, "kev": None}
     try:
         report["builtin"] = sync_builtin_profiles(conn, actor=actor, auto_approve=bool(settings["auto_approve_builtin"]))
     except Exception:
@@ -742,10 +748,21 @@ def maintenance_tick(conn: Any, fernet: Any, *, actor: str = "synapse-catalog-sy
             report["upstream"] = check_upstream_updates(conn, actor=actor)
         except Exception:
             LOGGER.exception("sca_upstream_check_failed")
+        if settings.get("auto_update_upstream"):
+            try:
+                report["cis_update"] = sca_upstream.refresh_profiles(conn, actor=actor)
+            except Exception:
+                LOGGER.exception("sca_upstream_auto_update_failed")
         settings["last_upstream_check"] = (report.get("upstream") or {}).get("checked_at") or now_stamp()
         try:
             security_sca.store_sca_settings(conn, fernet, settings, actor=actor)
         except Exception:
             LOGGER.warning("sca_settings_upstream_stamp_failed")
+    try:
+        kev_meta = sca_kev.kev_state(conn)
+        if sca_kev.kev_due(str(kev_meta.get("checked_at") or ""), hours=24):
+            report["kev"] = sca_kev.refresh_kev_catalog(conn)
+    except Exception:
+        LOGGER.exception("sca_kev_maintenance_failed")
     conn.commit()
     return report

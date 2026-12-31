@@ -77,6 +77,16 @@ def test_diff_profiles_reports_changes():
     assert store.diff_profiles(None, new)["added"]
 
 
+def test_auto_approve_activates_matching_pending_version(pg):
+    store.register_profile(pg, _profile(), origin="builtin", actor="test", auto_approve=True)
+    candidate = _profile(title="SSH: nova versão")
+    pending = store.register_profile(pg, candidate, origin="builtin", actor="test", auto_approve=False)
+    assert pending["status"] == "pending"
+    activated = store.register_profile(pg, candidate, origin="builtin", actor="test", auto_approve=True)
+    assert activated["status"] == "active"
+    assert store.db_profile(pg, "teste-lab-cis", statuses=("active",))["version"] == activated["version"]
+
+
 def test_register_approve_reject_and_rollback(pg):
     fernet = cryptography_fernet.Fernet(cryptography_fernet.Fernet.generate_key())
     first = store.register_profile(pg, _profile(), origin="builtin", actor="admin")

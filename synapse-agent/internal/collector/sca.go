@@ -161,13 +161,16 @@ func buildSCAInput(policy config.SCAPolicy) (string, error) {
 				}
 				line("VAL", op+":"+scaAltList([]string{v.Value}), scaField(v.Key))
 			}
-		case "sysctl":
-			for _, v := range args.Values {
-				if exp := scaAltList(v.Expect); exp != "" {
-					line("VAL", scaField(v.Key), exp)
+			case "sysctl":
+				for _, v := range args.Values {
+					if exp := scaAltList(v.Expect); exp != "" {
+						line("VAL", scaField(v.Key), exp)
+					}
 				}
+			case "web_config":
+				// KEY/ DIR/ SVC são listas declarativas: o script só aceita
+				// diretivas e raízes de configuração explicitamente allowlisted.
 			}
-		}
 		for _, ps := range args.Paths {
 			path := scaField(ps.Path)
 			if !strings.HasPrefix(path, "/") {

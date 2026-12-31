@@ -152,3 +152,38 @@ func TestRunSCASSHDIncludeAndMatch(t *testing.T) {
 		t.Fatalf("esperava OK com valor do Include: %+v", run.Results)
 	}
 }
+
+func TestRunSCAWebConfigIsConditionalAndReadOnly(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture POSIX")
+	}
+	root := t.TempDir()
+	write := func(rel, text string) {
+		p := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil { t.Fatal(err) }
+		if err := os.WriteFile(p, []byte(text), 0o600); err != nil { t.Fatal(err) }
+	}
+	writeExec := func(rel string) {
+		p := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil { t.Fatal(err) }
+		if err := os.WriteFile(p, []byte("fixture"), 0o700); err != nil { t.Fatal(err) }
+	}
+	t.Setenv("SCA_ROOT", root)
+	policy := func() config.SCAPolicy {
+		return config.SCAPolicy{Profile: "cis-nginx-l1", Rules: []config.SCARule{{
+			ID: "NGX-CIS-3.0-2.5.1-SERVER-TOKENS", Title: "NGINX server_tokens", Kind: "web_config", OnFail: "WARN",
+			Args: json.RawMessage(`{"services":["nginx"],"dirs":["/etc/nginx"],"keys":{"server_tokens":["off"]}}`),
+		}}}
+	}
+	write("etc/nginx/nginx.conf", "http {\n  server_tokens off;\n}\n") // resíduo sem binário instalado
+	got := RunSCA(context.Background(), policy())
+	if len(got.Results) != 1 || got.Results[0].Status != "UNKNOWN" || !strings.Contains(got.Results[0].Summary, "Fora de escopo") {
+		t.Fatalf("serviço ausente deve ser UNKNOWN/fora de escopo, got %+v", got.Results)
+	}
+	writeExec("usr/sbin/nginx")
+	got = RunSCA(context.Background(), policy())
+	if got.Results[0].Status != "OK" { t.Fatalf("configuração NGINX conforme: %+v", got.Results[0]) }
+	write("etc/nginx/nginx.conf", "http {\n  server_tokens on;\n}\n")
+	got = RunSCA(context.Background(), policy())
+	if got.Results[0].Status != "WARN" { t.Fatalf("configuração NGINX divergente deve reprovar: %+v", got.Results[0]) }
+}

@@ -86,15 +86,18 @@ def test_settings_defaults_and_bounds():
     assert defaults["runs_per_day"] == 1
     assert defaults["learning_enabled"] is True
     assert defaults["learning_min_runs"] == 3
-    assert sca.normalize_sca_settings({"runs_per_day": 9})["runs_per_day"] == 4
+    assert sca.normalize_sca_settings({"runs_per_day": 9})["runs_per_day"] == 6
+    assert sca.normalize_sca_settings({"runs_per_day": 5})["runs_per_day"] == 1
     assert sca.normalize_sca_settings({"runs_per_day": 0})["runs_per_day"] == 1
     assert sca.normalize_sca_settings({"runs_per_day": "3"})["runs_per_day"] == 3
     assert sca.normalize_sca_settings({"runs_per_day": True})["runs_per_day"] == 1
+    assert sca.normalize_sca_settings({"vuln_runs_per_day": 6})["vuln_runs_per_day"] == 6
+    assert sca.normalize_sca_settings({"vuln_runs_per_day": 5})["vuln_runs_per_day"] == 1
     assert sca.normalize_sca_settings({"learning_min_runs": 99})["learning_min_runs"] == 10
     assert sca.normalize_sca_settings(None) == defaults
 
 
-@pytest.mark.parametrize("runs,expected", [(1, 86400), (2, 43200), (3, 28800), (4, 21600)])
+@pytest.mark.parametrize("runs,expected", [(1, 86400), (2, 43200), (3, 28800), (4, 21600), (6, 14400)])
 def test_interval_seconds_for_daily_frequency(runs, expected):
     assert sca.sca_interval_seconds(runs) == expected
 
@@ -177,11 +180,11 @@ def test_worst_status_and_label_key():
 # --------------------------------------------------------------------------- UI
 
 def test_ui_frequency_labels_and_cost_are_complete():
-    assert set(sca_ui.FREQUENCY_LABELS) == {1, 2, 3, 4}
-    assert set(sca_ui.FREQUENCY_COST) == {1, 2, 3, 4}
+    assert set(sca_ui.FREQUENCY_LABELS) == {1, 2, 3, 4, 6}
+    assert set(sca_ui.FREQUENCY_COST) == {1, 2, 3, 4, 6}
     assert "padrão" in sca_ui.FREQUENCY_LABELS[1]
-    costs = [sca_ui.FREQUENCY_COST[n][0] for n in (1, 2, 3, 4)]
-    assert len(set(costs)) == 4
+    costs = [sca_ui.FREQUENCY_COST[n][0] for n in (1, 2, 3, 4, 6)]
+    assert len(set(costs)) == 5
 
 
 def test_ui_save_settings_normalizes_and_encrypts():
@@ -201,7 +204,7 @@ def test_ui_save_settings_normalizes_and_encrypts():
             return False
 
     saved = sca_ui.save_sca_settings(lambda: Ctx(), lambda: fernet, {"enabled": True, "runs_per_day": 7}, actor="admin")
-    assert saved["runs_per_day"] == 4
+    assert saved["runs_per_day"] == 6
     assert b"sca_settings" not in captured["params"][1]
     import json
     assert json.loads(fernet.decrypt(captured["params"][1]))["enabled"] is True
