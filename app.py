@@ -6163,15 +6163,20 @@ def _render_main_page_content():
         st.subheader("Configurações Telegram para chamados")
         st.caption("Crie várias conexões nomeadas. Tokens ficam cifrados no PostgreSQL e não são reapresentados. A seleção de quais conexões enviam notificações é feita em Notificações internas de chamados.")
         telegram_configs = load_ticket_telegram_configs()
+        new_tg_form_nonce = int(st.session_state.get("new_tg_form_nonce", 0) or 0)
         with st.expander("Adicionar configuração Telegram", expanded=not telegram_configs):
-            with st.form("new_ticket_telegram_config"):
+            with st.form(f"new_ticket_telegram_config_{new_tg_form_nonce}"):
                 new_tg_name = st.text_input("Nome único da configuração", max_chars=80, help="Exemplos: Plantão, Suporte N1, Infraestrutura.")
                 new_tg_token = st.text_input("Token do bot", type="password")
                 new_tg_chat = st.text_input("ID numérico do chat ou grupo")
-                new_tg_events = [tg_event_code(v) for v in st.multiselect("Eventos habilitados nesta configuração", list(TG_EVENTS), default=list(TG_EVENTS), key="new_tg_events", format_func=label_func(TG_EVENT_LABELS))]
+                new_tg_events = [tg_event_code(v) for v in st.multiselect("Eventos habilitados nesta configuração", list(TG_EVENTS), default=list(TG_EVENTS), key=f"new_tg_events_{new_tg_form_nonce}", format_func=label_func(TG_EVENT_LABELS))]
                 new_tg_events = [code for code in new_tg_events if code]
-                new_tg_enabled = st.checkbox("Ativar esta configuração", value=True, key="new_tg_enabled")
+                new_tg_enabled = st.checkbox("Ativar esta configuração", value=True, key=f"new_tg_enabled_{new_tg_form_nonce}")
                 create_tg = st.form_submit_button("Salvar nova configuração", type="primary")
+                cancel_create_tg = st.form_submit_button("Cancelar")
+            if cancel_create_tg:
+                st.session_state["new_tg_form_nonce"] = new_tg_form_nonce + 1
+                st.rerun(scope="fragment")
             if create_tg:
                 names = {str(c.get("name", "")).strip().casefold() for c in telegram_configs}
                 if not new_tg_name.strip() or new_tg_name.strip().casefold() in names:
@@ -6189,21 +6194,28 @@ def _render_main_page_content():
                         save_integration_setting(setting_id, payload)
                         audit_event("CREATE_TICKET_TELEGRAM_CONFIG", "integration", setting_id, {"name": payload["name"], "enabled": payload["enabled"], "chat_configured": bool(payload["chat_id"])})
                         st.success("Configuração Telegram salva de forma cifrada.")
+                        st.session_state["new_tg_form_nonce"] = new_tg_form_nonce + 1
                         st.rerun(scope="fragment")
         for tg in telegram_configs:
             setting_id = tg["id"]
+            tg_key = hashlib.sha256(setting_id.encode()).hexdigest()[:12]
+            edit_tg_form_nonce = int(st.session_state.get(f"edit_tg_form_nonce_{tg_key}", 0) or 0)
             with st.expander(f"{tg['name']} · {'Ativa' if tg.get('enabled') else 'Desativada'}"):
-                with st.form(f"edit_tg_{hashlib.sha256(setting_id.encode()).hexdigest()[:12]}"):
+                with st.form(f"edit_tg_{tg_key}_{edit_tg_form_nonce}"):
                     edit_name = st.text_input("Nome", value=tg.get("name", ""), max_chars=80)
-                    edit_enabled = st.checkbox("Ativa", value=bool(tg.get("enabled")), key=f"tg_enabled_{hashlib.sha256(setting_id.encode()).hexdigest()[:12]}")
-                    edit_token = st.text_input("Novo token (vazio preserva o token atual)", type="password", key=f"tg_token_{hashlib.sha256(setting_id.encode()).hexdigest()[:12]}")
-                    edit_chat = st.text_input("ID numérico do chat ou grupo", value=tg.get("chat_id", ""), key=f"tg_chat_{hashlib.sha256(setting_id.encode()).hexdigest()[:12]}")
+                    edit_enabled = st.checkbox("Ativa", value=bool(tg.get("enabled")), key=f"tg_enabled_{tg_key}_{edit_tg_form_nonce}")
+                    edit_token = st.text_input("Novo token (vazio preserva o token atual)", type="password", key=f"tg_token_{tg_key}_{edit_tg_form_nonce}")
+                    edit_chat = st.text_input("ID numérico do chat ou grupo", value=tg.get("chat_id", ""), key=f"tg_chat_{tg_key}_{edit_tg_form_nonce}")
                     defaults = [code for code, flag in ((TG_EVENT_OPENING, "notify_opening"), (TG_EVENT_MOVEMENT, "notify_movement"), (TG_EVENT_CLOSURE, "notify_closure")) if tg.get(flag, True)]
-                    edit_events = [tg_event_code(v) for v in st.multiselect("Eventos", list(TG_EVENTS), default=defaults, key=f"tg_events_{hashlib.sha256(setting_id.encode()).hexdigest()[:12]}", format_func=label_func(TG_EVENT_LABELS))]
+                    edit_events = [tg_event_code(v) for v in st.multiselect("Eventos", list(TG_EVENTS), default=defaults, key=f"tg_events_{tg_key}_{edit_tg_form_nonce}", format_func=label_func(TG_EVENT_LABELS))]
                     edit_events = [code for code in edit_events if code]
-                    confirm_delete_tg = st.checkbox("Confirmo excluir esta configuração", key=f"tg_delete_confirm_{hashlib.sha256(setting_id.encode()).hexdigest()[:12]}")
+                    confirm_delete_tg = st.checkbox("Confirmo excluir esta configuração", key=f"tg_delete_confirm_{tg_key}_{edit_tg_form_nonce}")
                     save_tg = st.form_submit_button("Salvar alterações", type="primary")
                     delete_tg = st.form_submit_button("Remover configuração Telegram")
+                    cancel_tg = st.form_submit_button("Cancelar")
+                if cancel_tg:
+                    st.session_state[f"edit_tg_form_nonce_{tg_key}"] = edit_tg_form_nonce + 1
+                    st.rerun(scope="fragment")
                 if save_tg:
                     if not edit_name.strip() or any(c["id"] != setting_id and str(c.get("name", "")).strip().casefold() == edit_name.strip().casefold() for c in telegram_configs):
                         st.error("O nome é obrigatório e deve ser único.")
@@ -6217,7 +6229,9 @@ def _render_main_page_content():
                         else:
                             save_integration_setting(setting_id, merged)
                             audit_event("UPDATE_TICKET_TELEGRAM_CONFIG", "integration", setting_id, {"name": merged["name"], "enabled": merged["enabled"], "chat_configured": bool(merged["chat_id"])})
-                            st.success("Configuração atualizada."); st.rerun(scope="fragment")
+                            st.success("Configuração atualizada.")
+                            st.session_state[f"edit_tg_form_nonce_{tg_key}"] = edit_tg_form_nonce + 1
+                            st.rerun(scope="fragment")
                 if delete_tg:
                     if not confirm_delete_tg:
                         st.error("Marque a confirmação antes de remover.")
