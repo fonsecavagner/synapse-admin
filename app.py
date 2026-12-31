@@ -5832,7 +5832,6 @@ def _render_main_page_content():
                     st.session_state.pop(secret_key, None)
             st.session_state["_ticket_imap_provider_previous"] = provider
         is_password_provider = provider == "Conta comum de e-mail"
-        provider_defaults[provider]
         with st.form("ticket_imap_settings_form"):
             configuration_name = st.text_input("Nome da configuração", max_chars=100, placeholder="Ex.: Caixa de suporte", key="ticket_imap_config_name")
             enabled = st.checkbox("Habilitar recebimento de chamados por esta caixa", key="ticket_imap_enabled")
