@@ -41,6 +41,11 @@ class StoredCodesMatchDatabaseChecks(unittest.TestCase):
     def test_crm_stage_check_uses_domain_codes(self):
         self.assertEqual(self._check_values("crm_opportunities"), set(dc.CRM_STAGES))
 
+    def test_ticket_status_chart_imports_domain_status_codes(self):
+        import_block = self.source.split("from domain_codes import (", 1)[1].split(")", 1)[0]
+        self.assertIn("TICKET_STATUS_CODES", import_block)
+        self.assertIn("status_names = list(TICKET_STATUS_CODES)", self.source)
+
     def test_code_values_are_not_compared_with_translatable_literals(self):
         for literal in ('== "Atividade de máquina executada"', 'item["Resultado"] == "Atenção"',
                         'item["Resultado"] == "Erro"', 'status == "Ambígua"', 'kind == "crítico"',
