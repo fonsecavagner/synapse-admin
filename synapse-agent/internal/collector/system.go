@@ -63,10 +63,11 @@ func (c *Collector) Collect(
 	collectStarted := time.Now()
 	now := time.Now().UTC()
 	p := Payload{
-		AgentVersion: config.AgentVersion,
-		OS:           runtime.GOOS,
-		Arch:         runtime.GOARCH,
-		CollectedAt:  now.Format(time.RFC3339),
+		AgentVersion:             config.AgentVersion,
+		OS:                       runtime.GOOS,
+		Arch:                     runtime.GOARCH,
+		CollectedAt:              now.Format(time.RFC3339),
+		SCASupportsPlatformScope: true,
 	}
 
 	if up, err := host.UptimeWithContext(ctx); err == nil {

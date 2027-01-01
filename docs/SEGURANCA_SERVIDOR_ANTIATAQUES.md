@@ -78,7 +78,7 @@ Ao instalar uma versão nova, a proteção não precisa ser refeita à mão. O `
 - **fail2ban:** lê `/var/log/synapse-admin/security.log` com dois filtros: `synapse-security` (eventos `auth_failure`, `mfa_failure`, `login_blocked`, `gateway_forbidden`, `streamlit_rate_limited`, `security_scan_blocked`: 10 em 10 min) e `synapse-agent` (`agent_auth_failure`, `agent_rate_limited`: 20 em 10 min, para não banir um escritório por uma tentativa legítima de agente), além do log do nginx (status 400/403/404/405/429/444: 40 em 5 min). Bane o IP no firewall por tempo crescente, e a jail `recidive` bane por 1 semana quem for banido 3 vezes. O SSH tem jail própria.
 - **Firewall:** fechado por padrão (ufw `deny incoming`), com portas liberadas só para a rede confiável (`LAN_CIDR`, padrão `192.168.0.0/16`). No modo nginx, o Streamlit e o gateway escutam apenas em `127.0.0.1`.
 - **systemd:** o serviço roda como usuário `synapse`, sem root, com `NoNewPrivileges=yes`, `ProtectSystem=strict` (sistema de arquivos somente leitura, exceto `/opt/Synapse`), `ProtectHome=yes`, `PrivateTmp=yes`, `CapabilityBoundingSet=` vazio, `RestrictAddressFamilies` limitado, `SystemCallFilter=@system-service` sem as syscalls privilegiadas, `MemoryDenyWriteExecute=yes`, `MemoryMax=6G`, `TasksMax` e `CPUQuota=600%`.
-- **AppArmor (opcional):** perfil `opt.Synapse.app.py` em modo complain, para observar e depois impor regras de arquivos.
+- **AppArmor (opcional):** perfil `opt.Synapse.app` em modo complain, para observar e depois impor regras de arquivos.
 
 ### 5.1 Varredura do worm "React2Shell"/Lilith (log de 29/12/2026)
 

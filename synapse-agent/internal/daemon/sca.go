@@ -113,6 +113,7 @@ func applySCAPolicy(cfg *config.Config, p *config.SCAPolicy) bool {
 				cfg.VulnNextRunAt = 0
 			}
 			cfg.SCA.IntervalSeconds = p.IntervalSeconds
+			cfg.SCA.OS = p.OS
 			cfg.SCA.Learning = p.Learning
 			cfg.SCA.Profile, cfg.SCA.Profiles, cfg.SCA.Benchmark, cfg.SCA.Category = p.Profile, p.Profiles, p.Benchmark, p.Category
 			cfg.SCA.Vuln = p.Vuln
@@ -214,10 +215,12 @@ func maybeRunSCA(ctx context.Context, cfg *config.Config, logger *log.Logger) {
 		}
 	}
 	due := false
+	platformChanged := cfg.SCALastRun != nil && cfg.SCALastRun.Platform != "" &&
+		cfg.SCALastRun.Platform != collector.SCAPlatform()
 	if cfg.SCALastRun == nil {
 		due = cfg.SCANextRunAt == 0 || now.Unix() >= cfg.SCANextRunAt
 	} else {
-		due = cfg.SCALastRun.PolicyHash != p.RulesHash || now.Unix() >= cfg.SCANextRunAt
+		due = platformChanged || cfg.SCALastRun.PolicyHash != p.RulesHash || now.Unix() >= cfg.SCANextRunAt
 	}
 	if !due {
 		return

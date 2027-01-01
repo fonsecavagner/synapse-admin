@@ -14,6 +14,8 @@ import "encoding/json"
 // SCARule é uma regra de avaliação do catálogo CIS Nível 1 enviada pelo servidor.
 type SCARule struct {
 	ID          string          `json:"id"`
+	Profile     string          `json:"profile,omitempty"`
+	Platforms   []string        `json:"platforms,omitempty"`
 	CIS         string          `json:"cis,omitempty"`
 	Title       string          `json:"title"`
 	Kind        string          `json:"kind"`
@@ -26,7 +28,8 @@ type SCARule struct {
 
 // SCAPolicy é a política de avaliação ativa no agente.
 type SCAPolicy struct {
-	Profile         string         `json:"profile"` // ex.: linux-cis-l1 ou "linux-cis-l1+ssg-ubuntu2404-cis-l2"
+	OS              string         `json:"os,omitempty"` // linux ou windows; defesa adicional no agente
+	Profile         string         `json:"profile"`      // ex.: linux-cis-l1 ou "linux-cis-l1+ssg-ubuntu2404-cis-l2"
 	Profiles        []string       `json:"profiles,omitempty"`
 	Benchmark       string         `json:"benchmark,omitempty"`
 	Category        string         `json:"category,omitempty"`
@@ -83,8 +86,11 @@ type SCAItemResult struct {
 // SCARun é a última execução do coletor, persistida no config.json e enviada
 // no campo "sca" da telemetria (separado dos plugins locais).
 type SCARun struct {
-	Profile  string   `json:"profile"`
-	Profiles []string `json:"profiles,omitempty"`
+	Profile               string   `json:"profile"`
+	Profiles              []string `json:"profiles,omitempty"`
+	Platform              string   `json:"platform,omitempty"`
+	NotApplicable         bool     `json:"not_applicable,omitempty"`
+	NotApplicableProfiles []string `json:"not_applicable_profiles,omitempty"`
 	// SupportsDelta sinaliza que o agente aceita "unchanged" (regras já aplicadas).
 	SupportsDelta bool            `json:"supports_delta,omitempty"`
 	PolicyHash    string          `json:"policy_hash"`

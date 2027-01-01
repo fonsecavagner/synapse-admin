@@ -419,10 +419,10 @@ install_other_update() {
     fi
     rm -f "$rendered"
   done
-  if [[ -f "${APPARMOR_DIR}/opt.Synapse.app.py" ]] && command -v apparmor_parser >/dev/null 2>&1; then
+  if [[ -f "${APPARMOR_DIR}/opt.Synapse.app" ]] && command -v apparmor_parser >/dev/null 2>&1; then
     rendered="$(mktemp)"
-    sed -e "s#/opt/Synapse#${PROJECT_DIR}#g" "${DEPLOY}/apparmor/opt.Synapse.app.py" > "$rendered"
-    if install_file "$rendered" "${APPARMOR_DIR}/opt.Synapse.app.py"; then
+    sed -e "s#/opt/Synapse#${PROJECT_DIR}#g" "${DEPLOY}/apparmor/opt.Synapse.app" > "$rendered"
+    if install_file "$rendered" "${APPARMOR_DIR}/opt.Synapse.app"; then
       OTHER_CHANGED=1; ok "perfil AppArmor atualizado"
       if [[ $DRY_RUN -eq 0 ]]; then apparmor_parser -r "$rendered" >/dev/null 2>&1 || warn "perfil AppArmor não recarregou"; fi
     fi

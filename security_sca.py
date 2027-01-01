@@ -28,6 +28,7 @@ from sca_catalog import (
     load_sca_profile,
     profile_label,
     profile_for_os,
+    profile_platform_scope,
     valid_rule_id,
     valid_profile_name,
 )
@@ -565,13 +566,14 @@ def _policy_rules(conn: Any, profiles: list[dict[str, Any]], os_key: str) -> lis
                 "controls": rule.get("controls") or [],
                 "item_name": _rule_item_name(rule, label, legacy),
                 "profile": profile["profile"],
+                "platforms": [profile_platform_scope(profile)] if profile_platform_scope(profile) else [],
             })
     return rules
 
 
 def build_sca_policy(
     conn: Any, reg: Any, settings: dict[str, Any] | None, *, agent_policy_hash: str = "",
-    agent_supports_delta: bool = False,
+    agent_supports_delta: bool = False, agent_supports_platform_scope: bool = False,
 ) -> dict[str, Any] | None:
     """Política SCA para o agente (ou None quando desligado / SO ou categoria sem perfil).
 
@@ -587,6 +589,10 @@ def build_sca_policy(
     machine_id = reg["machine_id"] if "machine_id" in reg.keys() else None
     category = _machine_category(conn, machine_id) if machine_id else "other"
     profiles = effective_profiles(conn, cfg, os_key, category)
+    if not agent_supports_platform_scope:
+        # Binaries antigos ignoram metadados de plataforma. Não lhes envie SSG/STIG
+        # versionados até anunciarem o filtro local; melhor sem coleta que incorreta.
+        profiles = [p for p in profiles if not profile_platform_scope(p)]
     if not profiles:
         return None
     rules = _policy_rules(conn, profiles, os_key)
@@ -615,6 +621,7 @@ def build_sca_policy(
             "interval_seconds": sca_interval_seconds(cfg["vuln_runs_per_day"]),
         }
     policy: dict[str, Any] = {
+        "os": os_key,
         "profile": "+".join(names)[:160],
         "profiles": names[:10],
         "benchmark": benchmark,
@@ -679,6 +686,12 @@ def _sanitize_run(raw: Any) -> dict[str, Any] | None:
     return {
         "profile": profile or "+".join(profiles),
         "profiles": profiles,
+        "platform": _clean(raw.get("platform"), 100),
+        "not_applicable": bool(raw.get("not_applicable", False)),
+        "not_applicable_profiles": [
+            name for item in (raw.get("not_applicable_profiles") or [])[:10]
+            if (name := valid_profile_name(item))
+        ] if isinstance(raw.get("not_applicable_profiles"), list) else [],
         "policy_hash": _clean(raw.get("policy_hash"), 64),
         "evaluated_at": _clean(raw.get("evaluated_at"), 40),
         "duration_ms": _bounded_int(raw.get("duration_ms"), 0, 600_000, 0),
@@ -827,6 +840,7 @@ def process_sca_run(
     result: dict[str, Any] = {
         "states": {}, "alerts": [], "overall": "OK", "security_events": [], "messages": {},
         "score": None, "pass": 0, "fail": 0, "unknown": 0, "error": "", "enabled": False,
+        "not_applicable": False, "platform": "", "not_applicable_profiles": [],
     }
     cfg = normalize_sca_settings(settings)
     ensure_sca_schema(tconn)
@@ -839,7 +853,42 @@ def process_sca_run(
         return result
     result["enabled"] = True
     result["error"] = run["error"]
+    result["platform"] = run["platform"]
+    result["not_applicable"] = run["not_applicable"]
+    result["not_applicable_profiles"] = run["not_applicable_profiles"]
+    if run["not_applicable_profiles"] and not run["error"]:
+        names = ", ".join(run["not_applicable_profiles"])
+        result["error"] = (
+            f"NÃO APLICÁVEL: perfil(is) {names} não executado(s) na plataforma detectada "
+            f"{run['platform'] or 'desconhecida'}. Nenhuma regra incompatível foi aplicada; "
+            "se for necessário usar outra versão, confirme isso explicitamente antes de alterar o escopo."
+        )[:_MAX_DETAIL]
+        run["error"] = result["error"]
     if not run["results"]:
+        if run["not_applicable"] and current_is_newer:
+            evaluated_at = run["evaluated_at"] or received_at
+            already_processed = tconn.execute(
+                "SELECT 1 FROM sca_runs WHERE machine_id=%s AND evaluated_at=%s LIMIT 1",
+                (int(machine_id), evaluated_at),
+            ).fetchone()
+            if already_processed:
+                return result
+            # Baseline versionada incompatível: remove achados antigos em vez de
+            # mantê-los como se ainda tivessem sido avaliados nesta máquina.
+            _prune_sca_states(tconn, machine_id, [])
+            tconn.execute("DELETE FROM sca_rule_results WHERE machine_id=%s", (int(machine_id),))
+            tconn.execute(
+                "INSERT INTO sca_runs(machine_id,client_id,profile,policy_hash,evaluated_at,received_at,duration_ms,"
+                "pass_count,fail_count,unknown_count,score,overall,error) "
+                "VALUES(%s,%s,%s,%s,%s,%s,%s,0,0,0,0,'UNKNOWN',%s) ON CONFLICT DO NOTHING",
+                (int(machine_id), int(client_id), run["profile"], run["policy_hash"],
+                 evaluated_at, received_at, run["duration_ms"], result["error"]),
+            )
+            tconn.execute(
+                "DELETE FROM sca_runs WHERE machine_id=%s AND id NOT IN "
+                "(SELECT id FROM sca_runs WHERE machine_id=%s ORDER BY evaluated_at DESC, id DESC LIMIT %s)",
+                (int(machine_id), int(machine_id), _KEEP_RUNS),
+            )
         return result
     evaluated_at = run["evaluated_at"] or received_at
     already_processed = tconn.execute(
@@ -858,6 +907,15 @@ def process_sca_run(
         return result
     result["overall"] = "OK"
     rules = _run_rules(tconn, run["profiles"])
+    if current_is_newer and run["not_applicable_profiles"]:
+        # Quando a política mistura perfil genérico e baseline versionada, limpa
+        # apenas os estados/resultados do perfil que o agente não executou.
+        skipped_rules = _run_rules(tconn, run["not_applicable_profiles"])
+        for rule_id in skipped_rules:
+            tconn.execute(
+                "DELETE FROM sca_rule_results WHERE machine_id=%s AND rule_id=%s",
+                (int(machine_id), rule_id),
+            )
     overrides = _load_overrides(tconn, client_id, machine_id)
     exceptions = _active_exceptions(tconn, machine_id, received_at)
     previous_rows = {

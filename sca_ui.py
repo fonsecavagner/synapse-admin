@@ -515,6 +515,8 @@ def format_sca_summary(overview: dict[str, Any] | None) -> str:
     if not last and not results:
         return "Nenhuma coleta SCA recebida ainda para esta máquina."
     last = last or {}
+    if str(last.get("error") or "").startswith("NÃO APLICÁVEL:"):
+        return str(last["error"])
     crit = sum(1 for row in results if row.get("status") == "CRIT")
     warn = sum(1 for row in results if row.get("status") == "WARN")
     parts = [
@@ -581,6 +583,10 @@ def render_sca_machine_body(
             "(é preciso o agente 1.4.1 ou superior)."
         )
         return
+    if last and str(last.get("error") or "").startswith("NÃO APLICÁVEL:"):
+        st.warning(str(last["error"]))
+        if not results:
+            return
     if sca_alerts:
         crit_n = sum(1 for a in sca_alerts if str(a.get("level") or "").upper() == "CRIT")
         with st.expander(

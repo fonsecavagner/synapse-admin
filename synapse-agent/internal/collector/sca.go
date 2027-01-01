@@ -161,16 +161,16 @@ func buildSCAInput(policy config.SCAPolicy) (string, error) {
 				}
 				line("VAL", op+":"+scaAltList([]string{v.Value}), scaField(v.Key))
 			}
-			case "sysctl":
-				for _, v := range args.Values {
-					if exp := scaAltList(v.Expect); exp != "" {
-						line("VAL", scaField(v.Key), exp)
-					}
+		case "sysctl":
+			for _, v := range args.Values {
+				if exp := scaAltList(v.Expect); exp != "" {
+					line("VAL", scaField(v.Key), exp)
 				}
-			case "web_config":
-				// KEY/ DIR/ SVC são listas declarativas: o script só aceita
-				// diretivas e raízes de configuração explicitamente allowlisted.
 			}
+		case "web_config":
+			// KEY/ DIR/ SVC são listas declarativas: o script só aceita
+			// diretivas e raízes de configuração explicitamente allowlisted.
+		}
 		for _, ps := range args.Paths {
 			path := scaField(ps.Path)
 			if !strings.HasPrefix(path, "/") {
@@ -255,9 +255,11 @@ func scaWorst(a, b string) string {
 // RunSCA executa o coletor embutido com a política informada (somente leitura).
 func RunSCA(ctx context.Context, policy config.SCAPolicy) config.SCARun {
 	started := time.Now()
+	actualPlatform := currentSCAPlatform()
 	run := config.SCARun{
 		Profile:       scaField(policy.Profile),
 		Profiles:      scaProfiles(policy),
+		Platform:      actualPlatform,
 		SupportsDelta: true,
 		PolicyHash:    scaField(policy.RulesHash),
 		EvaluatedAt:   started.UTC().Format(time.RFC3339),
@@ -273,6 +275,13 @@ func RunSCA(ctx context.Context, policy config.SCAPolicy) config.SCARun {
 		run.DurationMs = time.Since(started).Milliseconds()
 		return run
 	}
+	applicableRules, skippedProfiles, notApplicable := filterSCARulesForPlatform(policy, actualPlatform)
+	run.NotApplicableProfiles = skippedProfiles
+	if notApplicable {
+		run.NotApplicable = true
+		return finish(nil)
+	}
+	policy.Rules = applicableRules
 	input, err := buildSCAInput(policy)
 	if err != nil {
 		run.Overall = "UNKNOWN"

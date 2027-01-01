@@ -846,9 +846,9 @@ info "[9/9] AppArmor (opcional)"
 if [[ "$APPLY_APPARMOR" == "sim" ]]; then
   if [[ $DRY_RUN -eq 0 ]]; then
     command -v apparmor_parser >/dev/null 2>&1 || apt-get install -y apparmor apparmor-utils >>"$LOG_FILE" 2>&1
-    backup_path /etc/apparmor.d/opt.Synapse.app.py
-    install -m 0644 "${DEPLOY}/apparmor/opt.Synapse.app.py" /etc/apparmor.d/opt.Synapse.app.py
-    if apparmor_parser -p /etc/apparmor.d/opt.Synapse.app.py >>"$LOG_FILE" 2>&1; then
+    backup_path /etc/apparmor.d/opt.Synapse.app
+    install -m 0644 "${DEPLOY}/apparmor/opt.Synapse.app" /etc/apparmor.d/opt.Synapse.app
+    if apparmor_parser -p /etc/apparmor.d/opt.Synapse.app >>"$LOG_FILE" 2>&1; then
       ok "  perfil carregado (o perfil fica inativo até aa-enforce)"
     else
       warn "  perfil não carregou; veja ${LOG_FILE} e ajuste os caminhos"

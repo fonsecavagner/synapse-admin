@@ -272,6 +272,33 @@ def profile_platform(profile: dict[str, Any]) -> str:
     return {"linux": "Linux", "windows": "Windows"}.get(str(profile.get("os") or ""), "")
 
 
+def profile_platform_scope(profile: dict[str, Any]) -> str:
+    """Retorna a plataforma exata exigida ou ``unsupported`` para baseline versionada sem alvo conhecido.
+
+    SSG/STIG e baselines de terceiros são fail-closed: o nome do perfil precisa
+    identificar distribuição e versão; uma baseline sem alvo comprovável não é enviada
+    como regra genérica.
+    """
+    name = str(profile.get("profile") or "").lower()
+    match = re.fullmatch(r"ssg-debian(\d+)-.+", name)
+    if match:
+        return f"linux:debian:{match.group(1)}"
+    match = re.fullmatch(r"ssg-ubuntu(\d{2})(\d{2})-.+", name)
+    if match:
+        return f"linux:ubuntu:{match.group(1)}.{match.group(2)}"
+    match = re.fullmatch(r"ssg-rhel(\d+)-.+", name)
+    if match:
+        return f"linux:rhel:{match.group(1)}"
+    if name == "hardeningkitty-disa-stig":
+        return "windows:10"
+    if name == "hardeningkitty-ms-baseline":
+        return "windows:11:22h2"
+    family = str(profile.get("family") or "").lower()
+    if family in {"ssg", "stig", "hardeningkitty", "baseline"}:
+        return "unsupported"
+    return ""
+
+
 def profile_label(profile: dict[str, Any]) -> str:
     """Rótulo curto usado em nomes de itens: 'CIS L1 Linux', 'SSG CIS L1 Ubuntu 22.04', 'STIG Windows 11'…"""
     name = str(profile.get("profile") or "")

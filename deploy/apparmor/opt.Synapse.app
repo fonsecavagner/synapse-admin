@@ -2,17 +2,17 @@
 # SPDX-License-Identifier: AGPL-3.0-only; see LICENSE for the full text.
 #
 # Perfil AppArmor OPCIONAL (defesa em profundidade contra payloads fileless e
-# de escrita em disco). Destino: /etc/apparmor.d/opt.Synapse.app.py
+# de escrita em disco). Destino: /etc/apparmor.d/opt.Synapse.app
 #
 # 1. Teste primeiro em modo complain (sem bloquear):
 #      sudo apt-get install -y apparmor apparmor-utils
-#      sudo cp deploy/apparmor/opt.Synapse.app.py /etc/apparmor.d/
-#      sudo aa-complain /etc/apparmor.d/opt.Synapse.app.py
+#      sudo cp deploy/apparmor/opt.Synapse.app /etc/apparmor.d/
+#      sudo aa-complain /etc/apparmor.d/opt.Synapse.app
 #      sudo systemctl restart synapse-admin   # use o sistema por alguns dias
 #      sudo journalctl -k | grep -i apparmor  # veja o que seria negado
 # 2. Quando não houver negações legítimas, ative:
-#      sudo aa-enforce /etc/apparmor.d/opt.Synapse.app.py
-# 3. Para desativar: sudo aa-disable /etc/apparmor.d/opt.Synapse.app.py
+#      sudo aa-enforce /etc/apparmor.d/opt.Synapse.app
+# 3. Para desativar: sudo aa-disable /etc/apparmor.d/opt.Synapse.app
 #
 # Ajuste o caminho do venv e de TICKET_ATTACHMENT_DIR/backup se estiverem fora
 # de /opt/Synapse.

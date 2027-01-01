@@ -78,6 +78,23 @@ def test_profile_for_os_only_maps_supported_systems():
     assert sca_catalog.profile_for_os(None) is None
 
 
+def test_versioned_ssg_stig_and_windows_baselines_have_exact_platform_scopes():
+    expected = {
+        "ssg-debian12-cis-l1": "linux:debian:12",
+        "ssg-ubuntu2204-stig": "linux:ubuntu:22.04",
+        "ssg-ubuntu2404-cis-l2": "linux:ubuntu:24.04",
+        "ssg-rhel9-stig": "linux:rhel:9",
+        "hardeningkitty-disa-stig": "windows:10",
+        "hardeningkitty-ms-baseline": "windows:11:22h2",
+    }
+    for name, platform in expected.items():
+        profile = sca_catalog.load_sca_profile(name)
+        assert sca_catalog.profile_platform_scope(profile) == platform
+        rules = sca._policy_rules(FakeConn(), [profile], profile["os"])
+        assert rules and all(rule["platforms"] == [platform] for rule in rules)
+    assert sca_catalog.profile_platform_scope(sca_catalog.load_sca_profile("linux-cis-l1")) == ""
+
+
 # --------------------------------------------------------------------------- configurações
 
 def test_settings_defaults_and_bounds():
@@ -126,6 +143,7 @@ def test_policy_hash_is_stable_and_changes_with_overrides():
     overridden = sca.build_sca_policy(FakeConn([{"scope_type": "machine", "scope_id": 42, "rule_id": rule_id, "disabled": 1, "on_fail": ""}]), _reg(), enabled)
     assert overridden["rules_hash"] != first["rules_hash"]
     assert rule_id not in {rule["id"] for rule in overridden["rules"]}
+    assert first["os"] == "linux"
 
 
 def test_machine_override_wins_over_client_override():
@@ -137,6 +155,21 @@ def test_machine_override_wins_over_client_override():
     ]), _reg(), enabled)
     rule = next(r for r in policy["rules"] if r["id"] == rid)
     assert rule["on_fail"] == "WARN"
+
+
+def test_versioned_profiles_require_agent_platform_scope_capability(monkeypatch):
+    monkeypatch.setattr(sca, "_machine_category", lambda _conn, _mid: "server")
+    settings = sca.normalize_sca_settings({
+        "enabled": True,
+        "profiles": {"ssg-debian12-cis-l1": {"enabled": True}},
+    })
+    assert sca.build_sca_policy(FakeConn(), _reg("linux"), settings) is None
+    policy = sca.build_sca_policy(
+        FakeConn(), _reg("linux"), settings, agent_supports_platform_scope=True,
+    )
+    assert policy["os"] == "linux"
+    assert policy["profiles"] == ["ssg-debian12-cis-l1"]
+    assert all(rule["platforms"] == ["linux:debian:12"] for rule in policy["rules"])
 
 
 def test_policy_never_sends_arbitrary_rules_or_python():
@@ -167,6 +200,29 @@ def test_sanitize_run_rejects_unknown_profile_and_bounds_fields():
     assert run["results"][0]["status"] == "CRIT"
     assert run["results"][0]["observations"] == ["x" * 160, "ok"]
     assert "\t" not in run["results"][0]["summary"]
+
+
+def test_sanitize_not_applicable_platform_report_and_prunes_stale_sca_state():
+    conn = FakeConn()
+    raw = {
+        "profile": "ssg-debian12-cis-l1", "profiles": ["ssg-debian12-cis-l1"],
+        "platform": "linux:debian:13", "not_applicable": True,
+        "not_applicable_profiles": ["ssg-debian12-cis-l1"], "results": [],
+    }
+    run = sca._sanitize_run(raw)
+    assert run["not_applicable"] is True
+    assert run["platform"] == "linux:debian:13"
+    assert run["not_applicable_profiles"] == ["ssg-debian12-cis-l1"]
+    result = sca.process_sca_run(
+        conn, 42, 7, raw, "2027-01-01T00:00:00Z", settings={"enabled": True}, current_is_newer=True,
+    )
+    assert result["enabled"] and result["not_applicable"]
+    assert result["platform"] == "linux:debian:13"
+    assert result["error"].startswith("NÃO APLICÁVEL:")
+    sql = [stmt for stmt, _ in conn.calls]
+    assert any("DELETE FROM sca_rule_results WHERE machine_id=%s" in stmt for stmt in sql)
+    assert any("DELETE FROM monitoring_service_latest" in stmt for stmt in sql)
+    assert any("INSERT INTO sca_runs" in stmt for stmt in sql)
 
 
 def test_worst_status_and_label_key():
@@ -255,6 +311,10 @@ def test_sca_summary_caption_for_machine_details():
     assert "40 OK / 9 falha(s)" in summary
     assert "1 crítica(s), 2 alerta(s)" in summary
     assert "última coleta" in summary
+    not_applicable = sca_ui.format_sca_summary({
+        "last_run": {"error": "NÃO APLICÁVEL: perfil ssg-debian12 em linux:debian:13"}, "results": [],
+    })
+    assert not_applicable.startswith("NÃO APLICÁVEL:")
 
 
 def test_machine_details_order_client_machine_sca_rest():

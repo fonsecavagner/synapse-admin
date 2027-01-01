@@ -28,6 +28,8 @@ type Payload struct {
 	// SCA: última execução do Security Configuration Assessment (campo próprio,
 	// fora do limite de plugins locais).
 	SCA *config.SCARun `json:"sca,omitempty"`
+	// Capacidade explícita: o agente filtra perfis versionados por plataforma local.
+	SCASupportsPlatformScope bool `json:"sca_platform_scope,omitempty"`
 	// Discos físicos (lista para a tela de seleção do SMART) e resultados SMART
 	// dos discos escolhidos pelo administrador (política "smart_devices").
 	BlockDevices []BlockDeviceInfo `json:"block_devices,omitempty"`

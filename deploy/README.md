@@ -17,4 +17,4 @@ Arquivos de configuração do sistema operacional usados por `scripts/install_pr
 | `sysctl/90-synapse-hardening.conf` | `/etc/sysctl.d/` | SYN cookies, backlog, anti-spoofing, `kptr_restrict`, `dmesg_restrict`, `ptrace_scope` |
 | `systemd/synapse-admin.service.d/90-hardening.conf` | `/etc/systemd/system/synapse-admin.service.d/` | Usuário sem privilégios, `NoNewPrivileges`, `ProtectSystem=strict`, syscalls restritas, `MemoryDenyWriteExecute`, limites de memória, CPU e tasks |
 | `systemd/synapse-backup-worker.service.d/90-hardening.conf` | `/etc/systemd/system/synapse-backup-worker.service.d/` | O mesmo endurecimento para o worker de backup |
-| `apparmor/opt.Synapse.app.py` | `/etc/apparmor.d/` | Perfil AppArmor (modo complain por padrão) |
+| `apparmor/opt.Synapse.app` | `/etc/apparmor.d/` | Perfil AppArmor (modo complain por padrão) |

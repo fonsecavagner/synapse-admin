@@ -4268,7 +4268,9 @@ def _process_vuln_payload(
     )
 
 
-def _build_sca_reply(main_conn: Any, fernet: Any, reg: Any, sca_payload: Any = None) -> dict[str, Any] | None:
+def _build_sca_reply(
+    main_conn: Any, fernet: Any, reg: Any, sca_payload: Any = None, *, agent_supports_platform_scope: bool = False
+) -> dict[str, Any] | None:
     """Política SCA para o agente, ou None quando desligada.
 
     Quando a telemetria trouxe o último resultado SCA com o mesmo hash de regras
@@ -4282,6 +4284,7 @@ def _build_sca_reply(main_conn: Any, fernet: Any, reg: Any, sca_payload: Any = N
             main_conn, reg, _sca.load_sca_settings(main_conn, fernet),
             agent_policy_hash=str(payload.get("policy_hash") or "")[:64],
             agent_supports_delta=bool(payload.get("supports_delta")),
+            agent_supports_platform_scope=agent_supports_platform_scope,
         )
     except Exception:
         logging.getLogger("synapse_sca").warning("sca_policy_build_failed", exc_info=True)
@@ -5113,7 +5116,10 @@ def ingest_encrypted_telemetry(
             "remote_plugins": remote_plugins,
             "disabled_plugin_names": monitoring_rules.get("disabled_plugin_names", []),
             "agent_update": agent_update,
-            "sca": _build_sca_reply(main_conn, fernet, reg, payload.get("sca")),
+            "sca": _build_sca_reply(
+                main_conn, fernet, reg, payload.get("sca"),
+                agent_supports_platform_scope=bool(payload.get("sca_platform_scope")),
+            ),
             "native_checks": _native_checks_policy(int(reg["machine_id"]), telemetry_conn),
         },
     }
@@ -6344,6 +6350,101 @@ BUILTIN_MIB_TEMPLATES: dict[str, dict[str, Any]] = {
             {"label": "supply_descriptions", "oid": ".1.3.6.1.2.1.43.11.1.1.6.1", "mode": "walk", "unit": ""},
             {"label": "supply_levels", "oid": ".1.3.6.1.2.1.43.11.1.1.9.1", "mode": "walk", "unit": ""},
             {"label": "supply_max_capacity", "oid": ".1.3.6.1.2.1.43.11.1.1.8.1", "mode": "walk", "unit": ""},
+        ],
+    },
+    "Servidor HPE ProLiant / iLO (CPQHLTH-MIB)": {
+        "vendor": "HPE",
+        "description": "Saúde térmica, sensores de temperatura e ventiladores em ProLiant/iLO. Usa CPQHLTH-MIB; disponibilidade e índices dependem do modelo, geração, firmware e MIB habilitada. Consultas somente GET/WALK.",
+        "oids": [
+            {"label": "hpe_thermal_condition", "oid": ".1.3.6.1.4.1.232.6.2.6.1.0", "mode": "get", "unit": "enum"},
+            {"label": "hpe_temperature_status", "oid": ".1.3.6.1.4.1.232.6.2.6.3.0", "mode": "get", "unit": "enum"},
+            {"label": "hpe_system_fan_status", "oid": ".1.3.6.1.4.1.232.6.2.6.4.0", "mode": "get", "unit": "enum"},
+            {"label": "hpe_cpu_fan_status", "oid": ".1.3.6.1.4.1.232.6.2.6.5.0", "mode": "get", "unit": "enum"},
+            {"label": "hpe_fan_status_table", "oid": ".1.3.6.1.4.1.232.6.2.6.6.1.5", "mode": "walk", "unit": "enum"},
+            {"label": "hpe_fan_speed_table", "oid": ".1.3.6.1.4.1.232.6.2.6.6.1.7", "mode": "walk", "unit": "RPM (conforme firmware)"},
+            {"label": "hpe_temperature_celsius_table", "oid": ".1.3.6.1.4.1.232.6.2.6.8.1.4", "mode": "walk", "unit": "°C"},
+            {"label": "hpe_temperature_condition_table", "oid": ".1.3.6.1.4.1.232.6.2.6.8.1.6", "mode": "walk", "unit": "enum"},
+        ],
+    },
+    "Servidor Dell PowerEdge / iDRAC (iDRAC-MIB)": {
+        "vendor": "Dell",
+        "description": "Estado consolidado do servidor e storage, energia, uptime e estado das fontes. O suporte a tabelas detalhadas varia por geração/iDRAC e pode exigir SNMPv3; apenas consultas de leitura.",
+        "oids": [
+            {"label": "dell_global_system_status", "oid": ".1.3.6.1.4.1.674.10892.5.2.1.0", "mode": "get", "unit": "enum"},
+            {"label": "dell_system_lcd_status", "oid": ".1.3.6.1.4.1.674.10892.5.2.2.0", "mode": "get", "unit": "enum"},
+            {"label": "dell_global_storage_status", "oid": ".1.3.6.1.4.1.674.10892.5.2.3.0", "mode": "get", "unit": "enum"},
+            {"label": "dell_system_power_state", "oid": ".1.3.6.1.4.1.674.10892.5.2.4.0", "mode": "get", "unit": "enum"},
+            {"label": "dell_system_powerup_seconds", "oid": ".1.3.6.1.4.1.674.10892.5.2.5.0", "mode": "get", "unit": "s"},
+            {"label": "dell_power_supply_status_table", "oid": ".1.3.6.1.4.1.674.10892.5.4.600.12.1.5", "mode": "walk", "unit": "enum"},
+        ],
+    },
+    "NAS Synology (SYNOLOGY-DISK/RAID-MIB)": {
+        "vendor": "Synology",
+        "description": "Uso de CPU/memória, temperatura e saúde de discos e estado/capacidade RAID. As tabelas de disco/RAID e alguns objetos variam com DSM; healthStatus requer DSM 7.1 ou superior. OIDs obtidos no guia oficial Synology.",
+        "oids": [
+            {"label": "syno_cpu_user_pct", "oid": ".1.3.6.1.4.1.2021.11.9.0", "mode": "get", "unit": "%"},
+            {"label": "syno_cpu_system_pct", "oid": ".1.3.6.1.4.1.2021.11.10.0", "mode": "get", "unit": "%"},
+            {"label": "syno_cpu_idle_pct", "oid": ".1.3.6.1.4.1.2021.11.11.0", "mode": "get", "unit": "%"},
+            {"label": "syno_memory_total_kb", "oid": ".1.3.6.1.4.1.2021.4.5.0", "mode": "get", "unit": "KB"},
+            {"label": "syno_memory_available_kb", "oid": ".1.3.6.1.4.1.2021.4.6.0", "mode": "get", "unit": "KB"},
+            {"label": "syno_disk_status_table", "oid": ".1.3.6.1.4.1.6574.2.1.1.5", "mode": "walk", "unit": "enum"},
+            {"label": "syno_disk_temperature_table", "oid": ".1.3.6.1.4.1.6574.2.1.1.6", "mode": "walk", "unit": "°C"},
+            {"label": "syno_disk_health_status_table", "oid": ".1.3.6.1.4.1.6574.2.1.1.13", "mode": "walk", "unit": "enum"},
+            {"label": "syno_raid_status_table", "oid": ".1.3.6.1.4.1.6574.3.1.1.3", "mode": "walk", "unit": "enum"},
+            {"label": "syno_raid_free_size_table", "oid": ".1.3.6.1.4.1.6574.3.1.1.4", "mode": "walk", "unit": "bytes"},
+            {"label": "syno_raid_total_size_table", "oid": ".1.3.6.1.4.1.6574.3.1.1.5", "mode": "walk", "unit": "bytes"},
+        ],
+    },
+    "NAS QNAP (NAS-MIB)": {
+        "vendor": "QNAP",
+        "description": "CPU, memória, temperaturas de sistema/discos, status/capacidade de discos e volumes. Use SNMP habilitado no QTS; confirme os objetos suportados no NAS.mib baixado do próprio equipamento. A QNAP alerta que tabelas antigas de volume podem ser estáticas; o perfil usa o objeto dinâmico documentado. Consultas somente leitura.",
+        "oids": [
+            {"label": "qnap_cpu_usage_pct", "oid": ".1.3.6.1.4.1.24681.1.3.1.0", "mode": "get", "unit": "%"},
+            {"label": "qnap_memory_total_bytes", "oid": ".1.3.6.1.4.1.24681.1.3.2.0", "mode": "get", "unit": "bytes"},
+            {"label": "qnap_memory_free_bytes", "oid": ".1.3.6.1.4.1.24681.1.3.3.0", "mode": "get", "unit": "bytes"},
+            {"label": "qnap_cpu_temperature", "oid": ".1.3.6.1.4.1.24681.1.3.5.0", "mode": "get", "unit": "°C"},
+            {"label": "qnap_system_temperature", "oid": ".1.3.6.1.4.1.24681.1.3.6.0", "mode": "get", "unit": "°C"},
+            {"label": "qnap_disk_temperature_table", "oid": ".1.3.6.1.4.1.24681.1.3.11.1.3", "mode": "walk", "unit": "°C"},
+            {"label": "qnap_disk_status_table", "oid": ".1.3.6.1.4.1.24681.1.3.11.1.4", "mode": "walk", "unit": "enum"},
+            {"label": "qnap_disk_capacity_table", "oid": ".1.3.6.1.4.1.24681.1.3.11.1.6", "mode": "walk", "unit": "bytes"},
+            {"label": "qnap_dynamic_volume_status_table", "oid": ".1.3.6.1.4.1.24681.1.4.1.1.1.2.3", "mode": "walk", "unit": "enum/texto"},
+        ],
+    },
+    "Switches L2/L3 (BRIDGE, Q-BRIDGE e LLDP)": {
+        "vendor": "Padrões IETF/IEEE",
+        "description": "Perfil genérico para switches que exponham os MIBs padrão: relação porta-bridge/ifIndex, estado STP, quantidade e status de VLANs e vizinhos LLDP. Pode servir para Cisco, Aruba, Juniper, TP-Link e UniFi quando esses protocolos/MIBs estiverem habilitados; descoberta e limites variam por equipamento. Walks somente leitura, limitados pelo agente.",
+        "oids": [
+            {"label": "switch_bridge_port_ifindex", "oid": ".1.3.6.1.2.1.17.1.4.1.2", "mode": "walk", "unit": "ifIndex"},
+            {"label": "switch_stp_port_state", "oid": ".1.3.6.1.2.1.17.2.15.1.3", "mode": "walk", "unit": "enum"},
+            {"label": "switch_vlan_count", "oid": ".1.3.6.1.2.1.17.7.1.1.4.0", "mode": "get", "unit": "VLANs"},
+            {"label": "switch_vlan_current_status", "oid": ".1.3.6.1.2.1.17.7.1.4.2.1.6", "mode": "walk", "unit": "enum"},
+            {"label": "switch_lldp_neighbor_chassis_id", "oid": ".1.0.8802.1.1.2.1.4.1.1.5", "mode": "walk", "unit": ""},
+            {"label": "switch_lldp_neighbor_port_id", "oid": ".1.0.8802.1.1.2.1.4.1.1.7", "mode": "walk", "unit": ""},
+            {"label": "switch_lldp_neighbor_system_name", "oid": ".1.0.8802.1.1.2.1.4.1.1.9", "mode": "walk", "unit": ""},
+        ],
+    },
+    "Sensores e componentes físicos (ENTITY-MIB / ENTITY-SENSOR-MIB)": {
+        "vendor": "Padrões IETF",
+        "description": "Perfil portátil para switches, roteadores, storages e chassis que implementem os RFCs 4133/3433: inventário físico, leituras de sensores, estado e unidades. O valor do sensor deve ser interpretado junto com tipo, escala e precisão; não compare valores brutos sem essa conversão. Apenas leitura.",
+        "oids": [
+            {"label": "entity_physical_description", "oid": ".1.3.6.1.2.1.47.1.1.1.1.2", "mode": "walk", "unit": ""},
+            {"label": "entity_physical_name", "oid": ".1.3.6.1.2.1.47.1.1.1.1.7", "mode": "walk", "unit": ""},
+            {"label": "entity_physical_class", "oid": ".1.3.6.1.2.1.47.1.1.1.1.5", "mode": "walk", "unit": "enum"},
+            {"label": "entity_sensor_value", "oid": ".1.3.6.1.2.1.99.1.1.1.4", "mode": "walk", "unit": "interpretar com type/scale/precision"},
+            {"label": "entity_sensor_oper_status", "oid": ".1.3.6.1.2.1.99.1.1.1.5", "mode": "walk", "unit": "enum"},
+            {"label": "entity_sensor_units_display", "oid": ".1.3.6.1.2.1.99.1.1.1.6", "mode": "walk", "unit": ""},
+        ],
+    },
+    "Switch Aruba ProVision / PVOS (HPE)": {
+        "vendor": "Aruba / HPE",
+        "description": "CPU, memória livre/total e estado de ventiladores, fontes e temperatura em switches ArubaOS/PVOS conforme OIDs publicados pelo suporte HPE. OIDs específicos não são universais para ArubaOS-CX; para CX prefira o perfil ENTITY-MIB/ENTITY-SENSOR-MIB ou o perfil genérico de switch.",
+        "oids": [
+            {"label": "aruba_pvos_cpu", "oid": ".1.3.6.1.4.1.11.2.14.11.5.1.9.6.1.0", "mode": "get", "unit": "%/valor do agente"},
+            {"label": "aruba_pvos_memory_total", "oid": ".1.3.6.1.4.1.11.2.14.11.5.1.1.2.2.1.1.5", "mode": "walk", "unit": "conforme MIB"},
+            {"label": "aruba_pvos_memory_free", "oid": ".1.3.6.1.4.1.11.2.14.11.5.1.1.2.2.1.1.6", "mode": "walk", "unit": "conforme MIB"},
+            {"label": "aruba_pvos_fan_status", "oid": ".1.3.6.1.4.1.11.2.14.11.5.1.54.2.1.1.4", "mode": "walk", "unit": "enum"},
+            {"label": "aruba_pvos_power_status", "oid": ".1.3.6.1.4.1.11.2.14.11.5.1.55.1.1.1.2", "mode": "walk", "unit": "enum"},
+            {"label": "aruba_pvos_temperature", "oid": ".1.3.6.1.4.1.11.2.14.11.1.2.8.1", "mode": "walk", "unit": "conforme MIB"},
         ],
     },
 }
