@@ -254,7 +254,7 @@ def render_crm_page(st, db, user, clients, company_label, audit_event, now, curr
         st.stop()
     editable = level == "edit"
     st.subheader("CRM · Oportunidades")
-    st.caption("Pipeline inspirado no Odoo. Leads podem existir sem cliente; vincule um cliente cadastrado quando houver correspondência. E-mails de atividade são apenas registros, não são enviados.")
+    st.caption("Acompanhe cada oportunidade da entrada ao fechamento. Leads podem existir sem cliente; vincule um cliente cadastrado quando houver correspondência. E-mails de atividade são apenas registros, não são enviados.")
 
     client_options = {"Lead / prospecto sem cliente cadastrado": None, **client_selector_options(clients)}
     client_label_by_id = {value: label for label, value in client_options.items() if value is not None}
@@ -286,6 +286,24 @@ def render_crm_page(st, db, user, clients, company_label, audit_event, now, curr
         count, amount = metric_summary.get(stage, (0, 0))
         column.metric(crm_stage_label(stage), count, currency(amount / 100) if amount else None)
     st.caption(f"Previsão ponderada de oportunidades abertas: {currency(weighted_cents / 100)}. Estimativa comercial; não é lançamento financeiro.")
+    with db() as conn:
+        overdue_row = conn.execute(
+            """SELECT COUNT(*) AS item_count FROM crm_activities a
+               JOIN crm_opportunities o ON o.id=a.opportunity_id
+               WHERE a.status='Pendente' AND a.due_date<>'' AND a.due_date<CURRENT_DATE::text
+               AND o.is_archived=0 AND o.stage NOT IN ('Ganho','Perdido')"""
+            + (f" AND {scope_clause}" if scope_clause else ""), scope_params,
+        ).fetchone()
+        no_followup_row = conn.execute(
+            """SELECT COUNT(*) AS item_count FROM crm_opportunities o
+               WHERE o.is_archived=0 AND o.stage NOT IN ('Ganho','Perdido')
+               AND NOT EXISTS (SELECT 1 FROM crm_activities a WHERE a.opportunity_id=o.id AND a.status='Pendente')"""
+            + (f" AND {scope_clause}" if scope_clause else ""), scope_params,
+        ).fetchone()
+    followup_cols = st.columns(2)
+    followup_cols[0].metric("Atividades atrasadas", int(overdue_row["item_count"] or 0))
+    followup_cols[1].metric("Oportunidades abertas sem atividade pendente", int(no_followup_row["item_count"] or 0))
+    st.caption("Para acompanhar: filtre as oportunidades, abra um registro, mova a etapa após cada avanço e registre a próxima tarefa, ligação ou reunião com prazo e responsável.")
 
     archive_filter = st.selectbox("Oportunidades", ["active", "archived", "all"], key="crm_archive_filter",
                                   format_func=lambda v: {"active": "Ativas", "archived": "Arquivadas", "all": "Todas"}[v])
@@ -325,6 +343,7 @@ def render_crm_page(st, db, user, clients, company_label, audit_event, now, curr
     if shown_rows:
         st.dataframe([
             {
+                "ID": f"#{row['id']}",
                 "Oportunidade": row["title"],
                 "Empresa / prospecto": row["linked_client_company"] or row["linked_client_name"] or row["company_name"],
                 "Etapa": row["stage"],
@@ -403,7 +422,7 @@ def render_crm_page(st, db, user, clients, company_label, audit_event, now, curr
             f"#{row['id']} · {row['title']} · {row['linked_client_company'] or row['linked_client_name'] or row['company_name']}": int(row["id"])
             for row in shown_rows
         }
-        selected_opportunity_label = st.selectbox("Abrir oportunidade para detalhes e atividades", list(opportunity_choices), key="crm_selected_opportunity")
+        selected_opportunity_label = st.selectbox("Selecione uma oportunidade para editar e acompanhar atividades", list(opportunity_choices), key="crm_selected_opportunity")
         selected_opportunity_id = opportunity_choices[selected_opportunity_label]
         shown_rows = [row for row in shown_rows if int(row["id"]) == selected_opportunity_id]
 
@@ -416,6 +435,50 @@ def render_crm_page(st, db, user, clients, company_label, audit_event, now, curr
         expander_label = f"#{row['id']} · {row['stage']} · {row['title']} · {linked_company}" + (" · Arquivada" if row["is_archived"] else "")
         with st.expander(expander_label, expanded=False):
             if editable and not row["is_archived"]:
+                with st.form(f"crm_stage_move_{row['id']}"):
+                    move_cols = st.columns([2, 3, 1])
+                    move_stage = move_cols[0].selectbox(
+                        "Etapa atualizada", CRM_STAGES,
+                        index=CRM_STAGES.index(row["stage"]) if row["stage"] in CRM_STAGES else 0,
+                        format_func=crm_stage_label, key=f"crm_move_stage_{row['id']}",
+                    )
+                    move_lost_reason = move_cols[1].text_input(
+                        "Motivo da perda (se aplicável)", value=row["lost_reason"] or "",
+                        max_chars=500, key=f"crm_move_lost_reason_{row['id']}",
+                    )
+                    move_submit = move_cols[2].form_submit_button("Atualizar etapa", type="primary")
+                if move_submit:
+                    try:
+                        validated_move = validate_opportunity({
+                            "title": row["title"], "company_name": linked_company,
+                            "source": row["source"], "stage": move_stage,
+                            "probability": CRM_STAGE_PROBABILITY[move_stage],
+                            "expected_value_cents": row["expected_value_cents"],
+                            "expected_close_date": row["expected_close_date"],
+                            "lost_reason": move_lost_reason,
+                        })
+                        stamp = now()
+                        with db() as conn:
+                            if not crm_user_can_edit(conn, user_id):
+                                raise PermissionError("Sua permissão de edição do CRM foi revogada. Atualize a página.")
+                            fresh = conn.execute("SELECT client_id,stage,probability FROM crm_opportunities WHERE id=%s AND is_archived=0", (row["id"],)).fetchone()
+                            if not fresh or not is_client_id_allowed(conn, user, fresh["client_id"]):
+                                raise PermissionError("A oportunidade não está mais autorizada para esta conta.")
+                            if fresh["stage"] != move_stage:
+                                conn.execute(
+                                    "UPDATE crm_opportunities SET stage=%s,probability=%s,lost_reason=%s,updated_at=%s WHERE id=%s AND is_archived=0",
+                                    (move_stage, validated_move["probability"], validated_move["lost_reason"], stamp, row["id"]),
+                                )
+                                audit_event(
+                                    "MOVE_CRM_OPPORTUNITY_STAGE", "crm_opportunity", row["id"],
+                                    {"previous_stage": fresh["stage"], "new_stage": move_stage,
+                                     "previous_probability": fresh["probability"], "new_probability": validated_move["probability"],
+                                     "lost_reason_chars": len(validated_move["lost_reason"])}, connection=conn,
+                                )
+                        st.success("Etapa atualizada. Registre a próxima atividade abaixo para manter o acompanhamento em dia.")
+                        st.rerun()
+                    except (ValueError, PermissionError) as exc:
+                        st.error(str(exc))
                 current_client_label = client_label_by_id.get(row["client_id"], list(client_options)[0])
                 current_assignee_label = user_label_by_id.get(row["assigned_to"], "Sem responsável")
                 with st.form(f"crm_edit_opportunity_{row['id']}"):

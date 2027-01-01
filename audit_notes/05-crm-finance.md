@@ -98,7 +98,6 @@ O comparativo usa quatro fontes oficiais; os produtos têm posicionamentos disti
 |---|---|---|
 | HubSpot CRM | Permissões por objeto para ver/criar/editar/excluir, por registros do usuário/equipe/todos; controles de comunicação, importação/exportação, associações e exportação aprovada. [Guia oficial de permissões](https://knowledge.hubspot.com/user-management/hubspot-user-permissions-guide) | Boa referência para separação de capacidades (ler, editar, exportar, comunicar) e nível de registro. Não requer reproduzir marketing automation. |
 | Zoho CRM | Documentação oficial organiza perfis, papéis, hierarquia, compartilhamento, conformidade e audit log. [Security Control](https://help.zoho.com/portal/en/kb/crm/security-control) e [documentação geral](https://www.zoho.com/crm/help/) | Referência para permissões e governança/auditoria no CRM leve; recomenda adicionar delegação/visibilidade configurável além de um único nível por módulo. |
-| Odoo | Documentação distingue Invoicing standalone de Accounting; o segundo cobre escrituração de partidas dobradas, conciliação, relatórios, orçamento e ativos. [Accounting and Invoicing](https://www.odoo.com/documentation/20.0/applications/finance/accounting.html) e [CRM](https://www.odoo.com/documentation/20.0/applications/sales/crm.html) | Comparação útil para estabelecer fronteira: o Synapse pode controlar lançamentos, documentos gerenciais e conciliação simples sem se declarar contábil/fiscal. Se optar por contabilidade, precisaria de outra classe de produto e escopo de compliance. |
 | Omie | Relatório oficial “Contas a Receber em Aberto” toma data prevista, período e data-base, apresenta valores pendentes e permite personalização/exportação. [Ajuda Omie](https://ajuda.omie.com.br/pt-BR/articles/6846339-relatorios-financas-contas-a-receber-em-aberto) | Bom benchmark brasileiro para deixar inequívoco o conceito de saldo aberto, previsão e período. Sugere separar visão de contas a receber do relatório de caixa; não implica necessidade de emissão fiscal integrada. |
 
 ## Recomendações prioritárias
@@ -117,6 +116,4 @@ As páginas foram abertas e lidas em 20/12/2026; URLs abaixo são primárias dos
 - HubSpot, *HubSpot user permissions guide*, atualizado em 11/12/2026: https://knowledge.hubspot.com/user-management/hubspot-user-permissions-guide
 - Zoho, *CRM Security Control* (perfis, papéis, territórios, compartilhamento, conformidade e auditoria): https://help.zoho.com/portal/en/kb/crm/security-control
 - Zoho, *Zoho CRM Help*: https://www.zoho.com/crm/help/
-- Odoo, *Accounting and Invoicing*, documentação 20.0: https://www.odoo.com/documentation/20.0/applications/finance/accounting.html
-- Odoo, *CRM*, documentação 20.0: https://www.odoo.com/documentation/20.0/applications/sales/crm.html
 - Omie, *Relatórios: Finanças — Contas a Receber em Aberto*, 08/10/2026: https://ajuda.omie.com.br/pt-BR/articles/6846339-relatorios-financas-contas-a-receber-em-aberto

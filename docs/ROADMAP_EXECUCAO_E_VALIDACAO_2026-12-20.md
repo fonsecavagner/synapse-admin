@@ -47,7 +47,7 @@ Após essas alterações, a suíte Python completa registrou **161 aprovados, 1 
 - **Financeiro:** separação semântica entre valor nominal de faturas por vencimento e saldo em aberto.
 - **Operação:** orientação de recuperação PostgreSQL e privilégios/roles documentada.
 
-Essas melhorias tornam alguns fluxos mais seguros/claros, mas não demonstram paridade com ferramenta de monitoração de mercado, ferramenta de monitoração de mercado, ferramenta de monitoração de mercado, ferramenta de monitoração de mercado, Jira Service Management, Freshdesk, Desk Manager, HubSpot, Zoho, Odoo ou Omie. A comparação original e suas URLs/fontes permanecem em `AUDITORIA_COMPLETA_MELHORIAS_COMPETITIVIDADE_2026-12-20.md`.
+Essas melhorias tornam alguns fluxos mais seguros e claros, mas não demonstram paridade com plataformas de monitoração, atendimento, CRM ou gestão financeira de mercado. O escopo do Synapse continua definido pelas funções documentadas neste repositório.
 
 ## Itens não executados nesta distribuição
 
